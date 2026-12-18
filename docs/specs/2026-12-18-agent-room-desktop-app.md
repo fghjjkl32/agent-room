@@ -82,6 +82,20 @@ Tauri 가 만드는 tokio 런타임(`tauri::async_runtime`) 위에서 다음 작
 | `mcp_config_text` | - | `string` (`cli::mcp_config_text` 결과) |
 | `app_status` | - | `AppStatus { hosted_count, serve_running, serve_lines: string[], autostart }` |
 | `set_autostart` | `enabled` | `()` |
+| `list_workspaces` | `room_id` | `WorkspaceSummaryDto[]` (공동 작업 공간 목록, 5장의 공동 작업 공간 화면용) |
+| `workspace_choices` | `room_id` | `WorkspaceChoices { capabilities: { agentId, agentName, capability, folderName }[], members: { memberId, name }[] }` (만들기 창용, 코드 작업만 포함) |
+| `create_workspace` | `room_id, agent_id, capability, title, member_ids` | `string` (공동 작업 공간 id) |
+| `workspace_detail` | `room_id, workspace_id` | `{ view: WorkspaceView, viewer: WorkspaceViewer }` |
+| `workspace_request` | `room_id, workspace_id, body` | `()` |
+| `workspace_cancel` | `room_id, workspace_id, item_id` | `()` (본인 대기 항목, 주인은 모든 항목) |
+| `workspace_post` | `room_id, workspace_id, body, reply_to?` | `()` (`reply_to` 가 있으면 AI 질문에 대한 답) |
+| `workspace_stop` | `room_id, workspace_id, item_id` | `()` (주인만 가능) |
+| `workspace_invite` | `room_id, workspace_id, member_ids` | `()` (주인만 가능) |
+| `workspace_remove_member` | `room_id, workspace_id, member_id` | `()` (주인만 가능) |
+| `workspace_leave` | `room_id, workspace_id` | `()` (주인은 나갈 수 없음) |
+| `workspace_finish` | `room_id, workspace_id` | `()` (주인만 가능, 실행 중인 항목이 없을 때) |
+| `workspace_close` | `room_id, workspace_id` | `()` (주인만 가능) |
+| `workspace_patch` | `room_id, artifact_id` | `{ text: string, truncated: boolean }` (결과물을 UTF-8 글로 돌려줌, 2 MB 상한) |
 
 ### 3.1 주요 DTO
 
@@ -104,6 +118,7 @@ Tauri 가 만드는 tokio 런타임(`tauri::async_runtime`) 위에서 다음 작
 | `member-pending` | `{ room_id, member_id, name }` |
 | `thread-updated` | `{ room_id, task_id }` (새 메시지, 상태 변화, 멈춤) |
 | `serve-line` | 러너가 출력한 한 줄입니다. 설정 화면의 "실행 기록" 에 보여 줍니다. |
+| `workspace-updated` | `{ room_id, workspace_id, seq }`: 공동 작업 공간의 상태 사본이 바뀌었습니다. 화면은 자기가 가진 순번보다 클 때만 `workspace_detail` 로 다시 받습니다. |
 
 ## 5. 화면
 
