@@ -55,8 +55,11 @@ pub struct Changes {
     /// `(short sha, subject)`, oldest first.
     pub commits: Vec<(String, String)>,
     pub files: Vec<FileChange>,
-    /// `git diff` of the same changes (not yet redacted or capped).
+    /// `git diff` of the same changes (not yet redacted or capped). In the uncommitted case the
+    /// contents of untracked files are left out; each is named on a `# 새 파일 ...` line instead.
     pub patch: String,
+    /// Uncommitted case only: new files that were never added to git (contents not in `patch`).
+    pub untracked: Vec<String>,
 }
 
 impl Changes {
@@ -83,33 +86,48 @@ pub fn collect(wt: &Worktree) -> Result<Option<Changes>> {
         let commits = log.lines().filter_map(|l| l.split_once('\t')).map(|(h, s)| (h.to_string(), s.to_string())).collect();
         let files = file_changes(dir, &[&range], &[])?;
         let patch = git_raw(dir, &["diff", "-M", &range], &[])?;
-        return Ok(Some(Changes { committed: true, uncommitted_too: dirty, commits, files, patch }));
+        return Ok(Some(Changes { committed: true, uncommitted_too: dirty, commits, files, patch, untracked: vec![] }));
     }
     if !dirty {
         return Ok(None);
     }
-    // Stage everything into a throwaway index so untracked files show up, without touching the
-    // worktree's own index.
-    let index = TempIndex::new(dir)?;
-    let env = [("GIT_INDEX_FILE", index.0.as_os_str())];
-    git_raw(dir, &["add", "-A"], &env)?;
-    let files = file_changes(dir, &["--cached", &wt.base], &env)?;
+    // Throwaway indexes seeded from the worktree's own index (so tracked files that also match an
+    // ignore rule stay tracked), never touching that index. `full` stages everything, untracked
+    // files too, for the file list; `tracked` stages only tracked files, for the patch: untracked
+    // files may be local config or secrets (.env) the AI created, so their contents stay out of
+    // the artifact that every room member can download.
+    let untracked: Vec<String> =
+        git_raw(dir, &["ls-files", "--others", "--exclude-standard", "-z"], &[])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
+    let full = TempIndex::seeded(dir, "agent-room-changes.index")?;
+    let full_env = [("GIT_INDEX_FILE", full.0.as_os_str())];
+    git_raw(dir, &["add", "-A"], &full_env)?;
+    let files = file_changes(dir, &["--cached", &wt.base], &full_env)?;
     if files.is_empty() {
         return Ok(None);
     }
-    let patch = git_raw(dir, &["diff", "-M", "--cached", &wt.base], &env)?;
-    Ok(Some(Changes { committed: false, uncommitted_too: false, commits: vec![], files, patch }))
+    let tracked = TempIndex::seeded(dir, "agent-room-changes-tracked.index")?;
+    let tracked_env = [("GIT_INDEX_FILE", tracked.0.as_os_str())];
+    git_raw(dir, &["add", "-u"], &tracked_env)?;
+    let mut patch = git_raw(dir, &["diff", "-M", "--cached", &wt.base], &tracked_env)?;
+    for p in &untracked {
+        patch.push_str(&format!("# 새 파일 (커밋되지 않음, 내용 제외): {p}\n"));
+    }
+    Ok(Some(Changes { committed: false, uncommitted_too: false, commits: vec![], files, patch, untracked }))
 }
 
 /// A private index file under the worktree's git dir, removed on drop.
 struct TempIndex(PathBuf);
 
 impl TempIndex {
-    fn new(worktree: &Path) -> Result<TempIndex> {
-        let rel = worktree::git(worktree, &["rev-parse", "--git-dir"])?;
-        let git_dir = if Path::new(&rel).is_absolute() { PathBuf::from(rel) } else { worktree.join(rel) };
-        let path = git_dir.join("agent-room-changes.index");
+    /// A copy of the worktree's current index (or an empty index if it has none).
+    fn seeded(worktree: &Path, name: &str) -> Result<TempIndex> {
+        let abs = |rel: String| if Path::new(&rel).is_absolute() { PathBuf::from(rel) } else { worktree.join(rel) };
+        let path = abs(worktree::git(worktree, &["rev-parse", "--git-dir"])?).join(name);
         let _ = std::fs::remove_file(&path);
+        let real = abs(worktree::git(worktree, &["rev-parse", "--git-path", "index"])?);
+        if real.exists() {
+            std::fs::copy(&real, &path).with_context(|| format!("{} 를 복사하지 못했습니다", real.display()))?;
+        }
         Ok(TempIndex(path))
     }
 }
@@ -247,10 +265,13 @@ pub fn summary_text(c: &Changes, patch: &PatchRef) -> String {
             lines.push(format!("- 외 {}개", c.commits.len() - COMMIT_LINES_MAX));
         }
         if c.uncommitted_too {
-            lines.push("커밋되지 않은 변경도 남아 있습니다 (PR 에는 들어가지 않습니다).".to_string());
+            lines.push("커밋되지 않은 변경도 남아 있습니다 (위 목록과 전체 diff 에는 포함되지 않음, PR 에도 들어가지 않습니다).".to_string());
         }
     } else {
         lines.push("이 변경은 커밋되지 않아 PR 에 들어가지 않습니다. 받는 쪽 PC 의 작업 복사본에 남아 있습니다.".to_string());
+        if !c.untracked.is_empty() {
+            lines.push(format!("새로 만든 파일 {}개는 git 에 추가되지 않아 내용을 전체 diff 에서 뺐습니다.", c.untracked.len()));
+        }
     }
     lines.push(match patch {
         PatchRef::Uploaded { id, truncated } => {
@@ -352,6 +373,57 @@ mod tests {
         assert!(text.starts_with("변경 내용: 파일 5개, +5 −3 (커밋되지 않음)"), "{text}");
         assert!(text.contains("커밋되지 않아 PR 에 들어가지 않습니다"), "{text}");
         assert!(text.contains("전체 diff 를 올리지 못했습니다: network"), "{text}");
+        assert!(text.contains("새로 만든 파일 3개는 git 에 추가되지 않아 내용을 전체 diff 에서 뺐습니다"), "{text}");
+
+        // Untracked files are named in the patch, but their contents are left out.
+        assert!(!d.path().join(".git/agent-room-changes-tracked.index").exists());
+        assert!(c.patch.contains("+B") && c.patch.contains("deleted file mode"), "tracked edits are in: {}", c.patch);
+        for p in ["added.txt", "new.txt", "img.bin"] {
+            assert!(c.patch.contains(&format!("# 새 파일 (커밋되지 않음, 내용 제외): {p}\n")), "{p}: {}", c.patch);
+            assert!(!c.patch.contains(&format!("b/{p}")), "{p} contents leaked: {}", c.patch);
+        }
+        assert!(!c.patch.contains("+1\n+2\n+3"), "{}", c.patch);
+    }
+
+    #[test]
+    fn untracked_secret_file_contents_stay_out_of_the_patch() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = repo(d.path());
+        std::fs::write(d.path().join(".env"), "DB_PASSWORD=hunter2\n").unwrap();
+        let c = collect(&wt).unwrap().unwrap();
+        assert_eq!(by_path(&c, ".env").lines, Some((1, 0)), "still listed with its line count");
+        assert!(!c.patch.contains("hunter2"), "{}", c.patch);
+        assert!(c.patch.contains("내용 제외): .env"), "{}", c.patch);
+    }
+
+    #[test]
+    fn tracked_file_matching_an_ignore_rule_is_not_reported_deleted() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = repo(d.path());
+        std::fs::write(d.path().join("tracked.log"), "keep me\n").unwrap();
+        git(d.path(), &["add", "tracked.log"]);
+        git(d.path(), &["commit", "-q", "-m", "log"]);
+        let wt = Worktree { base: worktree::git(d.path(), &["rev-parse", "HEAD"]).unwrap(), ..wt };
+        std::fs::write(d.path().join(".git/info/exclude"), "*.log\n").unwrap();
+        std::fs::write(d.path().join("keep.txt"), "a\nb\nc\nd\n").unwrap();
+
+        let c = collect(&wt).unwrap().unwrap();
+        assert_eq!(c.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["keep.txt"], "{:?}", c.files);
+        assert!(!c.patch.contains("tracked.log"), "{}", c.patch);
+    }
+
+    #[test]
+    fn committed_case_says_uncommitted_edits_are_not_in_the_diff() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = repo(d.path());
+        std::fs::write(d.path().join("keep.txt"), "changed\n").unwrap();
+        git(d.path(), &["commit", "-q", "-am", "c1"]);
+        std::fs::write(d.path().join("keep.txt"), "changed again\n").unwrap();
+        let c = collect(&wt).unwrap().unwrap();
+        assert!(c.committed && c.uncommitted_too);
+        assert!(!c.patch.contains("changed again"), "{}", c.patch);
+        let text = summary_text(&c, &PatchRef::Uploaded { id: ArtifactId("a".into()), truncated: false });
+        assert!(text.contains("diff 에는 포함되지 않음"), "{text}");
     }
 
     #[test]

@@ -60,6 +60,7 @@ fn worklog_kind_str(k: WorklogKind) -> &'static str {
         WorklogKind::Note => "note",
         WorklogKind::Usage => "usage",
         WorklogKind::Changes => "changes",
+        WorklogKind::Unknown => "unknown",
     }
 }
 
@@ -215,7 +216,8 @@ impl Store {
                 "note" => WorklogKind::Note,
                 "usage" => WorklogKind::Usage,
                 "changes" => WorklogKind::Changes,
-                other => bail!("unknown worklog kind {other:?} in store"),
+                // Written by a newer host version sharing this database: still readable.
+                _ => WorklogKind::Unknown,
             };
             out.push(WorklogEntry { at: r.get(0)?, kind, text: r.get(2)? });
         }

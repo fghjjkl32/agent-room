@@ -108,6 +108,7 @@ fn worklog_label(k: WorklogKind) -> &'static str {
         WorklogKind::Note => "메모",
         WorklogKind::Usage => "사용량",
         WorklogKind::Changes => "변경 내용",
+        WorklogKind::Unknown => "기타",
     }
 }
 
@@ -580,5 +581,9 @@ mod tests {
         assert_eq!(lines[2], "t8   · 변경 내용: 파일 1개, +1 −0, 커밋 1개", "{s}");
         assert_eq!(lines[3], "      - 추가 src/b.rs (+1 −0)", "{s}");
         assert!(lines[6].contains("결과물 art9"), "{s}");
+
+        let other = vec![WorklogEntry { at: 9, kind: WorklogKind::Unknown, text: "from a newer version".into() }];
+        let s = format_log(&task, &[], &other, &names, &|at| format!("t{at}"));
+        assert!(s.contains("작업 기록 (기타): from a newer version"), "{s}");
     }
 }

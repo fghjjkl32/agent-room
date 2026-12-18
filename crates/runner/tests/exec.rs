@@ -369,7 +369,9 @@ async fn uncommitted_changes_are_reported_as_not_committed() {
     assert!(text.contains("- 추가 dirty.txt (+1 −0)"), "{text}");
     assert!(text.contains("커밋되지 않아 PR 에 들어가지 않습니다"), "{text}");
     let patch = download_text(&e, &patch_id(text)).await;
-    assert!(patch.contains("+unsaved work"), "{patch}");
+    // dirty.txt was never added to git: named in the patch, contents left out.
+    assert!(patch.contains("# 새 파일 (커밋되지 않음, 내용 제외): dirty.txt"), "{patch}");
+    assert!(!patch.contains("unsaved work"), "{patch}");
     // Summarising did not stage anything: the file is still untracked in the worktree.
     let wt = report.worktree.unwrap();
     assert_eq!(git(&wt.path, &["status", "--porcelain"]).trim(), "?? dirty.txt");

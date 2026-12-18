@@ -189,6 +189,12 @@ async fn changes_worklog_entry_round_trips_through_the_store() {
     assert_eq!(got, batch);
     let raw: serde_json::Value = f.c.get(&u).bearer_auth(&f.t_req).send().await.unwrap().json().await.unwrap();
     assert_eq!(raw[0]["kind"], "changes");
+
+    // A kind from a newer runner is kept (as unknown) instead of breaking the whole worklog.
+    let future = serde_json::json!([{"at": 2, "kind": "screenshot", "text": "later"}]);
+    assert_eq!(f.c.post(&u).bearer_auth(&f.t_work).json(&future).send().await.unwrap().status(), 200);
+    let got: Vec<WorklogEntry> = f.c.get(&u).bearer_auth(&f.t_req).send().await.unwrap().json().await.unwrap();
+    assert_eq!((got.len(), got[1].kind, got[1].text.as_str()), (2, WorklogKind::Unknown, "later"));
     f.h.shutdown().await;
 }
 

@@ -209,6 +209,10 @@ pub enum WorklogKind {
     /// What the claimer's AI changed in a code task: files with line counts, commits and the id
     /// of the full-diff artifact (spec §12.4.1). Serialized as `"changes"`.
     Changes,
+    /// A kind added by a newer version that this build does not know (read side only; it
+    /// serializes as `"unknown"`).
+    #[serde(other)]
+    Unknown,
 }
 
 /// One line of what the claimer's AI did (spec §12.4). `POST /v1/tasks/{id}/worklog` takes a JSON
@@ -445,6 +449,15 @@ impl Invite {
 mod tests {
     use super::*;
     use std::net::IpAddr;
+
+    #[test]
+    fn worklog_kind_unknown_to_this_build_still_deserializes() {
+        let e: WorklogEntry = serde_json::from_str(r#"{"at":1,"kind":"screenshot","text":"x"}"#).unwrap();
+        assert_eq!(e.kind, WorklogKind::Unknown);
+        let e: WorklogEntry = serde_json::from_str(r#"{"at":1,"kind":"changes","text":"x"}"#).unwrap();
+        assert_eq!(e.kind, WorklogKind::Changes);
+        assert_eq!(serde_json::to_value(WorklogKind::Changes).unwrap(), "changes");
+    }
 
     fn sample() -> Invite {
         Invite {
