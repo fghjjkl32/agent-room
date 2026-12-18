@@ -274,7 +274,6 @@ pub fn patch_file_name(task: &proto::TaskId) -> String {
     format!("changes-{task}.patch")
 }
 
-/// The readable Korean summary posted as the `changes` worklog entry (redacted).
 /// The artifact id of the full diff named in a [`summary_text`] (the `PatchRef::Uploaded` line),
 /// or `None` when the diff was not uploaded.
 pub fn patch_artifact_id(summary: &str) -> Option<ArtifactId> {
@@ -285,6 +284,7 @@ pub fn patch_artifact_id(summary: &str) -> Option<ArtifactId> {
     })
 }
 
+/// The readable Korean summary posted as the `changes` worklog entry (redacted).
 pub fn summary_text(c: &Changes, patch: &PatchRef) -> String {
     let (added, removed) = c.totals();
     let mut head = format!("변경 내용: 파일 {}개, +{added} −{removed}", c.files.len());

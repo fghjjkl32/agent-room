@@ -62,7 +62,7 @@ fn bindable(ip: IpAddr, port: u16) -> bool {
     std::net::TcpListener::bind((ip, port)).is_ok()
 }
 
-fn autonomy_text(a: Autonomy) -> &'static str {
+pub(crate) fn autonomy_text(a: Autonomy) -> &'static str {
     match a {
         Autonomy::A => "A",
         Autonomy::B => "B",

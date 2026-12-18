@@ -175,6 +175,15 @@ pub struct ThreadDetail {
     pub waiting_human_question_id: Option<String>,
 }
 
+/// An image artifact for the result tab (`data:` URL parts).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactPreview {
+    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+    pub mime: String,
+    pub data_base64: String,
+}
+
 /// A task this PC's agents sent or received, across all joined rooms.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -309,7 +318,8 @@ pub fn steps(worklog: &[WorklogEntry]) -> (Vec<StepDto>, Option<ChangesDto>, Opt
                 continue;
             }
             WorklogKind::Changes => {
-                let patch_artifact_id = runner::patch_artifact_id(&text).map(|a| a.to_string());
+                // Written by whoever ran the task: only a well-formed id is passed on.
+                let patch_artifact_id = runner::patch_artifact_id(&text).map(|a| a.to_string()).filter(|a| proto::is_safe_id(a));
                 changes = Some(ChangesDto { summary: text, patch_artifact_id });
                 continue;
             }
@@ -366,6 +376,10 @@ mod tests {
         let changes = changes.unwrap();
         assert_eq!(changes.patch_artifact_id.as_deref(), Some("art1"));
         assert!(changes.summary.starts_with("변경 내용: 파일 1개"), "{}", changes.summary);
+        // The line is written by whoever ran the task: an id the host would never issue is dropped.
+        let long = format!("전체 diff: 결과물 {} (changes.patch)", "a".repeat(65));
+        let (_, changes, _) = super::steps(&[w(5, WorklogKind::Changes, &long)]);
+        assert_eq!(changes.unwrap().patch_artifact_id, None);
     }
 
     #[test]
