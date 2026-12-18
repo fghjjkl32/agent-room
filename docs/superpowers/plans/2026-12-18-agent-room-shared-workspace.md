@@ -116,6 +116,7 @@ docs/security.md, docs/manual-checks.md, docs/specs/2026-12-18-agent-room-deskto
 
 ### Task 1: proto types and events
 Model: sonnet
+**Preflight P8:** also update every `TaskView { .. }` literal in other crates (host, member, runner, cli, mcp, appcore, tests) with `workspace_id: None` so the workspace compiles.
 
 **Files:** Modify `crates/proto/src/lib.rs` (types + `#[cfg(test)] mod tests`).
 
@@ -129,6 +130,7 @@ Model: sonnet
 
 ### Task 2: host storage, snapshot builder, seq and cache
 Model: opus
+**Preflight P4:** `add_item` must create the item's `tasks` row inside its own transaction: split `Store::create_task` into a `create_task_tx(&rusqlite::Transaction, …)` used by both; make `MAX_BODY_BYTES` `pub(crate)`.
 
 **Files:** Create `crates/host/migrations/006_workspaces.sql`, `crates/host/src/workspaces.rs` (storage + snapshot part); modify `crates/host/src/store.rs` (register `(6, include_str!(...))`), `crates/host/src/lib.rs` (`mod workspaces;`, `HostState.ws_cache`), `crates/host/src/queue.rs` (`TASK_COLS`/`task_from_row` read `workspace_id`; `create_task` gains `workspace: Option<&WorkspaceId>`).
 
@@ -154,6 +156,7 @@ Model: opus
 
 ### Task 3: host workspace endpoints
 Model: opus
+**Preflight P2/P3:** this task also owns (a) question mirroring into the workspace conversation (moved here from Task 4, needed by `concurrent_answers_one_wins`) and (b) the R3 change in `queue.rs::heartbeat_task` (stopped item → `409 stale_lease`); add `crates/host/src/queue.rs` and `crates/host/src/threads.rs` to Files. `ws_request` calls `queue::announce` when the new item becomes the front item (spec §5.2) so the owner's runner gets `TaskAvailable`. Per-person cap 5 with max 4 members makes the total cap 20 unreachable: keep both checks anyway (cheap, spec-mandated) and test the per-person cap.
 
 **Files:** Modify `crates/host/src/workspaces.rs` (handlers + remaining store writes), `crates/host/src/api.rs` (routes); create `crates/host/tests/workspaces.rs`; extend `crates/host/tests/common/mod.rs` with `ws_setup(n_participants) -> WsFixture { host, owner, agent_id, participants: Vec<Member>, outsider }` (owner registers agent with a `code` capability `web` and a `lending` capability `lend`).
 
@@ -178,6 +181,7 @@ Model: opus
 
 ### Task 4: host integration with queue, threads, artifacts, presence
 Model: opus
+**Preflight P2/P3/P5:** question mirroring and the R3 heartbeat change were done in Task 3; here narrow `TaskAvailable` for workspace items to the owner only. In `Presence::drop` release the `connections` mutex guard before calling `presence_changed` (which reads `connections` for the snapshot `online` set).
 
 **Files:** Modify `crates/host/src/queue.rs`, `threads.rs`, `artifacts.rs`, `api.rs` (`Presence`, events connect), `workspaces.rs`; extend `crates/host/tests/workspaces.rs`.
 
@@ -218,6 +222,7 @@ Model: sonnet
 
 ### Task 6: runner helpers — worktree, changes, prompt, PR text, fake agent
 Model: sonnet
+**Preflight P1:** fake-agent markers (`QUESTION_FIRST`, `TOUCH` …) are read only from the `<<<요청` … body block of the prompt, never from the history lines `build_workspace_prompt` embeds; put the fake-agent test in `crates/runner/tests/workspace.rs`.
 
 **Files:** Modify `crates/runner/src/worktree.rs`, `changes.rs`, `prompt.rs`, `pr.rs`, `scripts/fake-agent.sh`; tests as unit tests in those files and `crates/runner/tests/pr.rs`.
 
@@ -290,6 +295,7 @@ Model: opus
 
 ### Task 11: Tauri shell commands and event
 Model: sonnet
+**Preflight P6:** `workspace-updated` event payload is camelCase `{ roomId, workspaceId, seq }`, matching `thread-updated`.
 
 **Files:** Modify `app/src-tauri/src/commands.rs`, `app/src-tauri/src/lib.rs` (register commands, forward `UiEvent::WorkspaceUpdated` as `workspace-updated` with the same payload casing as the existing `thread-updated` event, notices through the existing notification path).
 
@@ -302,6 +308,7 @@ Model: sonnet
 
 ### Task 12: app data layer, mock fixtures, entry points
 Model: sonnet
+**Preflight P6/P7:** consume `workspace-updated` payload as camelCase `{ roomId, workspaceId, seq }`. Do not modify `App.svelte` in this task (Task 13 owns it).
 
 **Files:** Modify `app/src/lib/types.ts`, `ipc.ts`, `mock.ts`, `router.ts`, `app/src/screens/RoomDetail.svelte`, `app/src/components/Sidebar.svelte`, `app/src/App.svelte`; create `app/src/components/CreateWorkspace.svelte`; tests in `app/src/lib/ipc.test.ts`, `app/src/screens/roomDetail.test.ts`, `app/src/components/Sidebar.test.ts`, router test in `app/src/App.test.ts`.
 
@@ -329,6 +336,7 @@ Model: opus
 
 ### Task 14: e2e — three participants see identical state
 Model: opus
+**Preflight P1:** item bodies use non-marker first lines; markers only inside the body block.
 
 **Files:** Create `crates/cli/tests/workspace_e2e.rs` (copy harness pieces from `crates/cli/tests/e2e.rs`: `mock_github`, `web_repo`, `join`, `serve_opts`, `fake_agent`); `crates/cli/Cargo.toml` dev-dep on `appcore` if not present.
 
