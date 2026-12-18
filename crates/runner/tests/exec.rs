@@ -404,7 +404,8 @@ async fn lending_refuses_after_daily_limit() {
     let (task, report) = e.run("이미지 생성", "draw a cat").await;
     assert_eq!(task.state, TaskState::Done);
     assert!(report.worktree.is_none(), "lending runs in its own folder, no worktree");
-    assert!(e.lend_dir.join("agent-room-out/hello.txt").exists());
+    assert_eq!(report.artifacts.len(), 1);
+    assert_eq!(download_text(&e, &report.artifacts[0]).await, "hello from fake agent\n");
     assert_eq!(LendingUsage::load(&e.home).used_today("이미지 생성"), 1);
 
     let second = e.task("이미지 생성", "draw a dog").await;
@@ -807,4 +808,113 @@ async fn dropping_the_run_stops_heartbeats_and_kills_the_ai() {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(e.host.sweep_now().unwrap(), 1);
     assert!(!e.home.join("runs").join(task.id.as_str()).exists());
+}
+
+#[tokio::test]
+async fn codex_run_with_uncommitted_edits_is_committed_by_the_runner() {
+    let e = env("codex").await;
+    let (task, report) = e.run(CAP, "DIRTY add a file\n\nmore details").await;
+    assert_eq!(task.state, TaskState::Done, "{:?}", task.result);
+    let wt = report.worktree.unwrap();
+    // One commit on the run branch with the task's first line and id, by the repo's identity.
+    let log = git(&wt.path, &["log", "--format=%an <%ae>%n%B", &format!("{}..HEAD", wt.base)]);
+    assert!(log.starts_with("owner <owner@example.com>\nagent-room: DIRTY add a file\n"), "{log}");
+    assert!(log.contains(&format!("Agent Room 작업 {}", task.id)), "{log}");
+    assert_eq!(git(&wt.path, &["show", "--name-only", "--format=", "HEAD"]).trim(), "dirty.txt");
+    // Nothing left uncommitted; the run folders stay out of git.
+    assert_eq!(git(&wt.path, &["status", "--porcelain"]), "");
+    // The changes entry describes the commit.
+    let log = e.client.worklog(&task.id).await.unwrap();
+    let text = &changes_entries(&log)[0].text;
+    assert!(text.starts_with("변경 내용: 파일 1개, +1 −0, 커밋 1개"), "{text}");
+    // Codex is told that the runner commits.
+    let prompt = build_prompt_with(&task, Autonomy::A, &wt.workdir, false, true);
+    assert!(prompt.contains("앱이 바뀐 내용을 이 작업 복사본의 브랜치에 대신 커밋합니다"), "{prompt}");
+    assert!(!build_prompt(&task, Autonomy::A, &wt.workdir, false).contains("대신 커밋"));
+}
+
+#[tokio::test]
+async fn non_codex_runs_are_not_committed_by_the_runner() {
+    let e = env("claude").await;
+    let (task, report) = e.run(CAP, "DIRTY leave it").await;
+    assert_eq!(task.state, TaskState::Done);
+    let wt = report.worktree.unwrap();
+    assert_eq!(git(&wt.path, &["log", "--oneline", &format!("{}..HEAD", wt.base)]), "");
+    assert_eq!(git(&wt.path, &["status", "--porcelain"]).trim(), "?? dirty.txt");
+}
+
+#[tokio::test]
+async fn failed_codex_run_is_not_committed() {
+    let e = env("codex").await;
+    let (task, report) = e.run(CAP, "DIRTY then FAIL").await;
+    assert_eq!(task.state, TaskState::Failed);
+    let wt = report.worktree.unwrap();
+    assert_eq!(git(&wt.path, &["log", "--oneline", &format!("{}..HEAD", wt.base)]), "");
+}
+
+#[tokio::test]
+async fn lending_runs_get_their_own_folder_which_is_removed_after() {
+    let e = env("custom").await;
+    std::fs::create_dir_all(&e.lend_dir).unwrap();
+    std::fs::write(e.lend_dir.join("owner-notes.txt"), "mine\n").unwrap();
+    let mut ctx = e.ctx();
+    // The command records where it ran and what it could see there.
+    ctx.agent.command_template = Some(format!("pwd > agent-room-out/pwd.txt; ls -A > agent-room-out/ls.txt; echo left-behind > secret-input.txt; sh '{}' {{prompt_file}}", fake_agent().display()));
+    let task = e.task("이미지 생성", "draw a cat").await;
+    let RunOutcome::Finished(r) = run_task(&e.cap("이미지 생성"), &task, &e.client, &ctx).await.unwrap() else { panic!() };
+    assert_eq!(r.state, TaskState::Done, "{}", r.result);
+    let mut texts = vec![];
+    for id in &r.artifacts {
+        texts.push(download_text(&e, id).await);
+    }
+    let lend = e.lend_dir.canonicalize().unwrap();
+    assert!(texts.iter().any(|t| t.trim() == lend.join(task.id.as_str()).display().to_string()), "ran in <lend>/<task id>: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("agent-room-out") && !t.contains("owner-notes")), "{texts:?}");
+    // The per-task folder is gone; the user's folder and files are untouched.
+    assert!(!e.lend_dir.join(task.id.as_str()).exists());
+    assert_eq!(std::fs::read_to_string(e.lend_dir.join("owner-notes.txt")).unwrap(), "mine\n");
+    let left: Vec<_> = std::fs::read_dir(&e.lend_dir).unwrap().map(|d| d.unwrap().file_name()).collect();
+    assert_eq!(left, ["owner-notes.txt"], "nothing of the run is left for the next requester");
+}
+
+#[tokio::test]
+async fn lending_folder_not_made_by_agent_room_is_never_removed() {
+    let e = env("custom").await;
+    let task = e.task("이미지 생성", "draw a cat").await;
+    let squat = e.lend_dir.join(task.id.as_str());
+    std::fs::create_dir_all(&squat).unwrap();
+    std::fs::write(squat.join("precious.txt"), "keep\n").unwrap();
+    let RunOutcome::Finished(r) = run_task(&e.cap("이미지 생성"), &task, &e.client, &e.ctx()).await.unwrap() else { panic!() };
+    assert_eq!(r.state, TaskState::Failed);
+    assert!(r.result.contains("이미 "), "{}", r.result);
+    assert_eq!(std::fs::read_to_string(squat.join("precious.txt")).unwrap(), "keep\n");
+}
+
+#[tokio::test]
+async fn one_lending_run_per_folder_at_a_time() {
+    let e = env("custom").await;
+    let mut slow = e.ctx();
+    slow.max_run = Some(Duration::from_millis(1500));
+    let first = e.task("이미지 생성", "SLEEP draw slowly").await;
+    let cap = e.cap("이미지 생성");
+    let run1 = {
+        let (cap, first, client) = (cap.clone(), first.clone(), e.client.clone());
+        tokio::spawn(async move { run_task(&cap, &first, &client, &slow).await })
+    };
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let second = e.task("이미지 생성", "draw a dog").await;
+    let mut other = cap.clone();
+    other.name = "같은 폴더의 다른 빌려주기".into();
+    let out = run_task(&other, &second, &e.client, &e.ctx()).await.unwrap();
+    let RunOutcome::Skipped { reason } = out else { panic!("expected skip, got {out:?}") };
+    assert!(reason.contains("다른 작업이 실행 중"), "{reason}");
+    assert_eq!(e.client.task(&second.id).await.unwrap().state, TaskState::Queued);
+    let RunOutcome::Finished(r) = run1.await.unwrap().unwrap() else { panic!() };
+    assert_eq!(r.state, TaskState::Failed, "timed out");
+    // Freed once the first run ended.
+    let third = e.task("이미지 생성", "draw a bird").await;
+    let mut unlimited = other.clone();
+    unlimited.daily_limit = 100;
+    let RunOutcome::Finished(r) = run_task(&unlimited, &third, &e.client, &e.ctx()).await.unwrap() else { panic!() };
+    assert_eq!(r.state, TaskState::Done);
 }

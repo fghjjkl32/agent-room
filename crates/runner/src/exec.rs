@@ -5,13 +5,14 @@
 use crate::changes;
 use crate::config::{repo_of, AgentCfg, CapabilityCfg, CapabilityKind};
 use crate::lending::LendingUsage;
-use crate::prompt::{build_prompt, IN_DIR, OUT_DIR};
+use crate::prompt::{build_prompt_with, IN_DIR, OUT_DIR};
 use crate::worklog::{final_message, parse_line, redact, reported_error};
 use crate::worktree::{self, Worktree};
 use anyhow::{anyhow, Context, Result};
 use mcp::{runner_session_header, RoomRegistry, RunnerSide};
-use member::RoomClient;
+use member::{MemberError, RoomClient};
 use proto::{scope_allows, AgentId, ArtifactId, ScopeRule, TaskId, TaskState, TaskView, WorklogEntry, WorklogKind};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -172,6 +173,9 @@ pub struct RunContext {
     /// Overrides the capability's `max_minutes` (tests).
     pub max_run: Option<Duration>,
     pub post_run: Option<Arc<dyn PostRun>>,
+    /// Waits between `finish` attempts when the host cannot be reached or answers 5xx/408/429.
+    /// Default 8, 16, 32, 64 s (5 attempts over about 2 minutes).
+    pub finish_retry: Vec<Duration>,
 }
 
 impl RunContext {
@@ -189,6 +193,7 @@ impl RunContext {
             worklog_interval: Duration::from_secs(5),
             max_run: None,
             post_run: None,
+            finish_retry: [8, 16, 32, 64].map(Duration::from_secs).to_vec(),
         }
     }
 }
@@ -245,6 +250,15 @@ pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient,
         return Ok(RunOutcome::Skipped { reason });
     }
     let lending = cap.kind == CapabilityKind::Lending;
+    // One lending run per lending folder at a time (spec §7.6), held until the run is finished.
+    let _slot = if lending {
+        match LendingSlot::take(&cap.workdir) {
+            Some(s) => Some(s),
+            None => return Ok(RunOutcome::Skipped { reason: format!("빌려주기 폴더 {} 에서 다른 작업이 실행 중이라 기다립니다.", cap.workdir.display()) }),
+        }
+    } else {
+        None
+    };
     if lending && !LendingUsage::try_take(&ctx.home, cap).context("빌려주기 사용량 파일을 쓰지 못했습니다")? {
         return Ok(RunOutcome::Skipped { reason: format!("'{}' 은 오늘 빌려주기 한도({}건)를 다 썼습니다.", cap.name, cap.daily_limit) });
     }
@@ -279,9 +293,22 @@ pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient,
             }
         }
     }
-    drop(heartbeat);
     let body = redact(&body);
-    client.finish(&task.id, state, &body, &lease).await.context("작업 완료를 방 서버에 알리지 못했습니다")?;
+    // The heartbeat keeps the lease alive while `finish` is retried; otherwise a host that was
+    // briefly unreachable would requeue the task and the whole run would happen again.
+    let finished = finish_with_retry(&ctx.finish_retry, || client.finish(&task.id, state, &body, &lease)).await;
+    let finished = match finished {
+        Err(e) if e.code() == Some("not_claimed") || e.code() == Some("stale_lease") => {
+            // An earlier attempt may have reached the host even though its answer was lost.
+            match client.task(&task.id).await {
+                Ok(t) if t.state == state && t.result.as_deref() == Some(body.as_str()) => Ok(()),
+                _ => Err(e),
+            }
+        }
+        other => other,
+    };
+    drop(heartbeat);
+    finished.context("작업 완료를 방 서버에 알리지 못했습니다")?;
     Ok(RunOutcome::Finished(RunReport { task_id: task.id.clone(), state, result: body, artifacts, worktree, exit_code }))
 }
 
@@ -295,6 +322,93 @@ async fn heartbeat_loop(client: RoomClient, task: TaskId, lease: String, every: 
             }
             // Network hiccup: try again next tick; the lease outlives a few missed beats.
         }
+    }
+}
+
+/// Whether a failed host call is worth repeating: the host was unreachable, or answered 5xx,
+/// 408 or 429. Any other answer (409 `stale_lease`, 4xx) is final.
+pub(crate) fn transient(e: &MemberError) -> bool {
+    match e {
+        MemberError::ConnectFailed(_) | MemberError::Protocol(_) => true,
+        MemberError::Api { status, .. } => *status >= 500 || *status == 408 || *status == 429,
+        _ => false,
+    }
+}
+
+/// Calls `f` until it succeeds, fails for good, or every wait in `delays` was used
+/// (`delays.len() + 1` attempts).
+pub(crate) async fn finish_with_retry<F, Fut>(delays: &[Duration], mut f: F) -> std::result::Result<(), MemberError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = std::result::Result<(), MemberError>>,
+{
+    let mut waits = delays.iter();
+    loop {
+        match f().await {
+            Ok(()) => return Ok(()),
+            Err(e) if transient(&e) => match waits.next() {
+                Some(d) => tokio::time::sleep(*d).await,
+                None => return Err(e),
+            },
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Process-wide set of lending folders with a run in progress.
+static LENDING_BUSY: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// The right to run in one lending folder; released on drop.
+struct LendingSlot(PathBuf);
+
+impl LendingSlot {
+    fn take(folder: &Path) -> Option<LendingSlot> {
+        let key = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+        let inserted = LENDING_BUSY.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone());
+        // Built only when taken: dropping a slot unlocks the set again.
+        if inserted {
+            Some(LendingSlot(key))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for LendingSlot {
+    fn drop(&mut self) {
+        LENDING_BUSY.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
+/// Marks a per-task lending folder as made by Agent Room (so a leftover one may be replaced).
+const LENDING_MARKER: &str = ".agent-room-task";
+
+/// `<lending folder>/<task id>/`, made fresh for one lending run and removed when it ends, so
+/// nothing one requester's run wrote is there for the next one. The user's lending folder itself
+/// is never removed.
+struct LendingRunDir(PathBuf);
+
+impl LendingRunDir {
+    fn create(folder: &Path, task: &TaskId) -> Result<LendingRunDir> {
+        std::fs::create_dir_all(folder).with_context(|| format!("{} 를 만들지 못했습니다", folder.display()))?;
+        let dir = folder.join(task.as_str());
+        if std::fs::symlink_metadata(&dir).is_ok() {
+            // Left by an earlier attempt at the same task: replace it only if Agent Room made it.
+            if !dir.is_dir() || std::fs::symlink_metadata(&dir)?.file_type().is_symlink() || !dir.join(LENDING_MARKER).is_file() {
+                return Err(anyhow!("빌려주기 폴더에 이미 {} 가 있어 작업 폴더로 쓸 수 없습니다. 이 폴더를 옮기거나 지운 뒤 다시 시도해 주세요.", dir.display()));
+            }
+            std::fs::remove_dir_all(&dir).with_context(|| format!("이전 작업 폴더 {} 를 지우지 못했습니다", dir.display()))?;
+        }
+        std::fs::create_dir(&dir).with_context(|| format!("{} 를 만들지 못했습니다", dir.display()))?;
+        std::fs::write(dir.join(LENDING_MARKER), task.as_str()).with_context(|| format!("{} 를 쓰지 못했습니다", dir.display()))?;
+        Ok(LendingRunDir(dir))
+    }
+}
+
+impl Drop for LendingRunDir {
+    fn drop(&mut self) {
+        // Created by this run; `remove_dir_all` removes a symlink itself, never its target.
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -327,6 +441,7 @@ impl<T> Drop for AbortOnDrop<T> {
 }
 
 /// Runs `sh -c command` in its own process group with the output discarded, bounded by `max_run`.
+/// A non-zero exit or running out of time is an error (Korean text).
 /// Shares the group handling of `execute` (TERM then KILL of everything left in the group, kill on
 /// drop and on timeout) for runs that only matter through their side effects (the answer run).
 pub(crate) async fn run_shell(command: &str, cwd: &Path, envs: &[(&str, String)], max_run: Duration) -> Result<()> {
@@ -339,8 +454,8 @@ pub(crate) async fn run_shell(command: &str, cwd: &Path, envs: &[(&str, String)]
     cmd.process_group(0);
     let mut child = cmd.spawn().context("AI 를 실행하지 못했습니다")?;
     let mut group = GroupGuard(if cfg!(unix) { child.id() } else { None });
-    tokio::select! {
-        s = child.wait() => drop(s.context("AI 프로세스를 기다리지 못했습니다")?),
+    let status = tokio::select! {
+        s = child.wait() => Some(s.context("AI 프로세스를 기다리지 못했습니다")?),
         _ = tokio::time::sleep(max_run) => {
             group.kill();
             let _ = child.start_kill();
@@ -348,12 +463,21 @@ pub(crate) async fn run_shell(command: &str, cwd: &Path, envs: &[(&str, String)]
                 Ok(s) => drop(s.context("AI 프로세스를 기다리지 못했습니다")?),
                 Err(_) => return Err(anyhow!("AI 를 멈추려 했지만 프로세스가 {}초 안에 끝나지 않았습니다.", KILL_WAIT.as_secs())),
             }
+            None
         }
-    }
+    };
     group.term();
     tokio::time::sleep(Duration::from_millis(50)).await;
     group.kill();
-    Ok(())
+    match status {
+        None => Err(anyhow!("AI 가 제한 시간({}초) 안에 끝나지 않아 멈췄습니다.", max_run.as_secs())),
+        Some(s) if !s.success() => {
+            let code = s.code().map_or_else(|| "신호로 종료".to_string(), |c| format!("종료 코드 {c}"));
+            let hint = if s.code() == Some(127) { " 실행 명령을 찾지 못했을 수 있습니다 (AI 가 설치되어 있는지 확인해 주세요)." } else { "" };
+            Err(anyhow!("AI 실행이 실패했습니다 ({code}).{hint}"))
+        }
+        Some(_) => Ok(()),
+    }
 }
 
 /// Sends a signal to a whole process group (the AI runs in its own group).
@@ -451,9 +575,12 @@ async fn execute(
     let files = RunFiles(ctx.home.join("runs").join(task.id.as_str()));
     std::fs::create_dir_all(&files.0).with_context(|| format!("{} 를 만들지 못했습니다", files.0.display()))?;
 
+    let mut _lending_dir = None;
     let run_dir = if lending {
-        std::fs::create_dir_all(&cap.workdir).with_context(|| format!("{} 를 만들지 못했습니다", cap.workdir.display()))?;
-        cap.workdir.clone()
+        let d = LendingRunDir::create(&cap.workdir, &task.id)?;
+        let dir = d.0.clone();
+        _lending_dir = Some(d);
+        dir
     } else {
         let wt = worktree::create(&cap.workdir, &ctx.home, &task.id).map_err(|e| anyhow!("작업 복사본(git worktree)을 만들지 못했습니다: {e:#}"))?;
         let dir = wt.workdir.clone();
@@ -462,15 +589,13 @@ async fn execute(
     };
     let out_dir = run_dir.join(OUT_DIR);
     let in_dir = run_dir.join(IN_DIR);
-    if lending {
-        // The lending folder is reused: start each task with empty output and download folders.
-        let _ = std::fs::remove_dir_all(&out_dir);
-        let _ = std::fs::remove_dir_all(&in_dir);
-    }
     std::fs::create_dir_all(&out_dir)?;
     std::fs::create_dir_all(&in_dir)?;
 
-    let prompt = build_prompt(task, task.autonomy.min(cap.autonomy), &run_dir, lending);
+    // Codex's workspace-write sandbox cannot write the main repo's `.git`, so it cannot commit in
+    // a linked worktree: the runner commits for it after the run.
+    let runner_commits = runtime == "codex" && !lending;
+    let prompt = build_prompt_with(task, task.autonomy.min(cap.autonomy), &run_dir, lending, runner_commits);
     let prompt_file = files.0.join("prompt.md");
     write_private(&prompt_file, &prompt)?;
 
@@ -605,6 +730,18 @@ async fn execute(
     let _ = stop_flush.send(true);
     let _ = (&mut flusher.0).await;
 
+    let ran_ok = !timed_out && status.success() && !reported_failure;
+    let mut commit_note = None;
+    if let (true, true, Some(wt)) = (runner_commits, ran_ok, worktree_out.as_ref()) {
+        let (wt, message) = (wt.clone(), runner_commit_message(task));
+        let committed = tokio::task::spawn_blocking(move || worktree::commit_all(&wt, &message)).await.unwrap_or_else(|e| Err(anyhow!("{e}")));
+        match committed {
+            Ok(true) => pending.lock().unwrap().push(WorklogEntry { at: now_ms(), kind: WorklogKind::Note, text: "AI 가 남긴 변경을 앱이 이 작업 브랜치에 커밋했습니다.".into() }),
+            Ok(false) => {}
+            Err(e) => commit_note = Some(redact(&format!("AI 가 남긴 변경을 커밋하지 못했습니다: {e:#}"))),
+        }
+    }
+
     // The AI's own entries go first, in their own batch, so the `changes` entry below cannot make
     // a host that does not know it yet reject them too.
     flush(&pending, client, &task.id).await;
@@ -640,6 +777,9 @@ async fn execute(
         }
         (TaskState::Failed, b)
     };
+    if let Some(n) = commit_note {
+        body.push_str(&format!("\n\n{n}"));
+    }
     if !upload_errors.is_empty() {
         body.push_str(&format!("\n\n결과물을 올리지 못했습니다:\n{}", upload_errors.join("\n")));
     }
@@ -665,6 +805,11 @@ async fn changes_entry(client: &RoomClient, task: &TaskId, wt: &Worktree) -> (Op
         Err(e) => (changes::PatchRef::Failed(redact(&e.to_string())), None),
     };
     (Some(WorklogEntry { at: now_ms(), kind: WorklogKind::Changes, text: changes::summary_text(&c, &patch) }), id)
+}
+
+/// Commit message when the runner commits for the AI: `agent-room: <PR title>` and the task id.
+fn runner_commit_message(task: &TaskView) -> String {
+    redact(&format!("agent-room: {}\n\nAgent Room 작업 {}", crate::pr::pr_title(task), task.id))
 }
 
 fn now_ms() -> i64 {
@@ -709,5 +854,59 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
         } else if meta.is_file() {
             out.push(e.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn api(status: u16, code: &str) -> MemberError {
+        MemberError::Api { status, code: code.into() }
+    }
+
+    async fn attempts(results: Vec<std::result::Result<(), MemberError>>) -> (std::result::Result<(), MemberError>, usize) {
+        let n = AtomicUsize::new(0);
+        let results = Mutex::new(results.into_iter());
+        let delays = [Duration::from_millis(1); 4];
+        let out = finish_with_retry(&delays, || {
+            n.fetch_add(1, Ordering::SeqCst);
+            let next = results.lock().unwrap().next().unwrap_or(Ok(()));
+            async move { next }
+        })
+        .await;
+        (out, n.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn finish_is_retried_after_a_network_error_or_5xx() {
+        let (out, n) = attempts(vec![Err(MemberError::ConnectFailed("reset".into())), Ok(())]).await;
+        assert!(out.is_ok());
+        assert_eq!(n, 2);
+        let (out, n) = attempts(vec![Err(api(503, "http_503")), Err(api(429, "http_429")), Err(api(408, "http_408")), Ok(())]).await;
+        assert!(out.is_ok());
+        assert_eq!(n, 4);
+    }
+
+    #[tokio::test]
+    async fn finish_gives_up_on_a_final_answer_or_after_five_attempts() {
+        let (out, n) = attempts(vec![Err(api(409, "stale_lease")), Ok(())]).await;
+        assert_eq!(out.unwrap_err().code(), Some("stale_lease"));
+        assert_eq!(n, 1);
+        let (out, n) = attempts(vec![Err(MemberError::ConnectFailed("x".into())), Err(api(400, "bad_state"))]).await;
+        assert_eq!(out.unwrap_err().code(), Some("bad_state"));
+        assert_eq!(n, 2);
+        let (out, n) = attempts((0..10).map(|_| Err(api(502, "http_502"))).collect()).await;
+        assert_eq!(out.unwrap_err().code(), Some("http_502"));
+        assert_eq!(n, 5);
+    }
+
+    #[test]
+    fn default_finish_retry_spans_about_two_minutes() {
+        let ctx = RunContext::new("/h".into(), Arc::new(RoomRegistry::new("t")), "u".into(), AgentCfg { name: "a".into(), runtime: "claude".into(), command_template: None, capability: vec![] }, AgentId("x".into()));
+        let total: Duration = ctx.finish_retry.iter().sum();
+        assert_eq!(ctx.finish_retry.len() + 1, 5);
+        assert!(total >= Duration::from_secs(100) && total <= Duration::from_secs(150), "{total:?}");
     }
 }

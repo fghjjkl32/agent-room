@@ -402,8 +402,14 @@ impl Room {
     async fn answer(&self, ev: Event) {
         let Some(cfg) = &self.answer else { return };
         match handle_event(cfg, &self.client, &self.tracker, &ev).await {
-            Ok(Some(o)) if o.ai_replied && !o.needs_human => self.say(&format!("작업 {} 의 질문에 AI 가 자동으로 답했습니다.", o.answer.task_id)),
-            Ok(_) => {}
+            Ok(Some(o)) => {
+                if let Some(why) = &o.diagnostic {
+                    self.say(&format!("작업 {} 의 질문에 자동 답변 AI 가 답하지 못했습니다: {why} 질문을 사람 확인으로 넘겼습니다.", o.answer.task_id));
+                } else if o.ai_replied && !o.needs_human {
+                    self.say(&format!("작업 {} 의 질문에 AI 가 자동으로 답했습니다.", o.answer.task_id));
+                }
+            }
+            Ok(None) => {}
             Err(e) => self.say(&format!("질문에 자동으로 답하지 못했습니다: {e:#}")),
         }
     }

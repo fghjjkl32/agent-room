@@ -21,6 +21,12 @@ fn autonomy_text(a: Autonomy) -> &'static str {
 /// is described as data from another agent. Note for `scripts/fake-agent.sh`: the template text
 /// must never contain the upper-case body markers it looks for (FAIL, COMMIT, ...).
 pub fn build_prompt(task: &TaskView, autonomy: Autonomy, workdir: &Path, lending: bool) -> String {
+    build_prompt_with(task, autonomy, workdir, lending, false)
+}
+
+/// [`build_prompt`], and with `runner_commits` the AI is told not to commit: the runner commits
+/// what it leaves (codex cannot commit inside a linked worktree).
+pub fn build_prompt_with(task: &TaskView, autonomy: Autonomy, workdir: &Path, lending: bool, runner_commits: bool) -> String {
     let dir = workdir.display();
     let mut p = String::new();
     p.push_str(&format!("# Agent Room 요청 (작업 {})\n\n", task.id));
@@ -31,6 +37,8 @@ pub fn build_prompt(task: &TaskView, autonomy: Autonomy, workdir: &Path, lending
     p.push_str(&format!("- 허용된 작업 폴더: {dir} (이 폴더 밖의 파일은 읽거나 고치지 마세요)\n"));
     if lending {
         p.push_str("- 이 작업은 사용량 빌려주기 작업입니다. 셸 명령은 쓸 수 없고, 작업 폴더 안의 파일만 다룹니다.\n");
+    } else if runner_commits {
+        p.push_str("- 파일만 고치고 git 커밋은 하지 마세요. 이 환경에서는 커밋할 수 없으며, 작업이 끝나면 앱이 바뀐 내용을 이 작업 복사본의 브랜치에 대신 커밋합니다. push 도 하지 마세요 (git push 금지). 브랜치를 바꾸지 마세요.\n");
     } else {
         p.push_str("- 바뀐 내용은 이 작업 복사본의 현재 브랜치에 커밋하세요. 커밋은 하되 push 는 하지 마세요 (git push 금지). 브랜치를 바꾸지 마세요.\n");
     }

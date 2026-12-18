@@ -59,6 +59,9 @@ pub struct AnswerOutcome {
     /// The AI itself posted the answer (false: the default message, or an answer that was already
     /// there before this run started).
     pub ai_replied: bool,
+    /// Why the answer AI did not answer (could not start, failed, ran out of time, or exited
+    /// without replying), in Korean, for the `serve` output. `None` when it answered or was not run.
+    pub diagnostic: Option<String>,
 }
 
 /// Command for an answer run: no repo access, no shell for Claude, only the two thread tools of
@@ -117,20 +120,22 @@ pub async fn answer_question(cfg: &AnswerCfg, thread: &[Message], client: &RoomC
     // Someone (a person at this PC, a previous run) may have answered already.
     if let Some(done) = find_answer(client, &task.id, &question.id).await? {
         let needs_human = done.needs_human;
-        return Ok(AnswerOutcome { question_id: question.id.clone(), answer: done, needs_human, ai_replied: false });
+        return Ok(AnswerOutcome { question_id: question.id.clone(), answer: done, needs_human, ai_replied: false, diagnostic: None });
     }
 
-    // A failed run is not an error for the caller: it ends in the default message below.
-    let _ = run_answer_ai(cfg, &task, thread, client).await;
+    // A failed run is not an error for the caller: it ends in the default message below, and the
+    // reason goes to the `serve` output.
+    let run_error = run_answer_ai(cfg, &task, thread, client).await.err().map(|e| redact(&format!("{e:#}")));
 
-    let (answer, ai_replied) = match find_answer(client, &task.id, &question.id).await? {
+    let (answer, ai_replied, diagnostic) = match find_answer(client, &task.id, &question.id).await? {
         Some(m) => {
             let by_ai = m.answered_by == Some(AnsweredBy::Ai);
-            (m, by_ai)
+            (m, by_ai, run_error)
         }
         None => {
             let msg = PostMessage { from: task.from_agent.clone(), kind: MsgKind::Answer, body: DEFAULT_ANSWER.into(), needs_human: true, answered_by: Some(AnsweredBy::Ai) };
-            (client.post_message(&task.id, &msg).await.context("기본 답변을 보내지 못했습니다")?, false)
+            let posted = client.post_message(&task.id, &msg).await.context("기본 답변을 보내지 못했습니다")?;
+            (posted, false, Some(run_error.unwrap_or_else(|| "AI 가 답을 보내지 않고 끝났습니다.".to_string())))
         }
     };
     let needs_human = answer.needs_human;
@@ -139,7 +144,7 @@ pub async fn answer_question(cfg: &AnswerCfg, thread: &[Message], client: &RoomC
             let _ = tx.send(HumanNeeded { task_id: task.id.clone() });
         }
     }
-    Ok(AnswerOutcome { question_id: question.id.clone(), answer, needs_human, ai_replied })
+    Ok(AnswerOutcome { question_id: question.id.clone(), answer, needs_human, ai_replied, diagnostic })
 }
 
 /// The first answer posted after `question`, if any.
@@ -224,10 +229,21 @@ pub async fn handle_event(cfg: &AnswerCfg, client: &RoomClient, tracker: &Answer
         if !mine {
             return Ok(None);
         }
-        let thread = client.messages(&task.id, None).await?;
-        // Answer exactly the announced question, even if newer messages arrived meanwhile.
-        let Some(pos) = thread.iter().position(|x| x.id == m.id) else { return Ok(None) };
-        answer_question(cfg, &thread[..=pos], client).await.map(Some)
+        let answered = async {
+            let thread = client.messages(&task.id, None).await?;
+            // Answer exactly the announced question, even if newer messages arrived meanwhile.
+            let Some(pos) = thread.iter().position(|x| x.id == m.id) else { return Ok(None) };
+            answer_question(cfg, &thread[..=pos], client).await.map(Some)
+        }
+        .await;
+        if answered.is_err() {
+            // Our own request's question could not be answered at all (not even the default
+            // message): a person has to look at it.
+            if let Some(tx) = &cfg.notify {
+                let _ = tx.send(HumanNeeded { task_id: task.id.clone() });
+            }
+        }
+        answered
     }
     .await;
     if result.is_err() {

@@ -103,6 +103,29 @@ pub fn change_summary(wt: &Worktree) -> Result<Option<String>> {
     Ok(Some(format!("커밋:\n{log}\n\n바뀐 파일:\n{stat}")))
 }
 
+/// Commits everything left uncommitted in the worktree (`git add -A`, so ignored and excluded
+/// files stay out) on its branch, for an AI that cannot commit itself (codex). Uses the repo's
+/// configured identity, or `Agent Room <agent-room@localhost>` if it has none. Hooks are not run
+/// (the AI could have written them) and the commit is not signed (nobody is there to unlock a
+/// key). Returns whether a commit was made.
+pub fn commit_all(wt: &Worktree, message: &str) -> Result<bool> {
+    if git(&wt.path, &["status", "--porcelain"])?.trim().is_empty() {
+        return Ok(false);
+    }
+    git(&wt.path, &["-c", "core.hooksPath=/dev/null", "add", "-A"])?;
+    if git(&wt.path, &["diff", "--cached", "--name-only"])?.trim().is_empty() {
+        return Ok(false);
+    }
+    let mut args: Vec<&str> = vec!["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"];
+    let has_identity = git(&wt.path, &["config", "user.email"]).is_ok_and(|e| !e.trim().is_empty());
+    if !has_identity {
+        args.extend(["-c", "user.name=Agent Room", "-c", "user.email=agent-room@localhost"]);
+    }
+    args.extend(["commit", "-q", "--no-verify", "-m", message]);
+    git(&wt.path, &args)?;
+    Ok(true)
+}
+
 /// Removes the worktree and its branch (Task 10 calls this after the PR step succeeded).
 pub fn remove(wt: &Worktree) -> Result<()> {
     let path = wt.path.to_str().context("작업 복사본 경로가 UTF-8 이 아닙니다")?;

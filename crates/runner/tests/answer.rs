@@ -94,6 +94,7 @@ async fn auto_answer_replies_to_question() {
     let out = answer_question(&cfg, &thread, &e.client).await.unwrap();
     assert!(!out.needs_human);
     assert!(out.ai_replied);
+    assert_eq!(out.diagnostic, None);
     let msgs = e.client.messages(&task, None).await.unwrap();
     let ans = msgs.last().unwrap();
     assert_eq!(ans.kind, MsgKind::Answer);
@@ -136,6 +137,7 @@ async fn silent_agent_escalates_with_default_message() {
     let msgs = e.client.messages(&task, None).await.unwrap();
     let ans = msgs.last().unwrap();
     assert_eq!(ans.body, "자동 답변을 만들지 못했습니다.");
+    assert!(out.diagnostic.as_deref().unwrap().contains("답을 보내지 않고"), "{:?}", out.diagnostic);
     assert_eq!((ans.kind, ans.needs_human, ans.answered_by, &ans.from), (MsgKind::Answer, true, Some(AnsweredBy::Ai), &e.requester));
     assert_eq!(rx.try_recv().unwrap(), HumanNeeded { task_id: task });
 }
@@ -170,7 +172,27 @@ async fn run_over_time_limit_is_killed_and_escalates() {
     let out = answer_question(&cfg, &thread, &e.client).await.unwrap();
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(out.needs_human && !out.ai_replied);
+    assert!(out.diagnostic.as_deref().unwrap().contains("제한 시간"), "{:?}", out.diagnostic);
     assert_eq!(e.client.messages(&task, None).await.unwrap().last().unwrap().body, DEFAULT_ANSWER);
     let left = std::process::Command::new("pgrep").args(["-f", "sleep 30"]).output().unwrap();
     assert!(String::from_utf8_lossy(&left.stdout).trim().is_empty(), "sleep left running");
+}
+
+#[tokio::test]
+async fn failing_or_missing_answer_ai_is_diagnosed_and_goes_to_a_person() {
+    let e = env().await;
+    for (template, want) in [("echo boom >&2; exit 3", "종료 코드 3"), ("/nonexistent/answer-ai {prompt_file}", "종료 코드 127")] {
+        let (task, thread) = e.ask("ANSWER_OK 실패하는 AI").await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut cfg = e.cfg();
+        cfg.agent.command_template = Some(template.into());
+        cfg.notify = Some(tx);
+        let out = answer_question(&cfg, &thread, &e.client).await.unwrap();
+        assert!(out.needs_human && !out.ai_replied);
+        let why = out.diagnostic.unwrap();
+        assert!(why.contains(want) && why.contains("AI 실행이 실패했습니다"), "{why}");
+        let last = e.client.messages(&task, None).await.unwrap().last().unwrap().clone();
+        assert_eq!((last.kind, last.body.as_str(), last.needs_human), (MsgKind::Answer, DEFAULT_ANSWER, true));
+        assert_eq!(rx.try_recv().unwrap(), HumanNeeded { task_id: task });
+    }
 }
