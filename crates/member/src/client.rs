@@ -388,6 +388,106 @@ impl RoomClient {
         self.get_json(&format!("/v1/tasks/{id}/worklog")).await
     }
 
+    // ---- shared workspaces ----
+
+    async fn ws_post_unit<B: Serialize + ?Sized>(&self, method: reqwest::Method, path: &str, body: &B) -> Result<()> {
+        let _: serde_json::Value = self.send_json(method, path, body).await?;
+        Ok(())
+    }
+
+    pub async fn create_workspace(&self, req: &NewWorkspace) -> Result<WorkspaceSnapshot> {
+        let snap: WorkspaceSnapshot = self.send_json(reqwest::Method::POST, "/v1/workspaces", req).await?;
+        check_workspace_id(&snap.id)?;
+        Ok(snap)
+    }
+
+    /// The workspaces this member takes part in.
+    pub async fn workspaces(&self) -> Result<Vec<WorkspaceSummary>> {
+        let list: Vec<WorkspaceSummary> = self.get_json("/v1/workspaces").await?;
+        Ok(list.into_iter().filter(|w| proto::is_safe_id(w.id.as_str())).collect())
+    }
+
+    /// Fails with `Protocol` if `id` or the returned workspace id is not a safe id.
+    pub async fn workspace(&self, id: &WorkspaceId) -> Result<WorkspaceSnapshot> {
+        check_workspace_id(id)?;
+        let snap: WorkspaceSnapshot = self.get_json(&format!("/v1/workspaces/{id}")).await?;
+        if &snap.id != id {
+            return Err(MemberError::Protocol(format!("unexpected workspace id {:?}", snap.id.as_str())));
+        }
+        Ok(snap)
+    }
+
+    /// The snapshot body exactly as the host sent it (for byte comparison).
+    pub async fn workspace_raw(&self, id: &WorkspaceId) -> Result<Vec<u8>> {
+        check_workspace_id(id)?;
+        let resp = self.send(self.req(reqwest::Method::GET, &format!("/v1/workspaces/{id}"))).await?;
+        Ok(resp.bytes().await.map_err(net_err)?.to_vec())
+    }
+
+    pub async fn workspace_request(&self, id: &WorkspaceId, body: &str) -> Result<WorkspaceItem> {
+        check_workspace_id(id)?;
+        self.send_json(reqwest::Method::POST, &format!("/v1/workspaces/{id}/requests"), &WorkspaceRequest { body: body.into() }).await
+    }
+
+    pub async fn workspace_cancel(&self, id: &WorkspaceId, item: &TaskId) -> Result<()> {
+        check_workspace_id(id)?;
+        check_task_id(item)?;
+        self.ws_post_unit(reqwest::Method::POST, &format!("/v1/workspaces/{id}/requests/{item}/cancel"), &serde_json::json!({})).await
+    }
+
+    pub async fn workspace_post(&self, id: &WorkspaceId, post: &WorkspacePost) -> Result<WorkspaceMessage> {
+        check_workspace_id(id)?;
+        self.send_json(reqwest::Method::POST, &format!("/v1/workspaces/{id}/messages"), post).await
+    }
+
+    pub async fn workspace_stop(&self, id: &WorkspaceId, item: &TaskId) -> Result<()> {
+        check_workspace_id(id)?;
+        self.ws_post_unit(reqwest::Method::POST, &format!("/v1/workspaces/{id}/stop"), &WorkspaceStop { item_id: item.clone() }).await
+    }
+
+    pub async fn workspace_invite(&self, id: &WorkspaceId, members: &[MemberId]) -> Result<()> {
+        check_workspace_id(id)?;
+        self.ws_post_unit(reqwest::Method::POST, &format!("/v1/workspaces/{id}/members"), &WorkspaceInvite { members: members.to_vec() }).await
+    }
+
+    pub async fn workspace_remove(&self, id: &WorkspaceId, member: &MemberId) -> Result<()> {
+        check_workspace_id(id)?;
+        if !proto::is_safe_id(member.as_str()) {
+            return Err(MemberError::Protocol(format!("invalid member id {:?}", member.as_str())));
+        }
+        self.ws_post_unit(reqwest::Method::POST, &format!("/v1/workspaces/{id}/members/{member}/remove"), &serde_json::json!({})).await
+    }
+
+    pub async fn workspace_leave(&self, id: &WorkspaceId) -> Result<()> {
+        check_workspace_id(id)?;
+        self.ws_post_unit(reqwest::Method::POST, &format!("/v1/workspaces/{id}/leave"), &serde_json::json!({})).await
+    }
+
+    pub async fn workspace_set_base(&self, id: &WorkspaceId, base: &str) -> Result<()> {
+        check_workspace_id(id)?;
+        self.ws_post_unit(reqwest::Method::POST, &format!("/v1/workspaces/{id}/base"), &WorkspaceBase { base_commit: base.into() }).await
+    }
+
+    pub async fn workspace_report_changes(&self, id: &WorkspaceId, c: &WorkspaceChanges) -> Result<()> {
+        check_workspace_id(id)?;
+        self.ws_post_unit(reqwest::Method::PUT, &format!("/v1/workspaces/{id}/changes"), &WorkspaceChangesReport { changes: c.clone() }).await
+    }
+
+    pub async fn workspace_finish(&self, id: &WorkspaceId) -> Result<()> {
+        check_workspace_id(id)?;
+        self.ws_post_unit(reqwest::Method::POST, &format!("/v1/workspaces/{id}/finish"), &serde_json::json!({})).await
+    }
+
+    pub async fn workspace_finished(&self, id: &WorkspaceId, r: &WorkspaceFinished) -> Result<()> {
+        check_workspace_id(id)?;
+        self.ws_post_unit(reqwest::Method::POST, &format!("/v1/workspaces/{id}/finished"), r).await
+    }
+
+    pub async fn workspace_close(&self, id: &WorkspaceId) -> Result<()> {
+        check_workspace_id(id)?;
+        self.ws_post_unit(reqwest::Method::POST, &format!("/v1/workspaces/{id}/close"), &serde_json::json!({})).await
+    }
+
     // ---- artifacts ----
 
     /// The files uploaded for a task, oldest first.
@@ -518,6 +618,14 @@ impl FatalReason {
         match self {
             FatalReason::CertMismatch => MemberError::CertMismatch,
         }
+    }
+}
+
+fn check_workspace_id(id: &WorkspaceId) -> Result<()> {
+    if proto::is_safe_id(id.as_str()) {
+        Ok(())
+    } else {
+        Err(MemberError::Protocol(format!("invalid workspace id {:?}", id.as_str())))
     }
 }
 

@@ -383,3 +383,59 @@ async fn mdns_discovers_advertised_room() {
     let rooms = member::discover(Duration::from_secs(5)).await;
     assert!(rooms.iter().any(|r| r.name == "mdns-테스트방" && r.port == h.addr.port()), "{rooms:?}");
 }
+
+#[tokio::test]
+async fn workspace_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let owner = join_member(&h, home.path(), tokens.clone(), "민수").await;
+    let guest = join_member(&h, home.path(), tokens.clone(), "지영").await;
+    let outsider = join_member(&h, home.path(), tokens.clone(), "철수").await;
+
+    owner.register_agents(&[AgentRegistration { name: "o-agent".into(), runtime: "claude".into(), capabilities: vec![cap("proj")] }]).await.unwrap();
+    let agent_id = owner.agents().await.unwrap().into_iter().find(|a| a.name == "o-agent").unwrap().id;
+
+    let mut events = Box::pin(guest.events());
+    let snap = owner
+        .create_workspace(&NewWorkspace { agent_id, capability: "proj".into(), title: "같이 작업".into(), members: vec![guest.member_id().clone()] })
+        .await
+        .unwrap();
+    assert_eq!(snap.members.len(), 2);
+    let list = guest.workspaces().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, snap.id);
+    assert!(outsider.workspaces().await.unwrap().is_empty());
+
+    let item = guest.workspace_request(&snap.id, "첫 요청\n자세히").await.unwrap();
+    let a = owner.workspace_raw(&snap.id).await.unwrap();
+    let b = guest.workspace_raw(&snap.id).await.unwrap();
+    assert_eq!(a, b);
+    let parsed: WorkspaceSnapshot = serde_json::from_slice(&a).unwrap();
+    assert_eq!(parsed, owner.workspace(&snap.id).await.unwrap());
+    assert_eq!(parsed.queue.len(), 1);
+    assert_eq!(parsed.queue[0].id, item.id);
+
+    // An outsider cannot cancel, or even see, the workspace.
+    let err = outsider.workspace_cancel(&snap.id, &item.id).await.unwrap_err();
+    assert_eq!(err.code(), Some("unknown_workspace"), "{err:?}");
+    let err = outsider.workspace(&snap.id).await.unwrap_err();
+    assert_eq!(err.code(), Some("unknown_workspace"), "{err:?}");
+
+    // The guest's event stream carries increasing seq numbers.
+    let mut seqs = Vec::new();
+    while seqs.len() < 2 {
+        let ev = tokio::time::timeout(Duration::from_secs(5), events.next()).await.expect("event in time").expect("stream open");
+        if let Event::WorkspaceChanged { workspace_id, seq } = ev {
+            assert_eq!(workspace_id, snap.id);
+            seqs.push(seq);
+        }
+    }
+    assert!(seqs[0] < seqs[1], "{seqs:?}");
+
+    guest.workspace_cancel(&snap.id, &item.id).await.unwrap();
+    owner.workspace_post(&snap.id, &WorkspacePost { body: "안녕".into(), reply_to: None }).await.unwrap();
+    owner.workspace_close(&snap.id).await.unwrap();
+    assert_eq!(guest.workspace(&snap.id).await.unwrap().state, WorkspaceState::Closed);
+}
