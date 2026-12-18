@@ -171,6 +171,46 @@ describe("Thread", () => {
     expect(detail).toHaveBeenCalledTimes(2);
   });
 
+  it("ignores a slower load of the thread it left", async () => {
+    const first = await ipc.threadDetail("r-web", "t-done");
+    const second = await ipc.threadDetail("r-web", "t-paused");
+    let releaseFirst!: (d: typeof first) => void;
+    vi.spyOn(ipc, "threadDetail").mockImplementation((_r, t) =>
+      t === "t-done" ? new Promise((res) => (releaseFirst = res)) : Promise.resolve(second),
+    );
+    const view = open("t-done");
+    await view.rerender({ roomId: "r-web", taskId: "t-paused" });
+    expect(await screen.findByRole("heading", { name: second.task.bodyFirstLine })).toBeTruthy();
+    releaseFirst(first);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole("heading", { name: first.task.bodyFirstLine })).toBeNull();
+    expect(screen.getByRole("heading", { name: second.task.bodyFirstLine })).toBeTruthy();
+  });
+
+  it("keeps the last thread shown and says so when a refresh fails", async () => {
+    open("t-done");
+    await screen.findByRole("heading", { name: "로그인 화면 버튼 색 바꾸기" });
+    const spy = vi.spyOn(ipc, "threadDetail").mockRejectedValueOnce(new Error("방장 PC 에 연결하지 못했습니다."));
+    mock.emit("thread-updated", { roomId: "r-web", taskId: "t-done" });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("최신 내용을 불러오지 못했습니다");
+    expect(alert.textContent).toContain("방장 PC 에 연결하지 못했습니다.");
+    expect(screen.getByRole("heading", { name: "로그인 화면 버튼 색 바꾸기" })).toBeTruthy();
+    await fireEvent.click(within(alert).getByRole("button", { name: "다시 불러오기" }));
+    await waitFor(() => expect(screen.queryByText(/최신 내용을 불러오지 못했습니다/)).toBeNull());
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("says when it cannot tell whether this PC hosts a paused thread", async () => {
+    const rooms = vi.spyOn(ipc, "listRooms").mockRejectedValueOnce(new Error("x"));
+    open("t-paused");
+    expect(await screen.findByText(/방 정보를 불러오지 못해 이 PC 가 방장인지 알 수 없습니다/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "이어가기" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "다시 불러오기" }));
+    expect(await screen.findByRole("button", { name: "이어가기" })).toBeTruthy();
+    expect(rooms).toHaveBeenCalledTimes(2);
+  });
+
   it("goes back to the room", async () => {
     open("t-done");
     await fireEvent.click(await screen.findByRole("button", { name: "웹팀" }));

@@ -22,17 +22,27 @@
   let detail = $state<ThreadDetail | null>(null);
   let room = $state<RoomSummary | null>(null);
   let loadError: string | null = $state(null);
+  /** The room list failed to load and the room is not known: whether this PC hosts is unknown. */
+  let roomUnknown = $state(false);
   let tab: Tab = $state("talk");
   let resuming = $state(false);
   let resumeError: string | null = $state(null);
 
+  /** Bumped by every load and thread change: only the latest load may write its result. */
+  let loadToken = 0;
+
   async function load(): Promise<void> {
+    const token = ++loadToken;
+    const [r, t] = [roomId, taskId];
     try {
-      const [d, rooms] = await Promise.all([ipc.threadDetail(roomId, taskId), ipc.listRooms().catch(() => null)]);
+      const [d, rooms] = await Promise.all([ipc.threadDetail(r, t), ipc.listRooms().catch(() => null)]);
+      if (token !== loadToken) return;
       detail = d;
-      if (rooms) room = rooms.find((r) => r.roomId === roomId) ?? null;
+      if (rooms) room = rooms.find((x) => x.roomId === r) ?? null;
+      roomUnknown = rooms === null && room === null;
       loadError = null;
     } catch (e) {
+      if (token !== loadToken) return;
       loadError = toAppError(e).message;
     }
   }
@@ -42,6 +52,9 @@
     void roomId;
     void taskId;
     detail = null;
+    room = null;
+    roomUnknown = false;
+    loadError = null;
     tab = "talk";
     void load();
     return onEvent("thread-updated", (p) => {
@@ -139,6 +152,13 @@
     </p>
   </header>
 
+  {#if loadError}
+    <p class="refresh-err" role="alert">
+      <span>최신 내용을 불러오지 못했습니다. 아래는 마지막으로 받은 내용입니다. ({loadError})</span>
+      <Button variant="plain" onclick={() => void load()}>다시 불러오기</Button>
+    </p>
+  {/if}
+
   <section class="progress" aria-labelledby="progress-title">
     <h2 class="visually-hidden" id="progress-title">진행 상태</h2>
     <ol class="stages">
@@ -163,11 +183,14 @@
         <strong>대화가 상한에 닿아 멈췄습니다.</strong>
         {#if room?.isHost}
           <span>이어가면 두 AI 가 대화를 계속합니다.</span>
+        {:else if roomUnknown}
+          <span>방 정보를 불러오지 못해 이 PC 가 방장인지 알 수 없습니다. 방장이면 다시 불러온 뒤 이어갈 수 있습니다.</span>
         {:else}
           <span>방장이 이어갈 수 있습니다.</span>
         {/if}
       </div>
-      {#if room?.isHost}<Button variant="primary" disabled={resuming} onclick={() => void resume()}>이어가기</Button>{/if}
+      {#if room?.isHost}<Button variant="primary" disabled={resuming} onclick={() => void resume()}>이어가기</Button>
+      {:else if roomUnknown}<Button onclick={() => void load()}>다시 불러오기</Button>{/if}
     </div>
     {#if resumeError}<div class="gap"><Notice tone="error" text={resumeError} /></div>{/if}
   {/if}
@@ -221,6 +244,18 @@
 {/if}
 
 <style>
+  .refresh-err {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin: 0 0 var(--space-3);
+    font-size: var(--text-small);
+    color: var(--danger);
+  }
+  .refresh-err span {
+    flex: 1;
+    min-width: 0;
+  }
   .crumb {
     margin: calc(-1 * var(--space-2)) 0 var(--space-2) -8px;
   }
