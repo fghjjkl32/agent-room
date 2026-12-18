@@ -692,6 +692,11 @@ impl PendingJoin {
         &self.member_id
     }
 
+    /// The room name the invite carried.
+    pub fn room_name(&self) -> &str {
+        &self.invite.room_name
+    }
+
     /// Polls until the host decides. On approval: keeps the token in the token store, writes
     /// `rooms.json`, and returns the connected client.
     pub async fn wait_approved(self) -> Result<RoomClient> {

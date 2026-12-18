@@ -22,6 +22,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::AbortHandle;
 
+mod claude_token;
+mod hosting;
+mod join;
+mod query;
+
+pub use claude_token::{claude_token_saved, save_claude_token};
+pub use hosting::{host_bind_ip, parse_autonomy, parse_rule, reopen_notice, rule_text, start_room};
+pub use join::join_room;
+pub use query::{connect_saved, task_log_text, tasks_text};
+
 /// Default port of the room host.
 pub const DEFAULT_HOST_PORT: u16 = 7420;
 /// Default port of the local MCP server (`127.0.0.1` only).

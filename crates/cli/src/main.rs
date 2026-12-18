@@ -1,14 +1,16 @@
 //! `agent-room`: run a room (host), join one, and serve this PC's agents (spec §7, §12).
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result};
 use chrono::TimeZone;
 use clap::{Parser, Subcommand};
-use cli::{watch_join_requests, absolute_home, format_log, mcp_config_text, pick_lan_ip, serve, state_label, token_store, ServeOptions, DEFAULT_HOST_PORT, DEFAULT_MCP_PORT};
-use host::{start_host, HostConfig, HostHandle, RoomOpened};
-use member::{agent_room_home, load_saved_rooms, local_ifaces, network_notice, JoinOptions, NetHint, RoomClient};
-use proto::{Autonomy, Invite, MemberId, ScopeRule, TaskId};
+use cli::{
+    absolute_home, connect_saved, host_bind_ip, join_room, mcp_config_text, parse_autonomy, parse_rule, reopen_notice, rule_text, serve, start_room, task_log_text,
+    tasks_text, token_store, watch_join_requests, ServeOptions, DEFAULT_HOST_PORT, DEFAULT_MCP_PORT,
+};
+use host::HostHandle;
+use member::{agent_room_home, local_ifaces, network_notice, NetHint};
+use proto::{MemberId, TaskId};
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::io::AsyncBufReadExt;
@@ -91,7 +93,7 @@ async fn main() {
         Cmd::Join { invite, name, allow_loopback } => run_join(&home, &invite, &name, allow_loopback).await,
         Cmd::Log { task_id, room } => run_log(&home, &task_id, room.as_deref()).await,
         Cmd::Tasks { room } => run_tasks(&home, room.as_deref()).await,
-        Cmd::ClaudeToken => save_claude_token(&home),
+        Cmd::ClaudeToken => read_claude_token(&home),
         Cmd::McpConfig { mcp_port } => mcp::load_or_create_mcp_token(&home).map(|t| print!("{}", mcp_config_text(mcp_port, &t))).map_err(Into::into),
     };
     if let Err(e) = res {
@@ -101,45 +103,13 @@ async fn main() {
 }
 
 /// Reads one token line from stdin into `<home>/claude-token` (mode 0600).
-fn save_claude_token(home: &Path) -> Result<()> {
+fn read_claude_token(home: &Path) -> Result<()> {
     eprintln!("`claude setup-token` 으로 만든 토큰을 붙여 넣고 Enter 를 눌러 주세요:");
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).context("토큰을 읽지 못했습니다")?;
-    let token = line.trim();
-    if token.is_empty() || token.contains(char::is_whitespace) {
-        bail!("토큰이 비어 있거나 형식이 올바르지 않습니다.");
-    }
-    std::fs::create_dir_all(home)?;
-    let path = home.join(runner::CLAUDE_TOKEN_FILE);
-    let tmp = home.join(format!("{}.tmp", runner::CLAUDE_TOKEN_FILE));
-    let _ = std::fs::remove_file(&tmp);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    std::io::Write::write_all(&mut opts.open(&tmp)?, format!("{token}\n").as_bytes())?;
-    std::fs::rename(&tmp, &path)?;
+    let path = cli::save_claude_token(home, line.trim())?;
     println!("저장했습니다: {} (다음 `agent-room serve` 부터 Claude 작업에 씁니다)", path.display());
     Ok(())
-}
-
-fn parse_autonomy(s: &str) -> Result<Autonomy> {
-    match s.trim().to_ascii_uppercase().as_str() {
-        "A" => Ok(Autonomy::A),
-        "B" => Ok(Autonomy::B),
-        "C" => Ok(Autonomy::C),
-        _ => bail!("자율 단계는 A, B, C 중 하나여야 합니다: {s}"),
-    }
-}
-
-fn parse_rule(s: &str) -> Result<ScopeRule> {
-    ScopeRule::parse(s).ok_or_else(|| anyhow!("규칙 '{s}' 을 읽을 수 없습니다. 폴더(~/… 또는 /…)나 저장소(github.com/owner/repo, * 는 한 단계) 형태로 적어 주세요."))
-}
-
-fn rule_text(r: &ScopeRule) -> &str {
-    match r {
-        ScopeRule::Repo(s) | ScopeRule::Folder(s) => s,
-    }
 }
 
 fn print_scope(h: &HostHandle) -> Result<()> {
@@ -158,21 +128,8 @@ fn print_scope(h: &HostHandle) -> Result<()> {
 async fn run_host(home: &Path, name: String, port: u16, max_autonomy: &str, allow: &[String], allow_loopback: bool) -> Result<()> {
     let room_max = parse_autonomy(max_autonomy)?;
     let rules = allow.iter().map(|s| parse_rule(s)).collect::<Result<Vec<_>>>()?;
-    // Bind to the one LAN address (not 0.0.0.0) so the room is not reachable on other interfaces
-    // such as a VPN; the same address goes into invites (R15).
-    let ip: IpAddr = if allow_loopback {
-        IpAddr::V4(Ipv4Addr::LOCALHOST)
-    } else {
-        IpAddr::V4(pick_lan_ip(&local_ifaces()).ok_or_else(|| anyhow!("사무실 네트워크(사설 IPv4 주소)를 찾지 못했습니다. 사내 Wi-Fi 나 유선망에 연결해 주세요."))?)
-    };
-    let mut cfg = HostConfig::new(home.join("host"), SocketAddr::new(ip, port), name);
-    cfg.room_max = room_max;
-    cfg.advertise_addr = Some(ip);
-    cfg.advertise_mdns = !allow_loopback;
-    let h = start_host(cfg).await.context("방을 열지 못했습니다")?;
-    if !rules.is_empty() {
-        h.set_scope_rules(rules)?;
-    }
+    let ip = host_bind_ip(allow_loopback, &local_ifaces())?;
+    let h = start_room(home.join("host"), ip, port, name, room_max, rules, !allow_loopback).await?;
 
     println!("{}", network_notice(NetHint::Create));
     if let Some(line) = reopen_notice(&h) {
@@ -213,19 +170,6 @@ async fn run_host(home: &Path, name: String, port: u16, max_autonomy: &str, allo
     println!("방을 닫습니다.");
     h.shutdown().await;
     Ok(())
-}
-
-/// What the owner is told when the data folder already held a room.
-fn reopen_notice(h: &HostHandle) -> Option<String> {
-    match &h.opened {
-        RoomOpened::Created => None,
-        RoomOpened::Reopened { requested_name } if requested_name != h.room_name() => Some(format!(
-            "이 PC 에 저장된 방 '{}' 을 다시 엽니다. 참여자와 초대 코드를 지키기 위해 방 이름은 그대로 두었고, 요청한 이름 '{requested_name}' 은 쓰지 않았습니다. \
-             이름이 다른 새 방을 만들려면 다른 저장 폴더(--home)를 쓰세요.",
-            h.room_name()
-        )),
-        RoomOpened::Reopened { .. } => Some(format!("이 PC 에 저장된 방 '{}' 을 다시 엽니다. 참여자는 그대로 이어서 연결됩니다.", h.room_name())),
-    }
 }
 
 /// Shows a join request once and remembers it for `approve` / `reject`.
@@ -284,11 +228,9 @@ fn host_command(h: &HostHandle, pending: &Mutex<HashMap<String, MemberId>>, cmd:
 
 async fn run_join(home: &Path, invite: &str, name: &str, allow_loopback: bool) -> Result<()> {
     println!("{}", network_notice(NetHint::Join));
-    let invite = Invite::decode(invite).map_err(|e| anyhow!("초대 코드를 읽을 수 없습니다: {e}"))?;
     let notice: member::Notice = Arc::new(|l: &str| println!("{l}"));
-    let opts = JoinOptions { allow_loopback, home: Some(home.to_path_buf()), tokens: Some(token_store(home)), notice: Some(notice), ..JoinOptions::default() };
-    let pending = RoomClient::join_with(&invite, name, opts).await?;
-    println!("'{}' 방에 참여를 요청했습니다 (내 id {}). 방장이 승인할 때까지 기다립니다…", invite.room_name, pending.member_id());
+    let pending = join_room(home, invite, name, allow_loopback, token_store(home), Some(notice)).await?;
+    println!("'{}' 방에 참여를 요청했습니다 (내 id {}). 방장이 승인할 때까지 기다립니다…", pending.room_name(), pending.member_id());
     let client = pending.wait_approved().await?;
     println!("참여했습니다: {}. 이제 `agent-room serve` 를 실행하세요.", client.saved_room().room_name);
     Ok(())
@@ -304,49 +246,18 @@ async fn run_serve(home: &Path, mcp_port: u16) -> Result<()> {
     Ok(())
 }
 
-/// The saved room named `room` (name or id), or the only/first saved room.
-async fn connect(home: &Path, room: Option<&str>) -> Result<RoomClient> {
-    let rooms = load_saved_rooms(home)?;
-    let saved = match room {
-        Some(r) => rooms.into_iter().find(|s| s.room_name == r || s.room_id.as_str() == r).ok_or_else(|| anyhow!("저장된 방 중에 '{r}' 이 없습니다."))?,
-        None => rooms.into_iter().next().ok_or_else(|| anyhow!("저장된 방이 없습니다. 먼저 `agent-room join` 으로 참여해 주세요."))?,
-    };
-    Ok(RoomClient::connect_with(&saved, &*token_store(home)).await?)
-}
-
 fn local_time(ms: i64) -> String {
     chrono::Local.timestamp_millis_opt(ms).single().map(|t| t.format("%m-%d %H:%M:%S").to_string()).unwrap_or_else(|| ms.to_string())
 }
 
 async fn run_log(home: &Path, task_id: &str, room: Option<&str>) -> Result<()> {
-    let client = connect(home, room).await?;
-    let id = TaskId(task_id.to_string());
-    let task = client.task(&id).await?;
-    let thread = client.messages(&id, None).await?;
-    let worklog = client.worklog(&id).await?;
-    let names = client.agents().await?.into_iter().map(|a| (a.id, a.name)).collect();
-    print!("{}", format_log(&task, &thread, &worklog, &names, &local_time));
-    if let Some(r) = &task.result {
-        println!("\n최종 결과:\n{r}");
-    }
+    let client = connect_saved(home, room, &*token_store(home)).await?;
+    print!("{}", task_log_text(&client, &TaskId(task_id.to_string()), &local_time).await?);
     Ok(())
 }
 
 async fn run_tasks(home: &Path, room: Option<&str>) -> Result<()> {
-    let client = connect(home, room).await?;
-    let names: HashMap<_, _> = client.agents().await?.into_iter().map(|a| (a.id, a.name)).collect();
-    let tasks = client.list_tasks(None, Some(50)).await?;
-    if tasks.is_empty() {
-        println!("작업이 없습니다.");
-    }
-    for t in tasks {
-        let from = names.get(&t.from_agent).cloned().unwrap_or_else(|| t.from_agent.to_string());
-        let target = match &t.target {
-            proto::Target::Agent(a) => names.get(a).cloned().unwrap_or_else(|| a.to_string()),
-            proto::Target::Capability(c) => c.clone(),
-        };
-        let body = t.body.lines().next().unwrap_or("");
-        println!("{} {} [{}] {} → {}: {}", local_time(t.created_at), t.id, state_label(t.state), from, target, body);
-    }
+    let client = connect_saved(home, room, &*token_store(home)).await?;
+    print!("{}", tasks_text(&client, &local_time).await?);
     Ok(())
 }
