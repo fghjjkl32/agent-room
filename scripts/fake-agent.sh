@@ -7,7 +7,8 @@
 #   FAIL    exit 1 after writing a message to stderr
 #   COMMIT  create fake-change.txt and commit it (code tasks)
 #   SESSION write $AGENT_ROOM_SESSION / $AGENT_ROOM_MCP_URL into agent-room-out/
-#   SLEEP   sleep 30 s (until the runner kills it)
+#   SLEEP   sleep 30 s in a child (pid in agent-room-out/sleep.pid) until the runner kills it
+#   BACKGROUND leave `sleep 30` running in the background holding stdout (pid in bg.pid)
 # Always writes agent-room-out/hello.txt. The final answer is the prompt's first line.
 set -u
 
@@ -47,7 +48,15 @@ if grep -q SESSION "$prompt_file"; then
 fi
 
 if grep -q SLEEP "$prompt_file"; then
-  sleep 30
+  sleep 30 &
+  echo $! > agent-room-out/sleep.pid
+  wait
+fi
+
+if grep -q BACKGROUND "$prompt_file"; then
+  # A grandchild that keeps stdout open after this script exits.
+  sleep 30 &
+  echo $! > agent-room-out/bg.pid
 fi
 
 if grep -q FAIL "$prompt_file"; then

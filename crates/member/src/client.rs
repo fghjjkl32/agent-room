@@ -293,11 +293,19 @@ impl RoomClient {
         if let Some(l) = limit {
             rb = rb.query(&[("limit", l)]);
         }
-        json_of(self.send(rb).await?).await
+        let tasks: Vec<TaskView> = json_of(self.send(rb).await?).await?;
+        // Task ids end up in file paths and branch names on the runner: drop unsafe ones.
+        Ok(tasks.into_iter().filter(|t| proto::is_safe_id(t.id.as_str())).collect())
     }
 
+    /// Fails with `Protocol` if `id` or the returned task id is not a safe id (see `proto::is_safe_id`).
     pub async fn task(&self, id: &TaskId) -> Result<TaskView> {
-        self.get_json(&format!("/v1/tasks/{id}")).await
+        check_task_id(id)?;
+        let t: TaskView = self.get_json(&format!("/v1/tasks/{id}")).await?;
+        if &t.id != id {
+            return Err(MemberError::Protocol(format!("unexpected task id {:?}", t.id.as_str())));
+        }
+        Ok(t)
     }
 
     pub async fn claim(&self, id: &TaskId, agent: &AgentId) -> Result<ClaimResponse> {
@@ -407,6 +415,14 @@ impl RoomClient {
         let (tx, rx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(run_events(self.inner.clone(), tx, initial, max));
         tokio_stream::wrappers::ReceiverStream::new(rx)
+    }
+}
+
+fn check_task_id(id: &TaskId) -> Result<()> {
+    if proto::is_safe_id(id.as_str()) {
+        Ok(())
+    } else {
+        Err(MemberError::Protocol(format!("invalid task id {:?}", id.as_str())))
     }
 }
 
@@ -598,6 +614,14 @@ impl PendingJoin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsafe_task_ids_are_refused() {
+        assert!(check_task_id(&TaskId::new()).is_ok());
+        for bad in ["../..", "a/b", ""] {
+            assert!(matches!(check_task_id(&TaskId(bad.into())), Err(MemberError::Protocol(_))), "{bad}");
+        }
+    }
 
     #[test]
     fn disposition_name_prefers_utf8_and_strips_paths() {

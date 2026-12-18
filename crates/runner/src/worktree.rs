@@ -24,8 +24,11 @@ pub struct Worktree {
     pub branch: String,
     /// Commit the branch started from (for `git log/diff base..HEAD`).
     pub base: String,
-    /// The owner's checkout it was made from.
+    /// The owner's checkout it was made from (the capability folder).
     pub source: PathBuf,
+    /// Where the AI works: `path` plus the capability folder's place inside its repo, so a
+    /// capability on `repo/web` runs in `<worktree>/web`, not the whole repo.
+    pub workdir: PathBuf,
 }
 
 pub fn branch_name(task: &TaskId) -> String {
@@ -35,6 +38,9 @@ pub fn branch_name(task: &TaskId) -> String {
 /// Creates the task's worktree from `source`'s `HEAD` (replacing a stale one for the same task),
 /// and keeps `agent-room-out/` out of git.
 pub fn create(source: &Path, home: &Path, task: &TaskId) -> Result<Worktree> {
+    if !proto::is_safe_id(task.as_str()) {
+        bail!("작업 id '{task}' 가 올바르지 않습니다");
+    }
     let base = git(source, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     let root = home.join("worktrees");
     std::fs::create_dir_all(&root).with_context(|| format!("{} 를 만들지 못했습니다", root.display()))?;
@@ -49,17 +55,20 @@ pub fn create(source: &Path, home: &Path, task: &TaskId) -> Result<Worktree> {
     }
     let _ = git(source, &["worktree", "prune"]);
     let _ = git(source, &["branch", "-D", &branch]);
+    let prefix = git(source, &["rev-parse", "--show-prefix"])?;
     git(source, &["worktree", "add", "--quiet", "-b", &branch, path_s, &base])?;
     exclude_out_dir(&path)?;
-    Ok(Worktree { path, branch, base, source: source.to_path_buf() })
+    let workdir = if prefix.is_empty() { path.clone() } else { path.join(&prefix) };
+    std::fs::create_dir_all(&workdir).with_context(|| format!("{} 를 만들지 못했습니다", workdir.display()))?;
+    Ok(Worktree { path, branch, base, source: source.to_path_buf(), workdir })
 }
 
-/// Adds `/agent-room-out/` to the repo's `info/exclude` (shared by all worktrees of the repo, so
+/// Adds `agent-room-out/` (any depth) to the repo's `info/exclude` (shared by all worktrees of the repo, so
 /// the owner's checkout also ignores that folder; nothing in any working tree changes).
 fn exclude_out_dir(worktree: &Path) -> Result<()> {
     let rel = git(worktree, &["rev-parse", "--git-path", "info/exclude"])?;
     let file = if Path::new(&rel).is_absolute() { PathBuf::from(rel) } else { worktree.join(rel) };
-    let line = format!("/{}/", crate::prompt::OUT_DIR);
+    let line = format!("{}/", crate::prompt::OUT_DIR);
     let current = std::fs::read_to_string(&file).unwrap_or_default();
     if current.lines().any(|l| l.trim() == line) {
         return Ok(());

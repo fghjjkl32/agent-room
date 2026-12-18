@@ -62,6 +62,12 @@ macro_rules! id_type {
 
 id_type!(RoomId, MemberId, AgentId, TaskId, MessageId, ArtifactId);
 
+/// Whether an id is safe to use in file paths and git branch names: 1–64 characters of
+/// `[0-9A-Za-z_-]`. Host ids are ULIDs; anything else from the wire is refused by clients.
+pub fn is_safe_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// Autonomy level: A = open PR, B = merge, C = deploy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Autonomy {
@@ -500,6 +506,15 @@ mod tests {
         // Any one matching rule passes.
         let both = [folder[0].clone(), repo[0].clone()];
         assert!(scope_allows(&both, Path::new("/z"), Some("github.com/exampleco/web"), home));
+    }
+
+    #[test]
+    fn safe_ids() {
+        assert!(is_safe_id(&TaskId::new().0));
+        assert!(is_safe_id("01JTASK_a-b"));
+        for bad in ["", "../..", "a/b", ".", "..", "a b", "é", &"x".repeat(65)] {
+            assert!(!is_safe_id(bad), "{bad:?}");
+        }
     }
 
     #[test]

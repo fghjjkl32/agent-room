@@ -16,6 +16,7 @@
 //! autonomy = "A"                # default "A"
 //! daily_limit = 10              # lending only, default 10
 //! max_concurrent = 1            # default 1
+//! max_minutes = 60              # default 60; longer runs are stopped and fail
 //! ```
 
 use anyhow::{bail, Context, Result};
@@ -83,6 +84,9 @@ fn default_autonomy() -> Autonomy {
 fn default_daily_limit() -> u32 {
     10
 }
+fn default_max_minutes() -> u32 {
+    60
+}
 fn default_max_concurrent() -> u32 {
     1
 }
@@ -99,6 +103,9 @@ pub struct CapabilityCfg {
     pub daily_limit: u32,
     #[serde(default = "default_max_concurrent")]
     pub max_concurrent: u32,
+    /// Longest run in minutes; the AI is stopped and the task fails after that (R25).
+    #[serde(default = "default_max_minutes")]
+    pub max_minutes: u32,
 }
 
 /// `~` / `~/x` against `home`; other paths unchanged.

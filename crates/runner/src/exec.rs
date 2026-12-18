@@ -163,6 +163,8 @@ pub struct RunContext {
     pub heartbeat_interval: Duration,
     /// Default 5 s.
     pub worklog_interval: Duration,
+    /// Overrides the capability's `max_minutes` (tests).
+    pub max_run: Option<Duration>,
     pub post_run: Option<Arc<dyn PostRun>>,
 }
 
@@ -179,6 +181,7 @@ impl RunContext {
             access: vec![],
             heartbeat_interval: Duration::from_secs(30),
             worklog_interval: Duration::from_secs(5),
+            max_run: None,
             post_run: None,
         }
     }
@@ -228,6 +231,10 @@ pub async fn scope_block(cap: &CapabilityCfg, client: &RoomClient, ctx: &RunCont
 /// Returns `Err` only when the final `finish` call itself fails (e.g. the lease was lost and the
 /// host already requeued the task).
 pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient, ctx: &RunContext) -> Result<RunOutcome> {
+    // The id becomes a folder name, a branch name and a recursive-delete target.
+    if !proto::is_safe_id(task.id.as_str()) {
+        return Ok(RunOutcome::Skipped { reason: format!("작업 id {:?} 가 올바르지 않아 가져오지 않았습니다.", task.id.as_str()) });
+    }
     if let Some(reason) = scope_block(cap, client, ctx).await {
         return Ok(RunOutcome::Skipped { reason });
     }
@@ -246,7 +253,8 @@ pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient,
     };
 
     let (lost_tx, lost_rx) = watch::channel(false);
-    let heartbeat = tokio::spawn(heartbeat_loop(client.clone(), task.id.clone(), lease.clone(), ctx.heartbeat_interval, lost_tx));
+    // Aborted when dropped, so a cancelled `run_task` future stops renewing the lease.
+    let heartbeat = AbortOnDrop(tokio::spawn(heartbeat_loop(client.clone(), task.id.clone(), lease.clone(), ctx.heartbeat_interval, lost_tx)));
 
     let mut worktree = None;
     let run = execute(cap, task, client, ctx, lost_rx, &mut worktree).await;
@@ -265,7 +273,7 @@ pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient,
             }
         }
     }
-    heartbeat.abort();
+    drop(heartbeat);
     let body = redact(&body);
     client.finish(&task.id, state, &body, &lease).await.context("작업 완료를 방 서버에 알리지 못했습니다")?;
     Ok(RunOutcome::Finished(RunReport { task_id: task.id.clone(), state, result: body, artifacts, worktree, exit_code }))
@@ -302,6 +310,63 @@ impl Drop for SessionGuard<'_> {
         self.registry.unregister_runner_session(&self.secret);
     }
 }
+
+/// Aborts a spawned task when dropped.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Sends a signal to a whole process group (the AI runs in its own group).
+fn signal_group(pgid: u32, sig: &str) {
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args([format!("-{sig}"), format!("-{pgid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(unix))]
+    let _ = (pgid, sig);
+}
+
+/// Kills the AI's process group when dropped: normal end, timeout, lost lease, an early error or
+/// a cancelled `run_task` future. `kill_on_drop` alone would only reach `sh`.
+struct GroupGuard(Option<u32>);
+
+impl GroupGuard {
+    fn term(&self) {
+        if let Some(p) = self.0 {
+            signal_group(p, "TERM");
+        }
+    }
+    fn kill(&mut self) {
+        if let Some(p) = self.0.take() {
+            signal_group(p, "KILL");
+        }
+    }
+}
+
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// What the stdout/stderr readers found; shared so it survives the readers being cut off.
+#[derive(Default)]
+struct Output {
+    final_msg: Option<String>,
+    reported_failure: bool,
+    stderr_tail: std::collections::VecDeque<String>,
+}
+
+/// How long to wait for stdout/stderr to close after the AI exits and its group was signalled.
+const READER_GRACE: Duration = Duration::from_secs(3);
 
 /// Run files (prompt, MCP config, CODEX_HOME) live outside the worktree and are removed after.
 struct RunFiles(PathBuf);
@@ -355,7 +420,7 @@ async fn execute(
         cap.workdir.clone()
     } else {
         let wt = worktree::create(&cap.workdir, &ctx.home, &task.id).map_err(|e| anyhow!("작업 복사본(git worktree)을 만들지 못했습니다: {e:#}"))?;
-        let dir = wt.path.clone();
+        let dir = wt.workdir.clone();
         *worktree_out = Some(wt);
         dir
     };
@@ -410,28 +475,29 @@ async fn execute(
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = cmd.spawn().context("AI 를 실행하지 못했습니다")?;
+    let mut group = GroupGuard(if cfg!(unix) { child.id() } else { None });
 
     // Live worklog: parse stdout, redact, flush every `worklog_interval`.
     let pending: Arc<Mutex<Vec<WorklogEntry>>> = Arc::default();
     // Stopped by signal, never aborted mid-post: an aborted post would drop the batch it took.
     let (stop_flush, mut flush_stopped) = watch::channel(false);
-    let flusher = {
+    let mut flusher = {
         let (pending, client, id, every) = (pending.clone(), client.clone(), task.id.clone(), ctx.worklog_interval);
-        tokio::spawn(async move {
+        AbortOnDrop(tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(every) => flush(&pending, &client, &id).await,
                     _ = flush_stopped.changed() => return,
                 }
             }
-        })
+        }))
     };
+    let output: Arc<Mutex<Output>> = Arc::default();
     let stdout = child.stdout.take().context("stdout")?;
-    let reader = {
-        let (pending, runtime) = (pending.clone(), runtime.to_string());
-        tokio::spawn(async move {
+    let mut reader = {
+        let (pending, output, runtime) = (pending.clone(), output.clone(), runtime.to_string());
+        AbortOnDrop(tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
-            let (mut last_final, mut failed) = (None, false);
             while let Ok(Some(line)) = lines.next_line().await {
                 let entries = parse_line(&runtime, &line);
                 if !entries.is_empty() {
@@ -440,39 +506,59 @@ async fn execute(
                         e
                     }));
                 }
+                let mut out = output.lock().unwrap();
                 if let Some(m) = final_message(&runtime, std::slice::from_ref(&line)) {
-                    last_final = Some(m);
+                    out.final_msg = Some(m);
                 }
-                failed |= reported_error(&runtime, std::slice::from_ref(&line));
+                out.reported_failure |= reported_error(&runtime, std::slice::from_ref(&line));
             }
-            (last_final, failed)
-        })
+        }))
     };
     let stderr = child.stderr.take().context("stderr")?;
-    let err_reader = tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        let mut tail = std::collections::VecDeque::new();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if tail.len() == 20 {
-                tail.pop_front();
+    let mut err_reader = {
+        let output = output.clone();
+        AbortOnDrop(tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let tail = &mut output.lock().unwrap().stderr_tail;
+                if tail.len() == 20 {
+                    tail.pop_front();
+                }
+                tail.push_back(line);
             }
-            tail.push_back(line);
-        }
-        tail.into_iter().collect::<Vec<_>>().join("\n")
-    });
+        }))
+    };
 
+    let max_run = ctx.max_run.unwrap_or(Duration::from_secs(u64::from(cap.max_minutes) * 60));
+    let mut timed_out = false;
     let status = tokio::select! {
         s = child.wait() => s.context("AI 프로세스를 기다리지 못했습니다")?,
         _ = async { let _ = lost.wait_for(|l| *l).await; } => {
-            kill_group(&mut child).await;
-            flusher.abort();
+            group.kill();
             return Err(anyhow!("방 서버가 이 작업의 점유를 풀었습니다 (작업 중 신호가 끊김). AI 실행을 멈췄습니다."));
         }
+        _ = tokio::time::sleep(max_run) => {
+            timed_out = true;
+            group.kill();
+            child.wait().await.context("AI 프로세스를 기다리지 못했습니다")?
+        }
     };
-    let (final_msg, reported_failure) = reader.await.unwrap_or((None, false));
-    let stderr_tail = err_reader.await.unwrap_or_default();
+    // Whatever the AI left running in its group (a dev server, `cmd &`) still holds the pipes:
+    // ask it to stop, give the readers a moment, then kill the group and stop waiting.
+    group.term();
+    let _ = tokio::time::timeout(READER_GRACE, async {
+        let _ = (&mut reader.0).await;
+        let _ = (&mut err_reader.0).await;
+    })
+    .await;
+    group.kill();
+    drop((reader, err_reader));
+    let (final_msg, reported_failure, stderr_tail) = {
+        let mut o = output.lock().unwrap();
+        (o.final_msg.take(), o.reported_failure, std::mem::take(&mut o.stderr_tail).into_iter().collect::<Vec<_>>().join("\n"))
+    };
     let _ = stop_flush.send(true);
-    let _ = flusher.await;
+    let _ = (&mut flusher.0).await;
 
     if let Some(wt) = worktree_out.as_ref() {
         match worktree::change_summary(wt) {
@@ -486,7 +572,9 @@ async fn execute(
     let (artifacts, upload_errors) = upload_outputs(client, &task.id, &out_dir).await;
 
     let exit_code = status.code();
-    let (state, mut body) = if status.success() && !reported_failure {
+    let (state, mut body) = if timed_out {
+        (TaskState::Failed, format!("작업 시간이 {}분을 넘어 중단했습니다.", cap.max_minutes))
+    } else if status.success() && !reported_failure {
         (TaskState::Done, final_msg.unwrap_or_else(|| "작업을 마쳤습니다. (AI 가 최종 답변을 남기지 않았습니다.)".into()))
     } else {
         let code = exit_code.map_or_else(|| "신호로 종료".to_string(), |c| format!("종료 코드 {c}"));
@@ -520,19 +608,6 @@ async fn flush(pending: &Mutex<Vec<WorklogEntry>>, client: &RoomClient, task: &T
         let newer = std::mem::replace(&mut *p, batch);
         p.extend(newer);
     }
-}
-
-#[cfg(unix)]
-async fn kill_group(child: &mut tokio::process::Child) {
-    if let Some(pid) = child.id() {
-        let _ = tokio::process::Command::new("kill").args(["-KILL", &format!("-{pid}")]).status().await;
-    }
-    let _ = child.kill().await;
-}
-
-#[cfg(not(unix))]
-async fn kill_group(child: &mut tokio::process::Child) {
-    let _ = child.kill().await;
 }
 
 /// Regular files under the output folder, uploaded with the task id. Symlinks are skipped so an

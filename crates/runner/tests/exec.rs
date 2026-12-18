@@ -322,7 +322,7 @@ async fn worklog_contains_diff_stat_after_commit() {
 
 #[tokio::test]
 async fn lending_refuses_after_daily_limit() {
-    let lend = CapabilityCfg { name: "x".into(), workdir: "/tmp".into(), kind: CapabilityKind::Lending, autonomy: Autonomy::A, daily_limit: 2, max_concurrent: 1 };
+    let lend = CapabilityCfg { name: "x".into(), workdir: "/tmp".into(), kind: CapabilityKind::Lending, autonomy: Autonomy::A, daily_limit: 2, max_concurrent: 1, max_minutes: 60 };
     assert!(can_accept(&lend, 0));
     assert!(can_accept(&lend, 1));
     assert!(!can_accept(&lend, 2));
@@ -446,7 +446,7 @@ kind = "code"
     let (cfg, warnings) = RunnerConfig::from_toml_str(toml, &home).unwrap();
     let caps = &cfg.agent[0].capability;
     assert_eq!(caps[0].workdir, home.join("proj"));
-    assert_eq!((caps[0].autonomy, caps[0].daily_limit, caps[0].max_concurrent), (Autonomy::A, 10, 1));
+    assert_eq!((caps[0].autonomy, caps[0].daily_limit, caps[0].max_concurrent, caps[0].max_minutes), (Autonomy::A, 10, 1, 60));
     assert!(home.join("lend-new").is_dir(), "lending folder is created");
     assert!(cfg.is_disabled("c", "없는 폴더"));
     assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -586,4 +586,109 @@ kind = "lending"
     assert!(warnings[0].contains("빌려주기") && warnings[0].contains("셸"), "{warnings:?}");
     let regs = cfg.registrations(&home);
     assert_eq!(regs[0].capabilities.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["코드"]);
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("kill").args(["-0", pid.trim()]).stderr(std::process::Stdio::null()).status().unwrap().success()
+}
+
+async fn wait_dead(pid: &str) -> bool {
+    for _ in 0..40 {
+        if !alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn background_grandchild_does_not_hang_the_run() {
+    let e = env("custom").await;
+    let started = std::time::Instant::now();
+    let (task, report) = e.run(CAP, "BACKGROUND job").await;
+    assert!(started.elapsed() < Duration::from_secs(10), "run hung on the background process: {:?}", started.elapsed());
+    assert_eq!(task.state, TaskState::Done);
+    let wt = report.worktree.unwrap();
+    let pid = std::fs::read_to_string(wt.workdir.join("agent-room-out/bg.pid")).unwrap();
+    assert!(wait_dead(&pid).await, "background process {pid} was not killed");
+}
+
+#[tokio::test]
+async fn run_over_max_time_is_stopped_and_failed() {
+    let e = env("custom").await;
+    let mut ctx = e.ctx();
+    ctx.max_run = Some(Duration::from_millis(500));
+    let task = e.task(CAP, "SLEEP forever").await;
+    let started = std::time::Instant::now();
+    let RunOutcome::Finished(r) = run_task(&e.cap(CAP), &task, &e.client, &ctx).await.unwrap() else { panic!() };
+    assert!(started.elapsed() < Duration::from_secs(8));
+    assert_eq!(r.state, TaskState::Failed);
+    assert!(r.result.contains("작업 시간이 60분을 넘어 중단했습니다."), "{}", r.result);
+    let msgs = e.client.messages(&task.id, None).await.unwrap();
+    assert_eq!(msgs.last().unwrap().kind, MsgKind::Failure);
+    let pid = std::fs::read_to_string(r.worktree.unwrap().workdir.join("agent-room-out/sleep.pid")).unwrap();
+    assert!(wait_dead(&pid).await);
+}
+
+#[tokio::test]
+async fn subfolder_capability_runs_in_the_subfolder() {
+    let e = env("custom").await;
+    std::fs::create_dir_all(e.repo.join("web")).unwrap();
+    std::fs::write(e.repo.join("web/index.txt"), "web\n").unwrap();
+    git(&e.repo, &["add", "web/index.txt"]);
+    git(&e.repo, &["commit", "-q", "-m", "web"]);
+    let mut cap = e.cap(CAP);
+    cap.workdir = e.repo.join("web");
+    let task = e.task(CAP, "COMMIT in web").await;
+    let RunOutcome::Finished(r) = run_task(&cap, &task, &e.client, &e.ctx()).await.unwrap() else { panic!() };
+    assert_eq!(r.state, TaskState::Done, "{}", r.result);
+    let wt = r.worktree.unwrap();
+    assert_eq!(wt.workdir, wt.path.join("web"));
+    // The prompt names the subfolder, and the AI ran there.
+    assert_eq!(r.result, first_line(&e.client.task(&task.id).await.unwrap(), &cap, &wt.workdir));
+    assert!(wt.path.join("web/agent-room-out/hello.txt").exists());
+    assert!(wt.path.join("web/fake-change.txt").exists() && !wt.path.join("fake-change.txt").exists());
+    assert_eq!(git(&wt.path, &["status", "--porcelain"]), "", "nested agent-room-out is ignored too");
+}
+
+#[tokio::test]
+async fn unsafe_task_id_is_refused_without_claiming() {
+    let e = env("custom").await;
+    let real = e.task(CAP, "anything").await;
+    let mut evil = real.clone();
+    evil.id = TaskId("../..".into());
+    let out = run_task(&e.cap(CAP), &evil, &e.client, &e.ctx()).await.unwrap();
+    assert!(matches!(out, RunOutcome::Skipped { .. }), "{out:?}");
+    assert_eq!(e.client.task(&real.id).await.unwrap().state, TaskState::Queued);
+    assert!(!e.home.join("runs").exists() && !e.home.join("worktrees").exists());
+    assert!(e.user_home.exists());
+    // The member client refuses such ids before sending anything.
+    assert!(matches!(e.client.task(&evil.id).await, Err(member::MemberError::Protocol(_))));
+}
+
+#[tokio::test]
+async fn dropping_the_run_stops_heartbeats_and_kills_the_ai() {
+    let clock = Arc::new(ManualClock::starting_now());
+    let e = env_full("custom", &[], Some(clock.clone())).await;
+    let task = e.task(CAP, "SLEEP until cancelled").await;
+    let (cap, client, ctx, t) = (e.cap(CAP), e.client.clone(), e.ctx(), task.clone());
+    let run = tokio::spawn(async move { run_task(&cap, &t, &client, &ctx).await });
+    let pid_file = e.home.join("worktrees").join(task.id.as_str()).join("agent-room-out/sleep.pid");
+    for _ in 0..200 {
+        if std::fs::read_to_string(&pid_file).is_ok_and(|p| !p.trim().is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    assert!(alive(&pid));
+    run.abort();
+    assert!(run.await.unwrap_err().is_cancelled());
+    assert!(wait_dead(&pid).await, "AI process group survived the cancelled run");
+    // No heartbeat any more: once the lease runs out, the host requeues the task.
+    clock.advance(LEASE_MS * 2);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(e.host.sweep_now().unwrap(), 1);
+    assert!(!e.home.join("runs").join(task.id.as_str()).exists());
 }
