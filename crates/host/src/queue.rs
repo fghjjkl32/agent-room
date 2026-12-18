@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use proto::{
     effective_autonomy, AgentId, ArtifactId, Autonomy, CapabilityInfo, ClaimRequest, ClaimResponse, Event, FinishRequest, HeartbeatRequest,
-    MemberId, Message, MsgKind, NewTask, RoomId, Target, TaskId, TaskState, TaskView,
+    MemberId, Message, MsgKind, NewTask, RoomId, Target, TaskId, TaskState, TaskView, WorkspaceId,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -61,7 +61,7 @@ pub struct AgentRow {
     pub submitted: Vec<CapabilityInfo>,
 }
 
-const TASK_COLS: &str = "id, room_id, from_agent, target_kind, target_value, kind, body, autonomy, attachments, state, claimed_by, result, created_at";
+const TASK_COLS: &str = "id, room_id, from_agent, target_kind, target_value, kind, body, autonomy, attachments, state, claimed_by, result, created_at, workspace_id";
 
 fn task_from_row(r: &rusqlite::Row<'_>) -> Result<TaskView> {
     let (kind, value): (String, String) = (r.get(3)?, r.get(4)?);
@@ -84,7 +84,7 @@ fn task_from_row(r: &rusqlite::Row<'_>) -> Result<TaskView> {
         claimed_by: r.get::<_, Option<String>>(10)?.map(AgentId),
         result: r.get(11)?,
         created_at: r.get(12)?,
-        workspace_id: None,
+        workspace_id: r.get::<_, Option<String>>(13)?.map(WorkspaceId),
     })
 }
 
@@ -100,7 +100,24 @@ impl Store {
         }))
     }
 
-    pub fn create_task(&mut self, room: &RoomId, t: &NewTask, autonomy: Autonomy, now: i64) -> Result<TaskId> {
+    /// Creates a queued task; `workspace` marks it as an item of that shared workspace.
+    pub fn create_task(&mut self, room: &RoomId, t: &NewTask, autonomy: Autonomy, workspace: Option<&WorkspaceId>, now: i64) -> Result<TaskId> {
+        let tx = self.conn.transaction()?;
+        let id = Store::create_task_tx(&tx, room, t, autonomy, workspace, now)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// [`Store::create_task`] inside the caller's transaction (workspace items are created with
+    /// their `workspace_items` row atomically).
+    pub(crate) fn create_task_tx(
+        tx: &rusqlite::Transaction<'_>,
+        room: &RoomId,
+        t: &NewTask,
+        autonomy: Autonomy,
+        workspace: Option<&WorkspaceId>,
+        now: i64,
+    ) -> Result<TaskId> {
         let id = TaskId::new();
         let (kind, value) = match &t.target {
             Target::Agent(a) => ("agent", a.as_str()),
@@ -111,14 +128,24 @@ impl Store {
             Autonomy::B => "B",
             Autonomy::C => "C",
         };
-        let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO tasks (id, room_id, from_agent, target_kind, target_value, kind, body, autonomy, state, attachments, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'queued', ?9, ?10)",
-            (id.as_str(), room.as_str(), t.from_agent.as_str(), kind, value, &t.kind, &t.body, autonomy, serde_json::to_string(&t.attachments)?, now),
+            "INSERT INTO tasks (id, room_id, from_agent, target_kind, target_value, kind, body, autonomy, state, attachments, created_at, workspace_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'queued', ?9, ?10, ?11)",
+            (
+                id.as_str(),
+                room.as_str(),
+                t.from_agent.as_str(),
+                kind,
+                value,
+                &t.kind,
+                &t.body,
+                autonomy,
+                serde_json::to_string(&t.attachments)?,
+                now,
+                workspace.map(WorkspaceId::as_str),
+            ),
         )?;
-        Store::audit(&tx, t.from_agent.as_str(), "task_created", id.as_str(), now)?;
-        tx.commit()?;
+        Store::audit(tx, t.from_agent.as_str(), "task_created", id.as_str(), now)?;
         Ok(id)
     }
 
@@ -317,7 +344,7 @@ pub(crate) async fn create_task(
                 return Err(ApiError(StatusCode::NOT_FOUND, "unknown_target"));
             }
         }
-        store.create_task(&state.room_id, &new, Autonomy::A, state.now()).map_err(internal)?
+        store.create_task(&state.room_id, &new, Autonomy::A, None, state.now()).map_err(internal)?
     };
     announce(&state, &id, &new.target).map_err(internal)?;
     Ok(Json(json!({ "task_id": id })))

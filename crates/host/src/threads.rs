@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 /// Largest message body, in bytes.
-const MAX_BODY_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
 /// Most entries in one worklog batch.
 const MAX_WORKLOG_BATCH: usize = 1000;
 /// Author of the host's own `System` messages.

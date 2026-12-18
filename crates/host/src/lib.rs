@@ -5,6 +5,9 @@ pub mod queue;
 pub mod store;
 pub mod threads;
 pub mod tls;
+// Storage and snapshot only so far; the HTTP handlers that call the rest come with the endpoints.
+#[allow(dead_code)]
+mod workspaces;
 
 use anyhow::{Context, Result};
 use axum_server::tls_rustls::RustlsConfig;
@@ -131,6 +134,9 @@ impl HostConfig {
     }
 }
 
+/// Snapshot bytes per workspace with the `seq` they were built for.
+pub(crate) type WsCache = HashMap<proto::WorkspaceId, (u64, Arc<Vec<u8>>)>;
+
 /// Shared server state. Handlers and the owner API both go through it.
 pub struct HostState {
     pub(crate) store: Mutex<Store>,
@@ -146,6 +152,9 @@ pub struct HostState {
     pub(crate) undelivered: Mutex<HashMap<MemberId, String>>,
     /// Open `/v1/events` sockets per member; a member is online while this is above zero.
     pub(crate) connections: Mutex<HashMap<MemberId, usize>>,
+    /// Serialized snapshot of each shared workspace, keyed by the `seq` it was built for. Only
+    /// touched while holding `store`, so one `seq` always maps to one byte string.
+    pub(crate) ws_cache: Mutex<WsCache>,
     /// Flipped to `true` on shutdown so open `/v1/events` sockets close.
     pub(crate) closing: tokio::sync::watch::Sender<bool>,
     pub(crate) ws: WsTiming,
@@ -249,6 +258,7 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
         clock: cfg.clock.clone(),
         undelivered: Mutex::new(HashMap::new()),
         connections: Mutex::new(HashMap::new()),
+        ws_cache: Mutex::new(HashMap::new()),
         closing: tokio::sync::watch::Sender::new(false),
         ws: cfg.ws,
         addr,
