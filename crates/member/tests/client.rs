@@ -145,10 +145,13 @@ async fn rejected_join_reports_rejection() {
     assert!(member::load_saved_rooms(home.path()).unwrap().is_empty());
 }
 
-/// Raw TCP forwarder (TLS stays end to end) whose connections can be cut on demand.
+/// Raw TCP forwarder (TLS stays end to end) whose connections can be cut, stalled (kept open but
+/// silent) or refused on demand.
 struct Proxy {
     port: u16,
     conns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    refuse: Arc<std::sync::atomic::AtomicBool>,
+    stall: Arc<tokio::sync::Notify>,
 }
 
 impl Proxy {
@@ -156,24 +159,45 @@ impl Proxy {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let conns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> = Default::default();
-        let keep = conns.clone();
+        let refuse: Arc<std::sync::atomic::AtomicBool> = Default::default();
+        let stall: Arc<tokio::sync::Notify> = Default::default();
+        let (keep, refusing, stalling) = (conns.clone(), refuse.clone(), stall.clone());
         tokio::spawn(async move {
             while let Ok((mut inbound, _)) = listener.accept().await {
+                if refusing.load(std::sync::atomic::Ordering::SeqCst) {
+                    drop(inbound);
+                    continue;
+                }
+                let stalling = stalling.clone();
                 let h = tokio::spawn(async move {
                     if let Ok(mut out) = tokio::net::TcpStream::connect(target).await {
-                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut out).await;
+                        let stalled = stalling.notified();
+                        tokio::select! {
+                            _ = tokio::io::copy_bidirectional(&mut inbound, &mut out) => {}
+                            // Keep both sockets open but forward nothing more.
+                            _ = stalled => std::future::pending::<()>().await,
+                        }
                     }
                 });
                 keep.lock().unwrap().push(h);
             }
         });
-        Proxy { port, conns }
+        Proxy { port, conns, refuse, stall }
     }
 
     fn cut(&self) {
         for h in self.conns.lock().unwrap().drain(..) {
             h.abort();
         }
+    }
+
+    /// Open connections go silent; new ones work normally.
+    fn stall(&self) {
+        self.stall.notify_waiters();
+    }
+
+    fn refuse(&self, on: bool) {
+        self.refuse.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -208,6 +232,91 @@ async fn events_stream_reconnects_after_connection_drop() {
         assert_eq!(got, Event::ScopeChanged);
         proxy.cut();
     }
+}
+
+type FeedStream = std::pin::Pin<Box<dyn futures_util::Stream<Item = member::EventItem> + Send>>;
+
+/// Keeps poking the host (scope change → event) until the stream yields an item, or a `Resync`
+/// when `want_resync`. `None` after 10 s.
+async fn next_item(h: &HostHandle, ev: &mut FeedStream, want_resync: bool) -> Option<member::EventItem> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let _ = h.set_scope_rules(vec![]);
+            if let Ok(Some(item)) = tokio::time::timeout(Duration::from_millis(100), ev.next()).await {
+                if !want_resync || item == member::EventItem::Resync {
+                    return item;
+                }
+            }
+        }
+    })
+    .await
+    .ok()
+}
+
+#[tokio::test]
+async fn events_stream_reconnects_after_silent_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let tokens = Arc::new(MemoryTokenStore::default());
+    let direct = join_member(&h, home.path(), tokens.clone(), "민수").await;
+    let proxy = Proxy::start(h.addr).await;
+    let mut saved = direct.saved_room().clone();
+    saved.port = proxy.port;
+    let a = RoomClient::connect_with(&saved, tokens.as_ref()).await.unwrap();
+
+    let opts = member::EventOptions {
+        initial_backoff: Duration::from_millis(20),
+        max_backoff: Duration::from_millis(100),
+        ping_every: Duration::from_millis(50),
+        idle_timeout: Duration::from_millis(300),
+    };
+    let mut ev: FeedStream = Box::pin(a.event_feed(opts));
+    assert_eq!(next_item(&h, &mut ev, false).await.expect("first event"), member::EventItem::Event(Event::ScopeChanged));
+    // The socket stays open but nothing comes through any more (a dead Wi-Fi link, a sleeping
+    // host): without keepalive the stream would wait forever.
+    proxy.stall();
+    assert_eq!(next_item(&h, &mut ev, true).await.expect("reconnect after silence"), member::EventItem::Resync);
+    assert_eq!(next_item(&h, &mut ev, false).await.expect("events after reconnect"), member::EventItem::Event(Event::ScopeChanged));
+}
+
+#[tokio::test]
+async fn join_waits_through_network_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let proxy = Proxy::start(h.addr).await;
+    let mut invite = h.create_invite();
+    invite.port = proxy.port;
+    let notices = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = notices.clone();
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let mut o = opts(home.path(), tokens.clone());
+    o.max_retry_delay = Duration::from_millis(100);
+    o.notice = Some(Arc::new(move |l: &str| seen.lock().unwrap().push(l.to_string())));
+    let mut events = h.subscribe();
+    let pending = RoomClient::join_with(&invite, "민수", o).await.unwrap();
+    let id = pending.member_id().clone();
+    loop {
+        if let Event::MemberPending { member_id, .. } = events.recv().await.unwrap() {
+            assert_eq!(member_id, id);
+            break;
+        }
+    }
+    // The host becomes unreachable while the member waits; the owner approves meanwhile.
+    proxy.refuse(true);
+    proxy.cut();
+    let waiting = tokio::spawn(pending.wait_approved());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    h.approve(&id).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished(), "a network error must not end the join");
+    proxy.refuse(false);
+    let client = tokio::time::timeout(Duration::from_secs(10), waiting).await.unwrap().unwrap().unwrap();
+    assert_eq!(client.room().await.unwrap().name, "테스트방");
+    let lines = notices.lock().unwrap().clone();
+    assert!(lines.iter().any(|l| l.contains("계속 기다립니다")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("다시 연결했습니다")), "{lines:?}");
 }
 
 /// Real multicast round trip. Ignored by default (needs a LAN-capable machine); run with

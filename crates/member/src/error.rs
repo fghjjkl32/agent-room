@@ -45,6 +45,15 @@ impl MemberError {
             _ => None,
         }
     }
+
+    /// Worth retrying: the host could not be reached, or answered 5xx / 408 / 429.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            MemberError::ConnectFailed(_) => true,
+            MemberError::Api { status, .. } => *status >= 500 || *status == 408 || *status == 429,
+            _ => false,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, MemberError>;

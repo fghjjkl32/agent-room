@@ -115,6 +115,9 @@ pub struct RoomInfo {
     pub scope_rules: Vec<ScopeRule>,
 }
 
+/// Receives Korean progress lines meant for the person (e.g. retries while waiting).
+pub type Notice = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Knobs for joining. `Default` is the production setting: subnet check on, default home,
 /// OS keychain, 1 s poll.
 #[derive(Clone)]
@@ -129,11 +132,27 @@ pub struct JoinOptions {
     pub poll_interval: Duration,
     /// How long to keep polling when approved but the token has not shown up.
     pub token_grace: Duration,
+    /// Longest wait between retries after a network error while waiting for approval.
+    pub max_retry_delay: Duration,
+    /// After approval, how long to keep retrying the room lookup when the host is unreachable
+    /// (the token has already been handed out once and would be lost).
+    pub room_retry_for: Duration,
+    /// Where to tell the person about retries (Korean text). `None` → silent.
+    pub notice: Option<Notice>,
 }
 
 impl Default for JoinOptions {
     fn default() -> Self {
-        Self { allow_loopback: false, home: None, tokens: None, poll_interval: Duration::from_secs(1), token_grace: Duration::from_secs(10) }
+        Self {
+            allow_loopback: false,
+            home: None,
+            tokens: None,
+            poll_interval: Duration::from_secs(1),
+            token_grace: Duration::from_secs(10),
+            max_retry_delay: Duration::from_secs(15),
+            room_retry_for: Duration::from_secs(120),
+            notice: None,
+        }
     }
 }
 
@@ -212,6 +231,13 @@ impl RoomClient {
         let client = Self::build(saved.clone(), token)?;
         client.room().await?;
         Ok(client)
+    }
+
+    /// A client for a saved room without asking the host first, for when the host is not
+    /// reachable yet (the caller retries). Fails only when no token is stored.
+    pub fn offline_with(saved: &SavedRoom, tokens: &dyn TokenStore) -> Result<RoomClient> {
+        let token = tokens.get(&saved.room_id, &saved.member_id)?.ok_or(MemberError::NoToken)?;
+        Self::build(saved.clone(), token)
     }
 
     fn build(saved: SavedRoom, token: String) -> Result<RoomClient> {
@@ -405,17 +431,56 @@ impl RoomClient {
     // ---- events ----
 
     /// Live room events. Reconnects forever with backoff 1 s → 30 s (doubling, reset after a
-    /// successful connect); the host closes lagging sockets and re-sends queued work on connect.
-    /// Dropping the stream stops the connection.
+    /// successful connect), pings every 20 s and treats 45 s of silence as a dead connection; the
+    /// host closes lagging sockets and re-sends queued work on connect. Dropping the stream stops
+    /// the connection. Use [`RoomClient::event_feed`] to also learn when to resync.
     pub fn events(&self) -> impl Stream<Item = Event> + Send + 'static {
         self.events_with_backoff(Duration::from_secs(1), Duration::from_secs(30))
     }
 
     pub fn events_with_backoff(&self, initial: Duration, max: Duration) -> impl Stream<Item = Event> + Send + 'static {
+        let opts = EventOptions { initial_backoff: initial, max_backoff: max, ..EventOptions::default() };
+        self.event_feed(opts).filter_map(|item| async move {
+            match item {
+                EventItem::Event(e) => Some(e),
+                EventItem::Resync => None,
+            }
+        })
+    }
+
+    /// Events plus an [`EventItem::Resync`] after every reconnect: events may have been missed
+    /// while the connection was down, so the caller should refetch what it cares about.
+    pub fn event_feed(&self, opts: EventOptions) -> impl Stream<Item = EventItem> + Send + 'static {
         let (tx, rx) = tokio::sync::mpsc::channel(256);
-        tokio::spawn(run_events(self.inner.clone(), tx, initial, max));
+        tokio::spawn(run_events(self.inner.clone(), tx, opts));
         tokio_stream::wrappers::ReceiverStream::new(rx)
     }
+}
+
+/// Timing of the live event connection.
+#[derive(Debug, Clone, Copy)]
+pub struct EventOptions {
+    /// First reconnect delay; doubles up to `max_backoff`, reset after a successful connect.
+    pub initial_backoff: Duration,
+    pub max_backoff: Duration,
+    /// How often the client pings the host.
+    pub ping_every: Duration,
+    /// No frame at all (event, ping, pong) for this long → the connection is dead; reconnect.
+    pub idle_timeout: Duration,
+}
+
+impl Default for EventOptions {
+    fn default() -> Self {
+        Self { initial_backoff: Duration::from_secs(1), max_backoff: Duration::from_secs(30), ping_every: Duration::from_secs(20), idle_timeout: Duration::from_secs(45) }
+    }
+}
+
+/// One item of [`RoomClient::event_feed`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum EventItem {
+    Event(Event),
+    /// The connection was re-established; events in between may be lost.
+    Resync,
 }
 
 fn check_task_id(id: &TaskId) -> Result<()> {
@@ -522,29 +587,49 @@ async fn ws_connect(inner: &Inner) -> std::result::Result<WsStream, tokio_tungst
 
 type WsStream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn run_events(inner: Arc<Inner>, tx: tokio::sync::mpsc::Sender<Event>, initial: Duration, max: Duration) {
+async fn run_events(inner: Arc<Inner>, tx: tokio::sync::mpsc::Sender<EventItem>, opts: EventOptions) {
     use tokio_tungstenite::tungstenite::Message as Ws;
-    let mut delay = initial;
+    let mut delay = opts.initial_backoff;
+    let mut connected_before = false;
     loop {
         if let Ok(mut ws) = ws_connect(&inner).await {
-            delay = initial;
+            delay = opts.initial_backoff;
+            if connected_before && tx.send(EventItem::Resync).await.is_err() {
+                return;
+            }
+            connected_before = true;
+            let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + opts.ping_every, opts.ping_every);
+            let mut last_frame = tokio::time::Instant::now();
             loop {
                 tokio::select! {
                     _ = tx.closed() => return,
-                    frame = ws.next() => match frame {
-                        Some(Ok(Ws::Text(t))) => {
-                            if let Ok(ev) = serde_json::from_str::<Event>(t.as_str()) {
-                                if tx.send(ev).await.is_err() {
-                                    return;
+                    _ = tokio::time::sleep_until(last_frame + opts.idle_timeout) => break,
+                    _ = ping.tick() => {
+                        // A peer that stopped reading must not block us past the idle limit.
+                        match tokio::time::timeout(opts.idle_timeout, ws.send(Ws::Ping(Vec::new().into()))).await {
+                            Ok(Ok(())) => {}
+                            _ => break,
+                        }
+                    }
+                    frame = ws.next() => {
+                        last_frame = tokio::time::Instant::now();
+                        match frame {
+                            Some(Ok(Ws::Text(t))) => {
+                                if let Ok(ev) = serde_json::from_str::<Event>(t.as_str()) {
+                                    if tx.send(EventItem::Event(ev)).await.is_err() {
+                                        return;
+                                    }
                                 }
                             }
+                            Some(Ok(Ws::Ping(p))) => {
+                                if tokio::time::timeout(opts.idle_timeout, ws.send(Ws::Pong(p))).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Some(Ok(Ws::Close(_))) | None | Some(Err(_)) => break,
+                            Some(Ok(_)) => {}
                         }
-                        Some(Ok(Ws::Ping(p))) => {
-                            let _ = ws.send(Ws::Pong(p)).await;
-                        }
-                        Some(Ok(Ws::Close(_))) | None | Some(Err(_)) => break,
-                        Some(Ok(_)) => {}
-                    },
+                    }
                 }
             }
         }
@@ -552,7 +637,7 @@ async fn run_events(inner: Arc<Inner>, tx: tokio::sync::mpsc::Sender<Event>, ini
             _ = tx.closed() => return,
             _ = tokio::time::sleep(delay) => {}
         }
-        delay = (delay * 2).min(max);
+        delay = (delay * 2).min(opts.max_backoff);
     }
 }
 
@@ -566,16 +651,33 @@ impl PendingJoin {
     pub async fn wait_approved(self) -> Result<RoomClient> {
         let url = format!("https://{}/v1/join/{}", self.addr, self.member_id);
         let mut approved_since: Option<tokio::time::Instant> = None;
+        let mut retry_delay = self.opts.poll_interval;
+        let mut told = false;
         let token = loop {
-            let resp = self
-                .http
-                .get(&url)
-                .timeout(REQUEST_TIMEOUT)
-                .query(&[("poll_token", &self.poll_token)])
-                .send()
-                .await
-                .map_err(net_err)?;
-            let st: JoinStatus = json_of(resp).await?;
+            let polled = async {
+                let resp = self.http.get(&url).timeout(REQUEST_TIMEOUT).query(&[("poll_token", &self.poll_token)]).send().await.map_err(net_err)?;
+                json_of::<JoinStatus>(resp).await
+            }
+            .await;
+            let st = match polled {
+                Ok(st) => st,
+                Err(e) if e.is_transient() => {
+                    // The host PC may be restarting or the Wi-Fi may blink: keep waiting.
+                    if !told {
+                        self.notify("방장 PC 에 잠시 연결하지 못했습니다. 연결될 때까지 계속 기다립니다…");
+                        told = true;
+                    }
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(self.opts.max_retry_delay.max(self.opts.poll_interval));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            if told {
+                self.notify("방장 PC 에 다시 연결했습니다.");
+                told = false;
+            }
+            retry_delay = self.opts.poll_interval;
             match (st.status.as_str(), st.token) {
                 ("approved", Some(t)) => break t,
                 // The token is handed out once; if it is missing, give a lost poll a short grace.
@@ -600,7 +702,19 @@ impl PendingJoin {
             member_id: self.member_id.clone(),
         };
         let mut client = RoomClient { inner: Arc::new(Inner { http: self.http.clone(), tls: self.tls.clone(), addr: self.addr, token: token.clone(), session: None, saved: provisional }) };
-        let room = client.room().await?;
+        // The token was handed out exactly once: a blink here must not throw it away.
+        let deadline = tokio::time::Instant::now() + self.opts.room_retry_for;
+        let mut retry_delay = self.opts.poll_interval;
+        let room = loop {
+            match client.room().await {
+                Ok(r) => break r,
+                Err(e) if e.is_transient() && tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(self.opts.max_retry_delay.max(self.opts.poll_interval));
+                }
+                Err(e) => return Err(e),
+            }
+        };
         let saved = SavedRoom { room_id: room.id, room_name: room.name, ..client.inner.saved.clone() };
         client = RoomClient { inner: Arc::new(Inner { saved: saved.clone(), ..(*client.inner).clone() }) };
 
@@ -608,6 +722,12 @@ impl PendingJoin {
         tokens.set(&saved.room_id, &saved.member_id, &token)?;
         save_room(&agent_room_home(self.opts.home.as_deref()), &saved)?;
         Ok(client)
+    }
+
+    fn notify(&self, line: &str) {
+        if let Some(n) = &self.opts.notice {
+            n(line);
+        }
     }
 }
 
