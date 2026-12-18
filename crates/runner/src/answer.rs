@@ -130,7 +130,9 @@ pub async fn answer_question(cfg: &AnswerCfg, thread: &[Message], client: &RoomC
     let (answer, ai_replied, diagnostic) = match find_answer(client, &task.id, &question.id).await? {
         Some(m) => {
             let by_ai = m.answered_by == Some(AnsweredBy::Ai);
-            (m, by_ai, run_error)
+            // The AI did answer: a failing exit afterwards only matters if a person must look.
+            let diagnostic = run_error.filter(|_| !by_ai || m.needs_human);
+            (m, by_ai, diagnostic)
         }
         None => {
             let msg = PostMessage { from: task.from_agent.clone(), kind: MsgKind::Answer, body: DEFAULT_ANSWER.into(), needs_human: true, answered_by: Some(AnsweredBy::Ai) };
@@ -201,17 +203,29 @@ async fn run_answer_ai(cfg: &AnswerCfg, task: &TaskView, thread: &[Message], cli
     run_shell(&command, &scratch.0, &envs, cfg.max_run).await.map(|_| ())
 }
 
-/// Question ids already handled, so a replayed event is not answered twice.
+/// Question ids already handled, so a replayed event is not answered twice, and question ids a
+/// person was already told about, so a retried question does not notify twice.
 #[derive(Clone, Default)]
-pub struct AnswerTracker(Arc<Mutex<HashSet<MessageId>>>);
+pub struct AnswerTracker {
+    handled: Arc<Mutex<HashSet<MessageId>>>,
+    notified: Arc<Mutex<HashSet<MessageId>>>,
+}
 
 impl AnswerTracker {
     /// True the first time an id is seen.
     fn first_time(&self, id: &MessageId) -> bool {
-        self.0.lock().unwrap().insert(id.clone())
+        self.handled.lock().unwrap().insert(id.clone())
     }
     fn forget(&self, id: &MessageId) {
-        self.0.lock().unwrap().remove(id);
+        self.handled.lock().unwrap().remove(id);
+    }
+    /// Sends [`HumanNeeded`] once per question.
+    fn notify_once(&self, cfg: &AnswerCfg, question: &MessageId, task: &TaskId) {
+        if let Some(tx) = &cfg.notify {
+            if self.notified.lock().unwrap().insert(question.clone()) {
+                let _ = tx.send(HumanNeeded { task_id: task.clone() });
+            }
+        }
     }
 }
 
@@ -229,19 +243,21 @@ pub async fn handle_event(cfg: &AnswerCfg, client: &RoomClient, tracker: &Answer
         if !mine {
             return Ok(None);
         }
+        // Notifications go through the tracker (once per question, also across retries).
+        let quiet = AnswerCfg { notify: None, ..cfg.clone() };
         let answered = async {
             let thread = client.messages(&task.id, None).await?;
             // Answer exactly the announced question, even if newer messages arrived meanwhile.
             let Some(pos) = thread.iter().position(|x| x.id == m.id) else { return Ok(None) };
-            answer_question(cfg, &thread[..=pos], client).await.map(Some)
+            answer_question(&quiet, &thread[..=pos], client).await.map(Some)
         }
         .await;
-        if answered.is_err() {
+        match &answered {
+            Ok(Some(o)) if o.needs_human => tracker.notify_once(cfg, &m.id, &task.id),
+            Ok(_) => {}
             // Our own request's question could not be answered at all (not even the default
             // message): a person has to look at it.
-            if let Some(tx) = &cfg.notify {
-                let _ = tx.send(HumanNeeded { task_id: task.id.clone() });
-            }
+            Err(_) => tracker.notify_once(cfg, &m.id, &task.id),
         }
         answered
     }
@@ -250,4 +266,28 @@ pub async fn handle_event(cfg: &AnswerCfg, client: &RoomClient, tracker: &Answer
         tracker.forget(&m.id);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_retried_question_notifies_once() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let agent = AgentCfg { name: "a".into(), runtime: "claude".into(), command_template: None, capability: vec![] };
+        let mut cfg = AnswerCfg::new("/h".into(), Arc::new(RoomRegistry::new("t")), "u".into(), agent);
+        cfg.notify = Some(tx);
+        let tracker = AnswerTracker::default();
+        let (q, t) = (MessageId("q1".into()), TaskId("t1".into()));
+        // First attempt failed after notifying; the event is retried and notifies again.
+        tracker.notify_once(&cfg, &q, &t);
+        tracker.forget(&q);
+        assert!(tracker.first_time(&q));
+        tracker.notify_once(&cfg, &q, &t);
+        assert_eq!(rx.try_recv().unwrap(), HumanNeeded { task_id: t.clone() });
+        assert!(rx.try_recv().is_err());
+        tracker.notify_once(&cfg, &MessageId("q2".into()), &t);
+        assert!(rx.try_recv().is_ok(), "another question notifies");
+    }
 }

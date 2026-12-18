@@ -196,3 +196,29 @@ async fn failing_or_missing_answer_ai_is_diagnosed_and_goes_to_a_person() {
         assert_eq!(rx.try_recv().unwrap(), HumanNeeded { task_id: task });
     }
 }
+
+#[tokio::test]
+async fn ai_that_answered_then_failed_is_not_reported_as_handed_to_a_person() {
+    let e = env().await;
+    let (_task, thread) = e.ask("ANSWER_OK 답은 하고 실패").await;
+    let mut cfg = e.cfg();
+    cfg.agent.command_template = Some(format!("sh '{}' {{prompt_file}}; exit 4", fake_agent().display()));
+    let out = answer_question(&cfg, &thread, &e.client).await.unwrap();
+    assert!(out.ai_replied && !out.needs_human);
+    assert_eq!(out.diagnostic, None);
+}
+
+#[tokio::test]
+async fn handle_event_notifies_a_person_once_per_question() {
+    let e = env().await;
+    let (_task, thread) = e.ask("ANSWER_SILENT 아무 말도 안 하면?").await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut cfg = e.cfg();
+    cfg.notify = Some(tx);
+    let tracker = AnswerTracker::default();
+    let ev = Event::NewMessage(thread.last().unwrap().clone());
+    let out = handle_event(&cfg, &e.client, &tracker, &ev).await.unwrap().unwrap();
+    assert!(out.needs_human);
+    assert!(rx.try_recv().is_ok());
+    assert!(rx.try_recv().is_err(), "exactly one notification");
+}
