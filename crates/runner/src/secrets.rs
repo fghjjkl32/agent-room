@@ -56,6 +56,30 @@ pub fn content_reason(bytes: &[u8]) -> Option<String> {
     (!kinds.is_empty()).then(|| format!("내용에 {} 로 보이는 값이 있음", kinds.join(", ")))
 }
 
+/// [`content_reason`] over all of `bytes`, not only the first [`SCAN_MAX_BYTES`]: scanned in
+/// chunks cut at line ends (a token never spans lines), so added lines beyond the first megabyte
+/// are checked too.
+pub fn content_reason_all(bytes: &[u8]) -> Option<String> {
+    let mut kinds: Vec<String> = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(SCAN_MAX_BYTES);
+        if end < rest.len() {
+            // Cut after the last newline in the chunk (or at the limit for a single huge line).
+            if let Some(nl) = rest[..end].iter().rposition(|b| *b == b'\n') {
+                end = nl + 1;
+            }
+        }
+        if let Some(r) = content_reason(&rest[..end]) {
+            if !kinds.contains(&r) {
+                kinds.push(r);
+            }
+        }
+        rest = &rest[end..];
+    }
+    (!kinds.is_empty()).then(|| kinds.join("; "))
+}
+
 /// Why a file (by name, then by contents) must not be pushed, or `None`.
 pub fn reason(path: &str, contents: Option<&[u8]>) -> Option<String> {
     if let Some(r) = name_reason(path) {
@@ -89,5 +113,15 @@ mod tests {
         assert_eq!(content_reason(b"see https://git@example.com/x and fn main() {}\n"), None);
         assert!(reason(".env.example", Some(b"KEY=sk-abcdefghijklmnopqrstuvwxyz")).is_some(), "templates are still scanned");
         assert_eq!(reason(".env.example", Some(b"KEY=\n")), None);
+    }
+
+    #[test]
+    fn tokens_after_the_first_megabyte_are_found() {
+        let mut big = "let x = 1;\n".repeat(SCAN_MAX_BYTES / 10);
+        assert_eq!(content_reason_all(big.as_bytes()), None);
+        big.push_str("token = ghp_0123456789abcdefghijABCDEFGHIJ012345\n");
+        assert!(big.len() > SCAN_MAX_BYTES);
+        assert_eq!(content_reason(big.as_bytes()), None, "the single-chunk scan stops at 1 MB");
+        assert!(content_reason_all(big.as_bytes()).unwrap().contains("GitHub 토큰"));
     }
 }

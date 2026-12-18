@@ -258,10 +258,41 @@ pub fn pushed_secrets(wt: &Worktree) -> Result<Vec<(String, String)>> {
         let changed = wt.git_bytes(&["diff-tree", "--no-commit-id", "-r", "--root", "--no-renames", "--diff-filter=AM", "--name-only", "-z", c], None)?;
         for p in split_z(&changed) {
             let patch = wt.git_bytes(&["--literal-pathspecs", "diff-tree", "-p", "-U0", "--root", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-commit-id", c, "--", &p], None)?;
-            add(&p, crate::secrets::content_reason(&added_lines(&patch)));
+            add(&p, crate::secrets::content_reason_all(&added_lines(&patch)));
         }
     }
+    // The branch as a whole (`base..HEAD` in one diff): also what merge commits brought in, which
+    // the per-commit diffs above do not show.
+    let whole = wt.git_bytes(&["diff", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", &wt.base, "HEAD"], None)?;
+    for (p, lines) in added_lines_by_file(&whole) {
+        add(&p, crate::secrets::content_reason_all(&lines));
+    }
     Ok(out)
+}
+
+/// The `+` lines of a multi-file unified diff, grouped by the file they were added to (the path
+/// from the `+++ b/<path>` header; quoted paths are kept as git wrote them, `?` if there is none).
+fn added_lines_by_file(patch: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    // Inside a hunk every `+` line is content, even one that reads like a `+++` header.
+    let mut in_hunk = false;
+    for line in patch.split(|b| *b == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            in_hunk = false;
+            out.push((String::from("?"), Vec::new()));
+        } else if !in_hunk && line.starts_with(b"+++ ") {
+            let name = String::from_utf8_lossy(&line[4..]).into_owned();
+            if let Some(last) = out.last_mut() {
+                last.0 = name.strip_prefix("b/").map(str::to_string).unwrap_or(name);
+            }
+        } else if line.starts_with(b"@@") {
+            in_hunk = true;
+        } else if let (true, Some(rest), Some(last)) = (in_hunk, line.strip_prefix(b"+"), out.last_mut()) {
+            last.1.extend_from_slice(rest);
+            last.1.push(b'\n');
+        }
+    }
+    out
 }
 
 /// Commits everything left uncommitted in the worktree (`git add -A`, so ignored and excluded
@@ -301,4 +332,18 @@ pub fn remove(wt: &Worktree) -> Result<()> {
     git(&wt.source, &["worktree", "remove", "--force", path])?;
     git(&wt.source, &["branch", "-D", &wt.branch])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn added_lines_are_grouped_by_file_and_hunk_lines_are_never_headers() {
+        let patch = b"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,0 +2 @@\n+one\n++++ b/fake\ndiff --git a/bin b/bin\nBinary files differ\ndiff --git a/c.txt b/c.txt\n--- /dev/null\n+++ b/c.txt\n@@ -0,0 +1 @@\n+two\n";
+        let got = added_lines_by_file(patch);
+        assert_eq!(got[0], ("a.txt".to_string(), b"one\n+++ b/fake\n".to_vec()));
+        assert_eq!(got[1], ("?".to_string(), Vec::new()));
+        assert_eq!(got[2], ("c.txt".to_string(), b"two\n".to_vec()));
+    }
 }

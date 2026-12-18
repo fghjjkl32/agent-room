@@ -537,3 +537,21 @@ async fn token_added_then_removed_in_an_existing_file_still_blocks() {
     assert_eq!(r.state, TaskState::Failed, "{}", r.result);
     assert!(r.result.contains("README.md: 내용에 Slack 토큰"), "{}", r.result);
 }
+
+#[tokio::test]
+async fn token_brought_in_only_by_a_merge_commit_blocks_the_push() {
+    let e = env("https://github.com/exampleco/web.git").await;
+    // A merge whose own result adds the token (neither parent has it): per-commit diffs of a merge
+    // show nothing, the whole-branch diff does.
+    let id = "-c user.name=a -c user.email=a@x";
+    let r = run_with_prelude(
+        &e,
+        &format!(
+            "B=$(git rev-parse HEAD) && S=$(git {id} commit-tree \"$B^{{tree}}\" -p \"$B\" -m side) && printf 'k = ghp_0123456789abcdefghijABCDEFGHIJ012345\\n' >> README.md && git add README.md && T=$(git write-tree) && M=$(git {id} commit-tree \"$T\" -p \"$B\" -p \"$S\" -m merge) && git update-ref HEAD \"$M\""
+        ),
+    )
+    .await;
+    assert_eq!(r.state, TaskState::Failed, "{}", r.result);
+    assert!(r.result.contains("README.md: 내용에 GitHub 토큰"), "{}", r.result);
+    assert!(e.mock.seen.lock().unwrap().is_empty());
+}
