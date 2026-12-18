@@ -1,0 +1,96 @@
+//! One git worktree per code task (spec §12.1, R11): `<home>/worktrees/<task_id>` on branch
+//! `agent-room/<task_id>`, created from the owner's current `HEAD` without touching the owner's
+//! checkout. The worktree is kept after the run; Task 10 pushes it and then calls [`remove`].
+
+use anyhow::{bail, Context, Result};
+use proto::TaskId;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Runs git in `dir`, returning trimmed stdout; stderr goes into the error.
+pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output().context("git 을 실행하지 못했습니다")?;
+    if !out.status.success() {
+        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    /// `<home>/worktrees/<task_id>`.
+    pub path: PathBuf,
+    /// `agent-room/<task_id>`.
+    pub branch: String,
+    /// Commit the branch started from (for `git log/diff base..HEAD`).
+    pub base: String,
+    /// The owner's checkout it was made from.
+    pub source: PathBuf,
+}
+
+pub fn branch_name(task: &TaskId) -> String {
+    format!("agent-room/{task}")
+}
+
+/// Creates the task's worktree from `source`'s `HEAD` (replacing a stale one for the same task),
+/// and keeps `agent-room-out/` out of git.
+pub fn create(source: &Path, home: &Path, task: &TaskId) -> Result<Worktree> {
+    let base = git(source, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let root = home.join("worktrees");
+    std::fs::create_dir_all(&root).with_context(|| format!("{} 를 만들지 못했습니다", root.display()))?;
+    let path = root.join(task.as_str());
+    let branch = branch_name(task);
+    let path_s = path.to_str().context("작업 복사본 경로가 UTF-8 이 아닙니다")?;
+    // Left over from an earlier attempt at the same task (its lease ran out and the host handed
+    // it back): start again from the owner's current HEAD.
+    if path.exists() {
+        let _ = git(source, &["worktree", "remove", "--force", path_s]);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+    let _ = git(source, &["worktree", "prune"]);
+    let _ = git(source, &["branch", "-D", &branch]);
+    git(source, &["worktree", "add", "--quiet", "-b", &branch, path_s, &base])?;
+    exclude_out_dir(&path)?;
+    Ok(Worktree { path, branch, base, source: source.to_path_buf() })
+}
+
+/// Adds `/agent-room-out/` to the repo's `info/exclude` (shared by all worktrees of the repo, so
+/// the owner's checkout also ignores that folder; nothing in any working tree changes).
+fn exclude_out_dir(worktree: &Path) -> Result<()> {
+    let rel = git(worktree, &["rev-parse", "--git-path", "info/exclude"])?;
+    let file = if Path::new(&rel).is_absolute() { PathBuf::from(rel) } else { worktree.join(rel) };
+    let line = format!("/{}/", crate::prompt::OUT_DIR);
+    let current = std::fs::read_to_string(&file).unwrap_or_default();
+    if current.lines().any(|l| l.trim() == line) {
+        return Ok(());
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut text = current;
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&line);
+    text.push('\n');
+    std::fs::write(&file, text).with_context(|| format!("{} 를 쓰지 못했습니다", file.display()))
+}
+
+/// `git log --oneline` and `git diff --stat` of `base..HEAD`; `None` when nothing was committed.
+pub fn change_summary(wt: &Worktree) -> Result<Option<String>> {
+    let range = format!("{}..HEAD", wt.base);
+    let log = git(&wt.path, &["log", "--oneline", &range])?;
+    if log.trim().is_empty() {
+        return Ok(None);
+    }
+    let stat = git(&wt.path, &["diff", "--stat", &range])?;
+    Ok(Some(format!("커밋:\n{log}\n\n바뀐 파일:\n{stat}")))
+}
+
+/// Removes the worktree and its branch (Task 10 calls this after the PR step succeeded).
+pub fn remove(wt: &Worktree) -> Result<()> {
+    let path = wt.path.to_str().context("작업 복사본 경로가 UTF-8 이 아닙니다")?;
+    git(&wt.source, &["worktree", "remove", "--force", path])?;
+    git(&wt.source, &["branch", "-D", &wt.branch])?;
+    Ok(())
+}

@@ -1,0 +1,530 @@
+//! Runner execution end to end: in-process host, one member, temp git repos, temp homes and the
+//! deterministic `scripts/fake-agent.sh`. Never touches the real `~/.agent-room` or real AIs.
+
+use host::{start_host, HostConfig, HostHandle, ManualClock, LEASE_MS};
+use mcp::RoomRegistry;
+use member::{JoinOptions, MemoryTokenStore, RoomClient, TokenStore};
+use proto::*;
+use runner::*;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+const CAP: &str = "웹 코드 수정";
+
+fn fake_agent() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fake-agent.sh").canonicalize().unwrap()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A repo with one commit, an origin remote and the given user identity.
+fn make_repo(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "owner"]);
+    git(dir, &["config", "user.email", "owner@example.com"]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(dir.join("README.md"), "hello\n").unwrap();
+    git(dir, &["add", "README.md"]);
+    git(dir, &["commit", "-q", "-m", "init"]);
+    git(dir, &["remote", "add", "origin", "https://github.com/exampleco/web.git"]);
+    dir.canonicalize().unwrap()
+}
+
+struct Env {
+    _dirs: Vec<tempfile::TempDir>,
+    host: HostHandle,
+    client: RoomClient,
+    requester: AgentId,
+    worker: AgentId,
+    home: PathBuf,
+    user_home: PathBuf,
+    repo: PathBuf,
+    lend_dir: PathBuf,
+    cfg: RunnerConfig,
+}
+
+fn config_toml(runtime: &str, template: &str, repo: &Path, lend_dir: &Path, allow: &[&str]) -> String {
+    let allow = allow.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(", ");
+    format!(
+        r#"
+[access]
+allow = [{allow}]
+
+[[agent]]
+name = "web-agent"
+runtime = "{runtime}"
+command_template = {template:?}
+
+[[agent.capability]]
+name = "{CAP}"
+workdir = {repo:?}
+kind = "code"
+
+[[agent.capability]]
+name = "이미지 생성"
+workdir = {lend:?}
+kind = "lending"
+daily_limit = 1
+"#,
+        repo = repo.display().to_string(),
+        lend = lend_dir.display().to_string(),
+    )
+}
+
+async fn env_with(runtime: &str, allow: &[&str]) -> Env {
+    env_full(runtime, allow, None).await
+}
+
+async fn env_full(runtime: &str, allow: &[&str], clock: Option<Arc<ManualClock>>) -> Env {
+    let host_dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let mut hc = HostConfig::new(host_dir.path().to_path_buf(), "127.0.0.1:0".parse().unwrap(), "테스트방".into());
+    if let Some(c) = clock {
+        hc.clock = c;
+    }
+    let h = start_host(hc).await.unwrap();
+
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let mut events = h.subscribe();
+    let opts = JoinOptions { allow_loopback: true, home: Some(home.path().to_path_buf()), tokens: Some(tokens), poll_interval: Duration::from_millis(20), ..JoinOptions::default() };
+    let pending = RoomClient::join_with(&h.create_invite(), "지영", opts).await.unwrap();
+    let id = pending.member_id().clone();
+    loop {
+        if let Event::MemberPending { member_id, .. } = events.recv().await.unwrap() {
+            if member_id == id {
+                break;
+            }
+        }
+    }
+    h.approve(&id).unwrap();
+    let client = pending.wait_approved().await.unwrap();
+
+    let repo = make_repo(&work.path().join("web"));
+    let lend_dir = work.path().join("lend");
+    let user_home = work.path().canonicalize().unwrap();
+    let mut template = format!("sh '{}' {{prompt_file}}", fake_agent().display());
+    if runtime == "claude" {
+        template.push_str(" claude");
+    }
+    let (cfg, warnings) = RunnerConfig::from_toml_str(&config_toml(runtime, &template, &repo, &lend_dir, allow), &user_home).unwrap();
+    let mut regs = cfg.registrations(&user_home);
+    regs.push(AgentRegistration { name: "a-agent".into(), runtime: "claude".into(), capabilities: vec![] });
+    client.register_agents(&regs).await.unwrap();
+    let agents = client.agents().await.unwrap();
+    let find = |n: &str| agents.iter().find(|a| a.name == n).map(|a| a.id.clone());
+    let worker = find("web-agent").unwrap_or_else(|| panic!("web-agent not registered; warnings: {warnings:?}"));
+    let requester = find("a-agent").unwrap();
+    let agent_home = home.path().join("agent-room");
+    Env { _dirs: vec![host_dir, home, work], host: h, client, requester, worker, home: agent_home, user_home, repo, lend_dir, cfg }
+}
+
+async fn env(runtime: &str) -> Env {
+    env_with(runtime, &[]).await
+}
+
+impl Env {
+    fn ctx(&self) -> RunContext {
+        let mut ctx = RunContext::new(
+            self.home.clone(),
+            Arc::new(RoomRegistry::new("unused-user-token")),
+            "http://127.0.0.1:9/mcp".into(),
+            self.cfg.agent[0].clone(),
+            self.worker.clone(),
+        );
+        ctx.user_home = self.user_home.clone();
+        ctx.access = self.cfg.access_rules();
+        ctx.heartbeat_interval = Duration::from_millis(100);
+        ctx.worklog_interval = Duration::from_millis(100);
+        ctx
+    }
+
+    fn cap(&self, name: &str) -> CapabilityCfg {
+        self.cfg.agent[0].capability.iter().find(|c| c.name == name).unwrap().clone()
+    }
+
+    async fn task(&self, cap: &str, body: &str) -> TaskView {
+        let id = self
+            .client
+            .create_task(&NewTask { from_agent: self.requester.clone(), target: Target::Capability(cap.into()), kind: "code".into(), body: body.into(), autonomy: None, attachments: vec![] })
+            .await
+            .unwrap();
+        self.client.task(&id).await.unwrap()
+    }
+
+    async fn run(&self, cap: &str, body: &str) -> (TaskView, RunReport) {
+        let task = self.task(cap, body).await;
+        let out = run_task(&self.cap(cap), &task, &self.client, &self.ctx()).await.unwrap();
+        let RunOutcome::Finished(report) = out else { panic!("expected a finished run, got {out:?}") };
+        (self.client.task(&task.id).await.unwrap(), report)
+    }
+}
+
+fn first_line(task: &TaskView, cap: &CapabilityCfg, workdir: &Path) -> String {
+    build_prompt(task, cap.autonomy, workdir, cap.kind == CapabilityKind::Lending).lines().next().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn success_posts_result_and_artifact() {
+    let e = env("custom").await;
+    let (task, report) = e.run(CAP, "add birthYear to User").await;
+    assert_eq!(task.state, TaskState::Done);
+    assert_eq!(report.state, TaskState::Done);
+    let wt = report.worktree.clone().expect("code task has a worktree");
+    let expected = first_line(&task, &e.cap(CAP), &wt.path);
+    assert_eq!(task.result.as_deref(), Some(expected.as_str()));
+    let msgs = e.client.messages(&task.id, None).await.unwrap();
+    let last = msgs.last().unwrap();
+    assert_eq!(last.kind, MsgKind::Result);
+    assert_eq!(last.body, expected);
+
+    assert_eq!(report.artifacts.len(), 1);
+    let dest = e.home.join("downloaded.txt");
+    e.client.download_artifact(&report.artifacts[0], &dest).await.unwrap();
+    assert_eq!(std::fs::read_to_string(dest).unwrap(), "hello from fake agent\n");
+    // The output folder is never committed and is not left as an untracked file either.
+    assert_eq!(git(&wt.path, &["status", "--porcelain"]), "");
+    let _ = &e.host;
+}
+
+#[tokio::test]
+async fn failure_posts_failure_message() {
+    let e = env("custom").await;
+    let (task, report) = e.run(CAP, "please FAIL now").await;
+    assert_eq!(task.state, TaskState::Failed);
+    assert_eq!(report.state, TaskState::Failed);
+    let msgs = e.client.messages(&task.id, None).await.unwrap();
+    let last = msgs.last().unwrap();
+    assert_eq!(last.kind, MsgKind::Failure);
+    assert!(last.body.contains("종료 코드 1"), "{}", last.body);
+    assert!(last.body.contains("fake agent failed on purpose"), "{}", last.body);
+}
+
+#[tokio::test]
+async fn spawn_failure_and_missing_repo_are_posted_as_failures() {
+    let e = env("custom").await;
+    // The command does not exist: the shell exits 127 and the task still finishes as Failed.
+    let mut ctx = e.ctx();
+    ctx.agent.command_template = Some("/nonexistent/agent-binary {prompt_file}".into());
+    let task = e.task(CAP, "anything").await;
+    let RunOutcome::Finished(r) = run_task(&e.cap(CAP), &task, &e.client, &ctx).await.unwrap() else { panic!() };
+    assert_eq!(r.state, TaskState::Failed);
+    assert_eq!(e.client.task(&task.id).await.unwrap().state, TaskState::Failed);
+
+    // A code capability whose folder is no longer a git repository fails visibly after claim.
+    let mut cap = e.cap(CAP);
+    let plain = e.user_home.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    cap.workdir = plain;
+    let task = e.task(CAP, "anything").await;
+    let RunOutcome::Finished(r) = run_task(&cap, &task, &e.client, &e.ctx()).await.unwrap() else { panic!() };
+    assert_eq!(r.state, TaskState::Failed);
+    let msgs = e.client.messages(&task.id, None).await.unwrap();
+    assert!(msgs.last().unwrap().body.contains("작업 복사본"), "{}", msgs.last().unwrap().body);
+}
+
+#[tokio::test]
+async fn worktree_isolated_from_owner_checkout() {
+    let e = env("custom").await;
+    std::fs::write(e.repo.join("README.md"), "owner is editing\n").unwrap();
+    let head_before = git(&e.repo, &["rev-parse", "HEAD"]);
+    let status_before = git(&e.repo, &["status", "--porcelain"]);
+
+    let (task, report) = e.run(CAP, "COMMIT a change").await;
+    assert_eq!(task.state, TaskState::Done);
+
+    assert_eq!(std::fs::read_to_string(e.repo.join("README.md")).unwrap(), "owner is editing\n");
+    assert_eq!(git(&e.repo, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(git(&e.repo, &["status", "--porcelain"]), status_before);
+    assert!(!e.repo.join("fake-change.txt").exists());
+
+    let wt = report.worktree.expect("worktree");
+    assert_eq!(wt.path, e.home.join("worktrees").join(task.id.as_str()));
+    assert_eq!(wt.branch, format!("agent-room/{}", task.id));
+    assert_eq!(wt.base, head_before.trim());
+    assert!(wt.path.join("fake-change.txt").exists(), "worktree kept after the run (Task 10 removes it)");
+    assert_eq!(git(&wt.path, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(), wt.branch);
+    assert_eq!(git(&e.repo, &["log", "--oneline", &format!("{}..{}", wt.base, wt.branch)]).lines().count(), 1);
+}
+
+#[test]
+fn claude_stream_json_maps_to_worklog() {
+    let lines = include_str!("fixtures/claude-stream.jsonl").lines().collect::<Vec<_>>();
+    let entries: Vec<WorklogEntry> = lines.iter().filter_map(|l| parse_events("claude", l)).collect();
+    let kinds: Vec<WorklogKind> = entries.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, vec![WorklogKind::Read, WorklogKind::Edit, WorklogKind::Command, WorklogKind::Usage]);
+    assert!(entries[0].text.ends_with("src/user.ts"));
+    assert!(entries[1].text.ends_with("src/user.ts"));
+    assert_eq!(entries[2].text, "npm test -- user.test.ts");
+    assert!(entries[3].text.contains("182"), "{}", entries[3].text);
+    assert_eq!(final_message("claude", &lines).as_deref(), Some("User 타입에 birthYear 를 추가하고 커밋했습니다."));
+    assert_eq!(parse_events("claude", "not json"), None);
+}
+
+#[test]
+fn codex_json_maps_to_worklog() {
+    let lines = include_str!("fixtures/codex-exec.jsonl").lines().collect::<Vec<_>>();
+    let entries: Vec<WorklogEntry> = lines.iter().filter_map(|l| parse_events("codex", l)).collect();
+    let kinds: Vec<WorklogKind> = entries.iter().map(|e| e.kind).collect();
+    // `item.started` is skipped so a command is logged once.
+    assert_eq!(kinds, vec![WorklogKind::Command, WorklogKind::Edit, WorklogKind::Command, WorklogKind::Usage]);
+    assert_eq!(entries[0].text, "bash -lc 'sed -n 1,40p src/user.ts'");
+    assert!(entries[1].text.ends_with("src/user.ts"));
+    assert!(entries[3].text.contains("24763") && entries[3].text.contains("122"), "{}", entries[3].text);
+    assert_eq!(final_message("codex", &lines).as_deref(), Some("User 타입에 birthYear 를 추가했습니다."));
+    // Custom runtimes: the last non-empty stdout line.
+    assert_eq!(final_message("custom", &["a", "b", "  "]).as_deref(), Some("b"));
+}
+
+#[test]
+fn redact_masks_secret_shapes() {
+    let cases = [
+        "key sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWx done",
+        "token ghp_0123456789abcdefghijABCDEFGHIJ012345 done",
+        "slack xoxb-1234567890-0987654321-AbCdEfGhIjKl done",
+        "aws AKIAIOSFODNN7EXAMPLE done",
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig done",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY----- done",
+    ];
+    for c in cases {
+        let r = redact(c);
+        assert!(r.contains("[가림]"), "not masked: {c:?} -> {r:?}");
+        assert!(r.ends_with("done"), "{r:?}");
+        for secret in ["AbCdEfGh", "0123456789abcdef", "1234567890-0987", "IOSFODNN7", "eyJhbGci", "b3BlbnNzaC1r"] {
+            assert!(!r.contains(secret), "{secret} survived in {r:?}");
+        }
+    }
+    assert_eq!(redact("평범한 문장 sk- 짧음"), "평범한 문장 sk- 짧음");
+}
+
+#[tokio::test]
+async fn worklog_contains_diff_stat_after_commit() {
+    let e = env("claude").await;
+    let (task, _report) = e.run(CAP, "COMMIT please").await;
+    assert_eq!(task.state, TaskState::Done);
+    let log = e.client.worklog(&task.id).await.unwrap();
+    assert!(log.iter().any(|w| w.kind == WorklogKind::Edit && w.text.ends_with("fake-change.txt")), "{log:?}");
+    let note = log.iter().find(|w| w.kind == WorklogKind::Note).unwrap_or_else(|| panic!("no note in {log:?}"));
+    assert!(note.text.contains("fake: add fake-change.txt"), "{}", note.text);
+    assert!(note.text.contains("fake-change.txt | 1 +"), "{}", note.text);
+    assert!(note.text.contains("1 file changed"), "{}", note.text);
+    // Claude runtime: the final result comes from the stream-json `result` event.
+    let wt = e.home.join("worktrees").join(task.id.as_str());
+    assert_eq!(task.result.as_deref(), Some(first_line(&task, &e.cap(CAP), &wt).as_str()));
+}
+
+#[tokio::test]
+async fn lending_refuses_after_daily_limit() {
+    let lend = CapabilityCfg { name: "x".into(), workdir: "/tmp".into(), kind: CapabilityKind::Lending, autonomy: Autonomy::A, daily_limit: 2, max_concurrent: 1 };
+    assert!(can_accept(&lend, 0));
+    assert!(can_accept(&lend, 1));
+    assert!(!can_accept(&lend, 2));
+    let code = CapabilityCfg { kind: CapabilityKind::Code, ..lend.clone() };
+    assert!(can_accept(&code, 1000));
+
+    let e = env("custom").await;
+    let (task, report) = e.run("이미지 생성", "draw a cat").await;
+    assert_eq!(task.state, TaskState::Done);
+    assert!(report.worktree.is_none(), "lending runs in its own folder, no worktree");
+    assert!(e.lend_dir.join("agent-room-out/hello.txt").exists());
+    assert_eq!(LendingUsage::load(&e.home).used_today("이미지 생성"), 1);
+
+    let second = e.task("이미지 생성", "draw a dog").await;
+    let out = run_task(&e.cap("이미지 생성"), &second, &e.client, &e.ctx()).await.unwrap();
+    assert!(matches!(out, RunOutcome::Skipped { .. }), "{out:?}");
+    assert_eq!(e.client.task(&second.id).await.unwrap().state, TaskState::Queued, "skipped task stays queued");
+}
+
+#[tokio::test]
+async fn scope_rules_skip_claim() {
+    // Member rule that does not cover the repo: disabled at load, never registered.
+    let e = env_with("custom", &["github.com/other/*"]).await;
+    let regs = e.cfg.registrations(&e.user_home);
+    assert!(regs[0].capabilities.iter().all(|c| c.name != CAP));
+    let disabled = e.cfg.agent[0].capability.iter().find(|c| c.name == CAP).map(|c| e.cfg.is_disabled("web-agent", &c.name));
+    assert_eq!(disabled, Some(true));
+
+    // Room rules are re-checked right before claiming: an allowed member rule, a failing room rule.
+    let e = env_with("custom", &["github.com/exampleco/*"]).await;
+    let task = e.task(CAP, "anything").await;
+    e.host.set_scope_rules(vec![ScopeRule::Folder("/nowhere".into())]).unwrap();
+    let out = run_task(&e.cap(CAP), &task, &e.client, &e.ctx()).await.unwrap();
+    assert!(matches!(out, RunOutcome::Skipped { .. }), "{out:?}");
+    assert_eq!(e.client.task(&task.id).await.unwrap().state, TaskState::Queued);
+}
+
+#[test]
+fn prompt_mentions_scope_and_no_push() {
+    let task = TaskView {
+        id: TaskId("01JTASK".into()),
+        room_id: RoomId("r".into()),
+        from_agent: AgentId("a".into()),
+        target: Target::Capability(CAP.into()),
+        kind: "code".into(),
+        body: "User 에 birthYear 추가".into(),
+        autonomy: Autonomy::A,
+        attachments: vec![],
+        state: TaskState::Claimed,
+        claimed_by: None,
+        result: None,
+        created_at: 0,
+    };
+    let p = build_prompt(&task, Autonomy::A, Path::new("/w/tree"), false);
+    for needle in ["다른 에이전트", "/w/tree", "push", "커밋", "reply", "비밀", "User 에 birthYear 추가", "agent-room-out", "A"] {
+        assert!(p.contains(needle), "prompt lacks {needle:?}:\n{p}");
+    }
+    // The fake agent keys on these markers in the body; the template text must not contain them.
+    assert!(!p.replace(&task.body, "").contains("FAIL") && !p.replace(&task.body, "").contains("COMMIT"));
+    let lend = build_prompt(&task, Autonomy::A, Path::new("/w/lend"), true);
+    assert!(lend.contains("셸"), "{lend}");
+}
+
+#[test]
+fn built_in_templates_carry_runner_session_only() {
+    let inv = Invocation {
+        prompt_file: "/h/runs/T/prompt.md".into(),
+        workdir: "/h/worktrees/T".into(),
+        mcp_url: "http://127.0.0.1:7421/mcp".into(),
+        session: "runner:T:abc".into(),
+        mcp_config: "/h/runs/T/mcp.json".into(),
+    };
+    let claude = render_command(&builtin_template("claude", false).unwrap(), &inv);
+    assert!(claude.contains("--output-format stream-json --verbose"), "{claude}");
+    assert!(claude.contains("--mcp-config '/h/runs/T/mcp.json'") && claude.contains("--strict-mcp-config"), "{claude}");
+    assert!(claude.contains("--permission-mode acceptEdits") && !claude.contains("--disallowedTools"), "{claude}");
+    // Code tasks may run git to commit, but nothing else through the shell (and never push).
+    assert!(claude.contains("\"Bash(git commit:*)\"") && !claude.contains("push") && !claude.contains("\"Bash\""), "{claude}");
+    assert!(render_command(&builtin_template("claude", true).unwrap(), &inv).contains("--disallowedTools Bash"));
+    let codex = render_command(&builtin_template("codex", false).unwrap(), &inv);
+    assert!(codex.contains("codex exec --json --cd '/h/worktrees/T' --sandbox workspace-write"), "{codex}");
+    assert!(builtin_template("other", false).is_none());
+
+    // Placeholders are shell-quoted.
+    let evil = Invocation { workdir: "/a b/'x'; rm -rf /".into(), ..inv.clone() };
+    assert!(render_command("cd {workdir}", &evil).starts_with("cd '/a b/'\\''x'\\''; rm -rf /'"));
+
+    let json: serde_json::Value = serde_json::from_str(&claude_mcp_config(&inv.mcp_url, &inv.session)).unwrap();
+    assert_eq!(json["mcpServers"]["agent-room"]["url"], "http://127.0.0.1:7421/mcp");
+    assert_eq!(json["mcpServers"]["agent-room"]["type"], "http");
+    assert_eq!(json["mcpServers"]["agent-room"]["headers"]["X-Agent-Session"], "runner:T:abc");
+    assert!(json["mcpServers"]["agent-room"]["headers"].get("Authorization").is_none());
+    let toml = codex_mcp_config(&inv.mcp_url, &inv.session);
+    assert!(toml.contains("[mcp_servers.agent-room]") && toml.contains("[mcp_servers.agent-room.http_headers]"), "{toml}");
+    assert!(toml.contains("X-Agent-Session = \"runner:T:abc\"") && !toml.contains("Authorization"), "{toml}");
+}
+
+#[test]
+fn config_defaults_and_custom_needs_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("proj")).unwrap();
+    let toml = r#"
+[[agent]]
+name = "c"
+runtime = "claude"
+[[agent.capability]]
+name = "일"
+workdir = "~/proj"
+kind = "code"
+[[agent.capability]]
+name = "빌려주기"
+workdir = "~/lend-new"
+kind = "lending"
+[[agent.capability]]
+name = "없는 폴더"
+workdir = "~/missing"
+kind = "code"
+"#;
+    let (cfg, warnings) = RunnerConfig::from_toml_str(toml, &home).unwrap();
+    let caps = &cfg.agent[0].capability;
+    assert_eq!(caps[0].workdir, home.join("proj"));
+    assert_eq!((caps[0].autonomy, caps[0].daily_limit, caps[0].max_concurrent), (Autonomy::A, 10, 1));
+    assert!(home.join("lend-new").is_dir(), "lending folder is created");
+    assert!(cfg.is_disabled("c", "없는 폴더"));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("없는 폴더"), "{warnings:?}");
+    let regs = cfg.registrations(&home);
+    assert_eq!(regs[0].capabilities.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["일", "빌려주기"]);
+    assert_eq!(regs[0].capabilities[0].home, home.display().to_string());
+
+    let bad = "[[agent]]\nname = \"x\"\nruntime = \"aider\"\n";
+    assert!(RunnerConfig::from_toml_str(bad, &home).is_err(), "custom runtime without command_template");
+}
+
+#[tokio::test]
+async fn runner_session_is_registered_for_the_run_only() {
+    let e = env("custom").await;
+    let registry = Arc::new(RoomRegistry::new("unused-user-token"));
+    let mut ctx = e.ctx();
+    ctx.registry = registry.clone();
+    ctx.mcp_url = "http://127.0.0.1:7421/mcp".into();
+    let task = e.task(CAP, "SESSION check").await;
+    let RunOutcome::Finished(r) = run_task(&e.cap(CAP), &task, &e.client, &ctx).await.unwrap() else { panic!() };
+    assert_eq!(r.state, TaskState::Done);
+    let dir = e.home.join("dl");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut seen = std::collections::HashMap::new();
+    for a in &r.artifacts {
+        let p = e.client.download_artifact_into(a, &dir).await.unwrap();
+        seen.insert(p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).unwrap());
+    }
+    let session = seen["session.txt"].trim().to_string();
+    assert!(session.starts_with(&format!("runner:{}:", task.id)), "{session}");
+    assert_eq!(seen["mcp-url.txt"].trim(), "http://127.0.0.1:7421/mcp");
+    // The session ends with the run, and the run files (prompt, MCP config) are gone.
+    assert!(registry.authenticate(None, Some(&session)).is_none());
+    assert!(!e.home.join("runs").join(task.id.as_str()).exists());
+}
+
+#[tokio::test]
+async fn heartbeat_keeps_lease_and_lost_lease_stops_the_run() {
+    let clock = Arc::new(ManualClock::starting_now());
+    let e = env_full("custom", &[], Some(clock.clone())).await;
+    let task = e.task(CAP, "SLEEP for a while").await;
+    let (cap, client, ctx, t) = (e.cap(CAP), e.client.clone(), e.ctx(), task.clone());
+    let started = std::time::Instant::now();
+    let run = tokio::spawn(async move { run_task(&cap, &t, &client, &ctx).await });
+    while e.client.task(&task.id).await.unwrap().state != TaskState::Claimed {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Heartbeats (every 100 ms here) push the lease forward from the host's current time.
+    clock.advance(LEASE_MS - 1_000);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    clock.advance(2_000);
+    assert_eq!(e.host.sweep_now().unwrap(), 0, "heartbeats should have extended the lease");
+    // Let the lease run out: the host requeues, the next heartbeat is refused, the AI is stopped.
+    clock.advance(LEASE_MS * 2);
+    assert_eq!(e.host.sweep_now().unwrap(), 1);
+    let res = tokio::time::timeout(Duration::from_secs(10), run).await.expect("run stops after losing the lease").unwrap();
+    assert!(res.is_err(), "finish with a lost lease is an error: {res:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(e.client.task(&task.id).await.unwrap().state, TaskState::Queued, "requeued, not vanished");
+}
+
+#[test]
+fn worktree_for_a_retried_task_starts_fresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = make_repo(&dir.path().join("repo"));
+    let home = dir.path().join("home");
+    let id = TaskId("01JRETRY".into());
+    let first = runner::worktree::create(&repo, &home, &id).unwrap();
+    std::fs::write(first.path.join("half-done.txt"), "x").unwrap();
+    git(&first.path, &["add", "half-done.txt"]);
+    git(&first.path, &["commit", "-q", "-m", "half"]);
+    // Same task again (lease expired and it came back): a clean worktree on a fresh branch.
+    let second = runner::worktree::create(&repo, &home, &id).unwrap();
+    assert_eq!(second.path, first.path);
+    assert!(!second.path.join("half-done.txt").exists());
+    assert_eq!(git(&second.path, &["rev-parse", "HEAD"]).trim(), second.base);
+    assert_eq!(runner::worktree::change_summary(&second).unwrap(), None);
+    runner::worktree::remove(&second).unwrap();
+    assert!(!second.path.exists());
+    assert!(git(&repo, &["branch", "--list", &second.branch]).trim().is_empty());
+}
