@@ -790,6 +790,7 @@ async fn execute(
         agent_room_home: ctx.home.clone(),
         read_write: vec![run_dir.clone(), files.0.clone()],
         tmp_dir: Some(files.0.join("tmp")),
+        local_ports: sandbox::local_port(&ctx.mcp_url).into_iter().collect(),
         privacy: ctx.privacy.clone(),
         ..SandboxSpec::default()
     };

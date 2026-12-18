@@ -227,6 +227,7 @@ async fn run_answer_ai(cfg: &AnswerCfg, task: &TaskView, thread: &[Message], cli
         agent_room_home: cfg.home.clone(),
         read_write: vec![scratch.0.clone(), files.0.clone()],
         tmp_dir: Some(files.0.join("tmp")),
+        local_ports: sandbox::local_port(&cfg.mcp_url).into_iter().collect(),
         privacy: cfg.privacy.clone(),
         ..SandboxSpec::default()
     };

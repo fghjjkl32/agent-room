@@ -542,7 +542,7 @@ async fn token_added_then_removed_in_an_existing_file_still_blocks() {
     let e = env("https://github.com/exampleco/web.git").await;
     let r = run_with_prelude(
         &e,
-        &format!("cp README.md /tmp/agent-room-readme.$$ && printf 'xoxb-1234567890-abcdef\\n' >> README.md && {COMMIT} c -a && cp /tmp/agent-room-readme.$$ README.md && rm /tmp/agent-room-readme.$$ && {COMMIT} d -a"),
+        &format!("cp README.md \"$TMPDIR\"agent-room-readme.$$ && printf 'xoxb-1234567890-abcdef\\n' >> README.md && {COMMIT} c -a && cp \"$TMPDIR\"agent-room-readme.$$ README.md && rm \"$TMPDIR\"agent-room-readme.$$ && {COMMIT} d -a"),
     )
     .await;
     assert_eq!(r.state, TaskState::Failed, "{}", r.result);

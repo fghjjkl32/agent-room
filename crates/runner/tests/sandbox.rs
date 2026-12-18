@@ -102,6 +102,8 @@ fn a_child_cannot_read_personal_data_or_write_outside_its_folders() {
     put(&repo.join("README.md"));
     put(&repo.join(".git/refs/heads/agent-room/T1"));
     put(&home.join("Library/Caches/pip/x"));
+    put(&home.join("Library/Caches/notion.id/Cache.db"));
+    put(&home.join("Library/Caches/claude-cli-nodejs/mcp-logs-gmail/log.txt"));
     put(&home.join(".rustup/toolchains/x/bin/cargo"));
     put(&home.join(".gitconfig"));
     put(&home.join(".codex/auth.json"));
@@ -116,13 +118,20 @@ fn a_child_cannot_read_personal_data_or_write_outside_its_folders() {
         read_only: vec![repo.clone()],
         write_files: vec![repo.join(".git/refs/heads/agent-room/T1")],
         tmp_dir: Some(tmp.clone()),
+        local_ports: vec![],
         privacy: PrivacyCfg { extra_deny: vec!["~/Work/private".into()], ..PrivacyCfg::default() },
     };
     let prof = profile(&spec);
 
-    for p in personal {
+    for p in personal.iter().chain(&["Library/Caches/notion.id/Cache.db", "Library/Caches/claude-cli-nodejs/mcp-logs-gmail/log.txt"]) {
         assert!(!can_read(&prof, &home.join(p)), "readable: {p}\n{prof}");
     }
+    // Shared temp folders are closed too (other programs leave files there).
+    let shared_tmp = PathBuf::from(format!("/private/tmp/agent-room-sb-read-{}", std::process::id()));
+    std::fs::write(&shared_tmp, "x").unwrap();
+    let shared_readable = can_read(&prof, &shared_tmp);
+    let _ = std::fs::remove_file(&shared_tmp);
+    assert!(!shared_readable, "/private/tmp readable");
     for p in ["mcp-token", "rooms.json", "runner.toml", "tokens/t", "host/key.pem", "runs/OTHER/prompt.md"] {
         assert!(!can_read(&prof, &ar.join(p)), "Agent Room secret readable: {p}");
     }
@@ -135,12 +144,12 @@ fn a_child_cannot_read_personal_data_or_write_outside_its_folders() {
         assert!(!ok(&prof, "ls \"$1\" > /dev/null 2>&1", &d), "listable: {}", d.display());
     }
 
-    // Writes: only the run folders, its branch ref, temp folders and the AI's own state.
-    for p in [work.join("new.txt"), runs.join("out.txt"), tmp.join("t.txt"), repo.join(".git/refs/heads/agent-room/T1"), PathBuf::from("/private/tmp").join(format!("agent-room-sb-{}", std::process::id()))] {
+    // Writes: only the run folders (with the run's own temp folder) and its branch ref.
+    for p in [work.join("new.txt"), runs.join("out.txt"), tmp.join("t.txt"), repo.join(".git/refs/heads/agent-room/T1")] {
         assert!(can_write(&prof, &p), "not writable: {}", p.display());
         let _ = std::fs::remove_file(&p);
     }
-    for p in [home.join(".zshrc"), home.join("Library/LaunchAgents/evil.plist"), repo.join("new.txt"), repo.join(".git/hooks/post-commit"), repo.join(".git/config"), b.0.join("elsewhere.txt"), ar.join("runner.toml"), home.join(".claude/projects/x.jsonl"), home.join(".claude.json"), home.join(".claude/settings.json"), home.join(".codex/config.toml"), std::env::temp_dir().join(format!("agent-room-sb-{}", std::process::id()))] {
+    for p in [home.join(".zshrc"), home.join("Library/LaunchAgents/evil.plist"), repo.join("new.txt"), repo.join(".git/hooks/post-commit"), repo.join(".git/config"), b.0.join("elsewhere.txt"), ar.join("runner.toml"), home.join(".claude/projects/x.jsonl"), home.join(".claude.json"), home.join(".claude/settings.json"), home.join(".codex/config.toml"), std::env::temp_dir().join(format!("agent-room-sb-{}", std::process::id())), PathBuf::from("/private/tmp").join(format!("agent-room-sb-{}", std::process::id()))] {
         assert!(!can_write(&prof, &p), "writable: {}", p.display());
     }
     assert!(!repo.join(".git/hooks/post-commit").exists());
@@ -205,10 +214,12 @@ fn real_home_stays_closed_but_toolchains_work() {
     if let Ok(out) = std::env::var("AGENT_ROOM_DUMP_PROFILE") {
         std::fs::write(out, &prof).unwrap();
     }
-    let closed = [".zsh_history", ".claude/.credentials.json", ".claude/settings.json", ".claude.json", ".gitconfig.local", ".ssh/known_hosts", "Library/Messages/chat.db", "Library/Keychains/login.keychain-db"];
+    let closed = ["Library/Caches/claude-cli-nodejs", "Library/Caches/notion.id", "Library/Caches/GeoServices", ".zsh_history", ".claude/.credentials.json", ".claude/settings.json", ".claude.json", ".gitconfig.local", ".ssh/known_hosts", "Library/Messages/chat.db", "Library/Keychains/login.keychain-db"];
     for rel in closed {
         let p = home.join(rel);
-        if p.exists() {
+        if p.is_dir() {
+            assert!(!ok(&prof, "ls \"$1\" > /dev/null 2>&1", &p), "listable: {}", p.display());
+        } else if p.exists() {
             assert!(!can_read(&prof, &p), "readable: {}", p.display());
         }
     }
@@ -225,4 +236,38 @@ fn real_home_stays_closed_but_toolchains_work() {
         }
     }
     assert!(ok(&prof, "cd \"$1\" && git init -q x && cd x && : > a && git add a && git -c user.name=a -c user.email=a@b commit -qm a", &run));
+}
+
+/// Unix sockets and local ports belong to other programs (tmux, running Claude Code sessions, the
+/// browser bridge, adb): only the run's own sockets and the allowed ports can be reached.
+#[test]
+fn no_unix_sockets_or_local_ports_but_the_allowed_ones() {
+    use std::os::unix::net::UnixListener;
+    let b = base("sk");
+    let run = b.0.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let outside = PathBuf::from(format!("/private/tmp/ar-sb-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&outside);
+    let _l1 = UnixListener::bind(&outside).unwrap();
+    let own = run.join("s.sock");
+    let _l2 = UnixListener::bind(&own).unwrap();
+    let mcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let spec = SandboxSpec {
+        user_home: b.0.join("home"),
+        agent_room_home: b.0.join("home/.agent-room"),
+        read_write: vec![run.clone()],
+        local_ports: vec![mcp.local_addr().unwrap().port()],
+        ..SandboxSpec::default()
+    };
+    let prof = profile(&spec);
+    let unix = |p: &Path| ok(&prof, "nc -w 1 -U \"$1\" < /dev/null 2> /dev/null", p);
+    let tcp = |port: u16| ok(&prof, &format!("nc -z 127.0.0.1 {port} 2> /dev/null"), Path::new("/"));
+    // Without the profile both connect (so the checks below mean something).
+    assert!(Command::new("nc").args(["-w", "1", "-U"]).arg(&outside).stdin(std::process::Stdio::null()).status().unwrap().success());
+    assert!(!unix(&outside), "a socket outside the run folder connected");
+    assert!(unix(&own), "the run's own socket did not connect");
+    assert!(tcp(mcp.local_addr().unwrap().port()), "the MCP port is closed");
+    assert!(!tcp(other.local_addr().unwrap().port()), "another local port is open");
+    let _ = std::fs::remove_file(&outside);
 }

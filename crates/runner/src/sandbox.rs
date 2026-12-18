@@ -141,7 +141,33 @@ pub const HOME_READABLE: &[&str] = &[
     ".gitconfig",
     ".gitignore_global",
     ".config/git",
-    "Library/Caches",
+    // Named tool caches only: the rest of `~/Library/Caches` holds app data (mail and MCP logs,
+    // notes, iCloud, wallet).
+    "Library/Caches/Homebrew",
+    "Library/Caches/pip",
+    "Library/Caches/pypoetry",
+    "Library/Caches/CocoaPods",
+    "Library/Caches/org.swift.swiftpm",
+    "Library/Caches/node-gyp",
+    "Library/Caches/ms-playwright",
+    "Library/Caches/flutter_engine",
+    "Library/Caches/JetBrains",
+    "Library/Caches/JNA",
+    "Library/Caches/go-build",
+    "Library/Caches/Yarn",
+    "Library/Caches/deno",
+    "Library/Caches/typescript",
+    "Library/Caches/electron",
+    "Library/Caches/electron-builder",
+    "Library/Caches/Cypress",
+    "Library/Caches/Mozilla.sccache",
+    "Library/Caches/ccache",
+    "Library/Caches/bazel",
+    "Library/Caches/main.kts.compiled.cache",
+    "Library/Caches/org.graalvm.polyglot",
+    "Library/Caches/com.apple.dt.Xcode",
+    "Library/Caches/com.apple.dt.xcodebuild",
+    "Library/Caches/com.apple.python",
     "Library/Developer",
     "Library/Android",
     "Library/pnpm",
@@ -164,7 +190,55 @@ pub const CACHE_ENV: &[(&str, &str)] = &[
     ("GRADLE_USER_HOME", "gradle"),
     ("PUB_CACHE", "pub"),
     ("CARGO_HOME", "cargo"),
+    ("CLANG_MODULE_CACHE_PATH", "clang-modules"),
 ];
+
+/// The only system services (mach-lookup) an AI may reach: enough for Claude Code, git, node,
+/// npm, curl, python, cargo, cc, swiftc and java (checked on macOS 26). Everything else (the
+/// keychain, clipboard, LaunchServices, other apps) is closed.
+pub const MACH_SERVICES: &[&str] = &[
+    "com.apple.system.notification_center",
+    "com.apple.system.opendirectoryd.libinfo",
+    "com.apple.system.opendirectoryd.membership",
+    "com.apple.system.DirectoryService.libinfo_v1",
+    "com.apple.system.logger",
+    "com.apple.logd",
+    "com.apple.diagnosticd",
+    "com.apple.analyticsd",
+    "com.apple.trustd",
+    "com.apple.trustd.agent",
+    "com.apple.SystemConfiguration.configd",
+    "com.apple.SystemConfiguration.DNSConfiguration",
+    "com.apple.mDNSResponder",
+    "com.apple.dnssd.service",
+    "com.apple.networkd",
+    "com.apple.nsurlsessiond",
+    "com.apple.cfprefsd.daemon",
+    "com.apple.cfprefsd.agent",
+    "com.apple.xpc.activity.unmanaged",
+];
+
+/// Folders in the owner's `PATH` inside the home (SDKs installed anywhere, e.g.
+/// `~/development/flutter/bin` → `~/development/flutter`), opened for reading so the AI can run
+/// the same tools. Never the home itself; personal locations stay closed.
+pub fn path_roots(user_home: &Path, path_var: &str) -> Vec<PathBuf> {
+    let home = resolve(user_home);
+    let mut out: Vec<PathBuf> = Vec::new();
+    for dir in std::env::split_paths(path_var).filter(|d| d.is_absolute()) {
+        let dir = resolve(&dir);
+        if !dir.starts_with(&home) || dir == home {
+            continue;
+        }
+        let root = match dir.parent() {
+            Some(parent) if dir.file_name().is_some_and(|n| n == "bin") && parent != home => parent.to_path_buf(),
+            _ => dir.clone(),
+        };
+        if !out.contains(&root) {
+            out.push(root);
+        }
+    }
+    out
+}
 
 /// Agent Room's own secrets inside its home (same list as the Claude deny rules, R24).
 pub const AGENT_ROOM_SECRETS: &[&str] = &["mcp-token", "rooms.json", "runner.toml", "lending-usage.json", "claude-token", "tokens", "runs", "host"];
@@ -184,7 +258,17 @@ pub struct SandboxSpec {
     pub write_files: Vec<PathBuf>,
     /// The run's own temp folder (`TMPDIR`), inside one of `read_write`.
     pub tmp_dir: Option<PathBuf>,
+    /// Local ports (`localhost`) the AI may connect to: the Agent Room MCP port.
+    pub local_ports: Vec<u16>,
     pub privacy: PrivacyCfg,
+}
+
+/// The port of a local URL (`http://127.0.0.1:4321/mcp` → 4321), for [`SandboxSpec::local_ports`].
+pub fn local_port(url: &str) -> Option<u16> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split('/').next()?;
+    let host_port = authority.rsplit('@').next()?;
+    host_port.rsplit_once(':')?.1.parse().ok()
 }
 
 /// Environment that points temp files and package caches into the run folder `run_files`
@@ -192,7 +276,17 @@ pub struct SandboxSpec {
 pub fn run_env(run_files: &Path) -> std::io::Result<Vec<(String, String)>> {
     let tmp = run_files.join("tmp");
     std::fs::create_dir_all(&tmp)?;
-    let mut env = vec![("TMPDIR".to_string(), format!("{}/", tmp.display()))];
+    // Claude Code keeps its own temp files in `/tmp/claude-<uid>` unless told otherwise.
+    let config = run_files.join("config");
+    std::fs::create_dir_all(&config)?;
+    let mut env = vec![
+        ("TMPDIR".to_string(), format!("{}/", tmp.display())),
+        ("CLAUDE_CODE_TMPDIR".to_string(), tmp.display().to_string()),
+        // Tools keep their settings in the run folder (`~/.config` is closed): Flutter needs this,
+        // and without analytics it does not write `~/.dart-tool` either.
+        ("XDG_CONFIG_HOME".to_string(), config.display().to_string()),
+        ("FLUTTER_SUPPRESS_ANALYTICS".to_string(), "true".to_string()),
+    ];
     for (k, sub) in CACHE_ENV {
         let d = run_files.join("cache").join(sub);
         std::fs::create_dir_all(&d)?;
@@ -308,25 +402,28 @@ pub fn profile(spec: &SandboxSpec) -> String {
     let mut closed: Vec<PathBuf> = PERSONAL.iter().map(|x| home.join(x)).collect();
     closed.extend(extra_deny);
     closed.extend(AGENT_ROOM_SECRETS.iter().map(|x| ar.join(x)));
-    let shut = [home.clone(), PathBuf::from("/Users/Shared"), PathBuf::from("/Volumes"), PathBuf::from("/private/var/folders")];
-    let readable: Vec<PathBuf> = HOME_READABLE.iter().map(|x| home.join(x)).chain(extra_read).collect();
+    let shut = [home.clone(), PathBuf::from("/Users/Shared"), PathBuf::from("/Volumes"), PathBuf::from("/private/var/folders"), PathBuf::from("/private/tmp"), PathBuf::from("/private/var/tmp")];
+    let path_var = std::env::var("PATH").unwrap_or_default();
+    let readable: Vec<PathBuf> = HOME_READABLE.iter().map(|x| home.join(x)).chain(extra_read).chain(path_roots(&home, &path_var)).collect();
     let codex_auth = home.join(".codex/auth.json");
 
-    let mut writable = vec![PathBuf::from("/private/tmp"), PathBuf::from("/dev")];
+    let mut writable = vec![PathBuf::from("/dev")];
     writable.extend(rw.iter().cloned());
     writable.extend(extra_write.iter().cloned());
     let mut rw_open = rw.clone();
     rw_open.extend(extra_write);
 
     let mut p = String::from("(version 1)\n(allow default)\n");
-    p.push_str("; 2. writes only in the run's folders, /private/tmp and /dev\n");
+    p.push_str("; 2. writes only in the run's folders and /dev\n");
     p.push_str("(deny file-write*)\n");
     // `xcrun` keeps a cache file in the per-user temp folder whatever TMPDIR says.
     let user_tmp = resolve(&std::env::temp_dir());
     p.push_str(&format!("(allow file-write*{} (regex {}))\n", subpaths(&writable), prefix_regex(&user_tmp.join("xcrun_db"))));
-    p.push_str("; 3. the owner's home, shared folders, volumes and other temp folders\n");
+    p.push_str("; 3. the owner's home, shared folders, volumes and the shared temp folders\n");
     p.push_str(&format!("(deny file-read* file-write*{})\n", subpaths(&shut)));
-    p.push_str(&format!("(allow file-write* (regex {}))\n", prefix_regex(&user_tmp.join("xcrun_db"))));
+    p.push_str(&format!("(allow file-read* file-write* (regex {}))\n", prefix_regex(&user_tmp.join("xcrun_db"))));
+    // clang looks at (`stat`s) paths in /tmp; nothing there can be listed or read.
+    p.push_str("(allow file-read-metadata (subpath \"/private/tmp\"))\n");
     p.push_str("; 4. developer toolchains (read only)\n");
     p.push_str(&format!("(allow file-read*{})\n", subpaths(&readable)));
     p.push_str("; 5. the run's own folders and the code repo\n");
@@ -360,7 +457,8 @@ pub fn profile(spec: &SandboxSpec) -> String {
     // folders above a reopened path may be looked at (`stat`), never listed or read.
     let mut above: Vec<PathBuf> = Vec::new();
     let roots: Vec<&PathBuf> = closed.iter().chain(shut.iter()).collect();
-    for r in ro.iter().chain(&rw).chain(&readable).chain(std::iter::once(&codex_auth)) {
+    let xcrun = user_tmp.join("xcrun_db");
+    for r in ro.iter().chain(&rw).chain(&readable).chain([&codex_auth, &xcrun]) {
         let mut a = r.parent();
         while let Some(dir) = a {
             if !roots.iter().any(|c| dir.starts_with(c)) {
@@ -388,27 +486,45 @@ pub fn profile(spec: &SandboxSpec) -> String {
     if !again.is_empty() {
         p.push_str(&format!("(deny file-read* file-write*{})\n", subpaths(&again)));
     }
-    p.push_str("; 8. no keychain, other apps, clipboard, Spotlight, LaunchServices or private sockets\n");
+    p.push_str("; 8. no keychain, other apps, clipboard, Spotlight, LaunchServices, sockets or local ports\n");
     p.push_str("(deny process-exec (literal \"/usr/bin/security\") (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\"))\n");
     p.push_str("(deny appleevent-send)\n");
-    p.push_str(concat!(
-        "(deny mach-lookup",
-        " (global-name \"com.apple.SecurityServer\")",
-        " (global-name \"com.apple.pasteboard.1\")",
-        " (global-name \"com.apple.metadata.mds\") (global-name \"com.apple.metadata.mds.legacy\")",
-        " (global-name \"com.apple.coreservices.launchservicesd\") (global-name-regex #\"^com\\.apple\\.lsd\\.\")",
-        " (global-name \"com.apple.coreservices.quarantine-resolver\") (global-name-regex #\"^com\\.apple\\.dock\\.\"))\n"
-    ));
-    p.push_str(&format!(
-        "(deny network-outbound (remote unix-socket (path-regex {})) (remote unix-socket (path-literal \"/private/var/run/docker.sock\")) (remote unix-socket (path-regex #\"^/private/tmp/com\\.apple\\.launchd\\.\")))\n",
-        prefix_regex(&home.join(""))
-    ));
+    p.push_str("(deny mach-lookup)\n");
+    let services: String = MACH_SERVICES.iter().map(|m| format!(" (global-name \"{m}\")")).collect();
+    p.push_str(&format!("(allow mach-lookup{services})\n"));
+    // No Unix sockets (tmux, running Claude Code sessions, the browser bridge, Docker, the SSH
+    // agent) except name lookups and sockets the run made in its own folders.
+    p.push_str("(deny network-outbound (remote unix-socket))\n");
+    let own: String = rw.iter().map(|d| format!(" (remote unix-socket (path-regex {}))", prefix_regex(&d.join("")))).collect();
+    p.push_str(&format!("(allow network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")){own})\n"));
+    // No local ports (adb, IDEs, other apps) except the Agent Room MCP and `[privacy] local_ports`.
+    p.push_str("(deny network-outbound (remote ip \"localhost:*\"))\n");
+    let ports: Vec<u16> = spec.local_ports.iter().chain(&spec.privacy.local_ports).copied().collect();
+    if !ports.is_empty() {
+        let allow: String = ports.iter().map(|port| format!(" (remote ip \"localhost:{port}\")")).collect();
+        p.push_str(&format!("(allow network-outbound{allow})\n"));
+    }
     p
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sdk_folders_on_the_path_are_opened_but_never_the_home() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let path = format!("/usr/bin:{h}/development/flutter/bin:{h}/bin:{h}/.rbenv/shims:{h}:relative/bin", h = home.display());
+        assert_eq!(path_roots(&home, &path), vec![home.join("development/flutter"), home.join("bin"), home.join(".rbenv/shims")]);
+    }
+
+    #[test]
+    fn local_ports_come_from_the_mcp_url() {
+        assert_eq!(local_port("http://127.0.0.1:4321/mcp"), Some(4321));
+        assert_eq!(local_port("http://[::1]:80/"), Some(80));
+        assert_eq!(local_port("http://localhost/mcp"), None);
+    }
 
     #[test]
     fn literals_and_regexes_are_escaped() {
@@ -465,7 +581,8 @@ mod tests {
         let reopen = p.find("; 7.").unwrap();
         assert!(p[reopen..].contains("(allow file-read* (subpath \"/Users/x/Documents/web\"))"), "{p}");
         assert!(p[reopen..].contains("(allow file-read* file-write* (subpath \"/Users/x/.agent-room/runs/t1\"))"), "{p}");
-        assert!(!p[reopen..].contains("worktrees/t1"), "not inside a closed folder: {p}");
+        let section7 = &p[reopen..p.find("; 8.").unwrap()];
+        assert!(!section7.contains("worktrees/t1"), "not inside a closed folder: {p}");
     }
 
     #[test]

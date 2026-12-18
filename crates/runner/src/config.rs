@@ -49,12 +49,16 @@ pub struct PrivacyCfg {
     /// More folders or files no AI may read or write (`~/…` or absolute).
     #[serde(default)]
     pub extra_deny: Vec<String>,
-    /// More `~/Library` folders developer tools need to read (never a personal location).
+    /// More home folders developer tools need to read (never a personal location).
     #[serde(default)]
     pub extra_read: Vec<String>,
     /// More folders an AI may write, e.g. package caches like `~/.npm` (never a personal location).
     #[serde(default)]
     pub extra_write: Vec<String>,
+    /// Ports on this PC (`127.0.0.1` / `::1`) an AI may connect to, e.g. a local test database.
+    /// Every other local port is closed (other apps listen there: adb, Figma, IDEs).
+    #[serde(default)]
+    pub local_ports: Vec<u16>,
     /// Runs AIs without the OS sandbox when it is unavailable. Unsafe: personal data is then
     /// protected only by the prompt and the request screening.
     #[serde(default)]
