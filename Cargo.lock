@@ -2193,12 +2193,17 @@ name = "runner"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "chrono",
  "host",
+ "keyring",
  "mcp",
  "member",
  "proto",
  "regex",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "tempfile",

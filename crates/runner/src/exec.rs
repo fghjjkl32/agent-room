@@ -20,6 +20,9 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
 
+/// How long to wait for the AI process to be reaped after it was killed on timeout.
+const KILL_WAIT: Duration = Duration::from_secs(5);
+
 /// Values substituted into a command template. Every placeholder is shell-quoted.
 ///
 /// | placeholder | value |
@@ -540,7 +543,12 @@ async fn execute(
         _ = tokio::time::sleep(max_run) => {
             timed_out = true;
             group.kill();
-            child.wait().await.context("AI 프로세스를 기다리지 못했습니다")?
+            // The group kill misses a child that left the group; kill it directly and never wait unboundedly.
+            let _ = child.start_kill();
+            match tokio::time::timeout(KILL_WAIT, child.wait()).await {
+                Ok(s) => s.context("AI 프로세스를 기다리지 못했습니다")?,
+                Err(_) => return Err(anyhow!("작업 시간이 지나 AI 를 멈추려 했지만 프로세스가 {}초 안에 끝나지 않았습니다.", KILL_WAIT.as_secs())),
+            }
         }
     };
     // Whatever the AI left running in its group (a dev server, `cmd &`) still holds the pipes:

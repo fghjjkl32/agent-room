@@ -2,7 +2,9 @@
 
 pub mod config;
 pub mod exec;
+pub mod git;
 pub mod lending;
+pub mod pr;
 pub mod prompt;
 pub mod worklog;
 pub mod worktree;
@@ -12,7 +14,9 @@ pub use exec::{
     builtin_template, claude_deny_rules, claude_mcp_config, has_builtin_template, codex_mcp_config, render_command, run_task, scope_block, shell_quote, Invocation, PostRun,
     RunContext, RunOutcome, RunReport,
 };
+pub use git::{default_branch, detect_host, GitHost};
 pub use lending::{can_accept, LendingUsage};
+pub use pr::{open_pr, ApiBases, CredsSource, HostCreds, HostKind, KeychainCreds, PrPostRun, StaticCreds, MISSING_CREDS_MESSAGE};
 pub use prompt::{build_prompt, OUT_DIR};
 pub use worklog::{final_message, parse_events, parse_line, redact};
 pub use worktree::Worktree;
