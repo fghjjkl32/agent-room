@@ -87,6 +87,10 @@ impl Joins {
 /// Joins the room this PC hosts as a member named `name` and approves the request at once (R5),
 /// so this PC's agents work in its own room. Saves the room like any other join.
 pub async fn self_join(home: &Path, hosted: &HostedRooms, room: &RoomId, name: &str, tokens: Arc<dyn TokenStore>) -> Result<(), AppError> {
+    if load_saved_rooms(home)?.iter().any(|r| &r.room_id == room) {
+        hosted.with(room, |_| ())?;
+        return Ok(());
+    }
     let (invite, loopback) = hosted.with(room, |h| (h.create_invite().encode(), h.addr.ip().is_loopback()))?;
     let pending = cli::join_room(home, &invite, name, loopback, tokens, None).await?;
     hosted.approve(room, pending.member_id())?;

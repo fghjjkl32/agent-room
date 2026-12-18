@@ -40,6 +40,7 @@ struct Fixture {
     room: RoomId,
     invite: String,
     joins: Joins,
+    tokens: Arc<dyn TokenStore>,
 }
 
 async fn fixture() -> Fixture {
@@ -48,8 +49,8 @@ async fn fixture() -> Fixture {
     let rooms = HostedRooms::new(host_home.path().to_path_buf(), loopback());
     let (room, invite) = rooms.create("팀", Autonomy::A, &[]).await.unwrap();
     let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
-    let joins = Joins::new(home.path().to_path_buf(), tokens, true);
-    Fixture { _host_home: host_home, home, rooms, room, invite: invite.encode(), joins }
+    let joins = Joins::new(home.path().to_path_buf(), tokens.clone(), true);
+    Fixture { _host_home: host_home, home, rooms, room, invite: invite.encode(), joins, tokens }
 }
 
 #[tokio::test]
@@ -131,4 +132,41 @@ async fn reused_invite_fails() {
     let e = f.joins.start(&f.invite, "나", sink).await.unwrap_err();
     assert!(e.message.contains("이미 사용된 초대 코드"), "{}", e.message);
     f.rooms.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn cancel_after_approval_forgets_saved_room_and_token() {
+    let f = fixture().await;
+    let (sink, _seen) = collector();
+    let ticket = f.joins.start(&f.invite, "가", sink).await.unwrap();
+    // The join was approved and saved, but its outcome was not reported yet.
+    let member = MemberId(ticket.member_id.clone());
+    let saved = member::SavedRoom {
+        room_id: f.room.clone(),
+        room_name: "팀".into(),
+        addr: "127.0.0.1".parse().unwrap(),
+        port: 1,
+        fingerprint: [0; 32],
+        member_id: member.clone(),
+    };
+    member::save_room(f.home.path(), &saved).unwrap();
+    f.tokens.set(&f.room, &member, "tok").unwrap();
+    f.joins.cancel(&ticket.join_id).await;
+    assert!(saved_ids(f.home.path()).is_empty());
+    assert!(f.tokens.get(&f.room, &member).unwrap().is_none());
+    f.rooms.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn self_join_twice_creates_one_member() {
+    let home = tempfile::tempdir().unwrap();
+    let rooms = HostedRooms::new(home.path().to_path_buf(), loopback());
+    let (room, _) = rooms.create("팀", Autonomy::A, &[]).await.unwrap();
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    self_join(home.path(), &rooms, &room, "내 PC", tokens.clone()).await.unwrap();
+    self_join(home.path(), &rooms, &room, "내 PC", tokens).await.unwrap();
+    assert_eq!(load_saved_rooms(home.path()).unwrap().len(), 1);
+    let members = rooms.with(&room, |h| h.members().unwrap()).unwrap();
+    assert_eq!(members.iter().filter(|m| m.name == "내 PC").count(), 1, "{members:?}");
+    rooms.shutdown_all().await;
 }

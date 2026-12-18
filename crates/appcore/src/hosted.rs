@@ -7,7 +7,7 @@ use host::HostHandle;
 use member::IfaceAddr;
 use proto::{Autonomy, Invite, MemberId, RoomId, ScopeRule};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -20,6 +20,8 @@ pub const HOSTED_DIR: &str = "hosted";
 const NOT_HOST: &str = "이 PC 가 방장인 방이 아닙니다.";
 /// How many ports above the first one to try before giving up.
 const PORT_TRIES: u16 = 200;
+/// How many times starting a room is retried on another port after a bind failure.
+const START_TRIES: u32 = 5;
 
 /// Network settings for hosting.
 #[derive(Clone, Debug)]
@@ -80,13 +82,15 @@ pub struct HostedRooms {
     home: PathBuf,
     net: NetCfg,
     open: Mutex<HashMap<RoomId, Open>>,
+    /// Data folders being reopened right now, so two reopens never open the same `host.db`.
+    opening: Mutex<HashSet<String>>,
     /// Serialises reads and writes of `hosted.json`.
     index_lock: Mutex<()>,
 }
 
 impl HostedRooms {
     pub fn new(home: PathBuf, net: NetCfg) -> Self {
-        HostedRooms { home, net, open: Mutex::new(HashMap::new()), index_lock: Mutex::new(()) }
+        HostedRooms { home, net, open: Mutex::new(HashMap::new()), opening: Mutex::new(HashSet::new()), index_lock: Mutex::new(()) }
     }
 
     fn index_path(&self) -> PathBuf {
@@ -133,6 +137,29 @@ impl HostedRooms {
         Err(AppError::msg(format!("방에 쓸 빈 포트를 찾지 못했습니다 ({}번부터 {PORT_TRIES}개를 확인했습니다).", self.net.first_port)))
     }
 
+    /// Picks a port and starts the room on it; when the bind fails anyway (the port was taken
+    /// between the check and the bind) the next free port is tried, a few times.
+    #[allow(clippy::too_many_arguments)]
+    async fn start_on_free_port(&self, data_dir: &Path, ip: IpAddr, preferred: Option<u16>, used: &[u16], name: &str, room_max: Autonomy, rules: &[ScopeRule]) -> Result<HostHandle, AppError> {
+        let mut used = used.to_vec();
+        let mut preferred = preferred;
+        let mut attempt = 0;
+        loop {
+            let port = self.pick_port(ip, preferred, &used)?;
+            match cli::start_room(data_dir.to_path_buf(), ip, port, name.to_string(), room_max, rules.to_vec(), self.net.mdns).await {
+                Ok(h) => return Ok(h),
+                Err(e) => {
+                    attempt += 1;
+                    if port == 0 || attempt >= START_TRIES {
+                        return Err(e.into());
+                    }
+                    used.push(port);
+                    preferred = None;
+                }
+            }
+        }
+    }
+
     fn other_ports(&self, except_dir: Option<&str>) -> Result<Vec<u16>, AppError> {
         Ok(self.entries()?.into_iter().filter(|e| Some(e.dir.as_str()) != except_dir).map(|e| e.port).collect())
     }
@@ -141,14 +168,13 @@ impl HostedRooms {
     pub async fn create(&self, name: &str, room_max: Autonomy, rules: &[String]) -> Result<(RoomId, Invite), AppError> {
         let rules = parse_rules(rules)?;
         let ip = self.bind_ip()?;
-        let port = self.pick_port(ip, None, &self.other_ports(None)?)?;
         let dir = format!("room-{}", RoomId::new());
         let data_dir = self.home.join(HOSTED_DIR).join(&dir);
-        let handle = match cli::start_room(data_dir.clone(), ip, port, name.to_string(), room_max, rules, self.net.mdns).await {
+        let handle = match self.start_on_free_port(&data_dir, ip, None, &self.other_ports(None)?, name, room_max, &rules).await {
             Ok(h) => h,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&data_dir);
-                return Err(e.into());
+                return Err(e);
             }
         };
         let entry = HostedEntry { dir: dir.clone(), port: handle.addr.port(), name: handle.room_name().to_string(), room_max: autonomy_text(room_max).into() };
@@ -173,10 +199,16 @@ impl HostedRooms {
         };
         let mut out = Vec::new();
         for entry in entries {
-            if self.open.lock().unwrap().values().any(|o| o.dir == entry.dir) {
-                continue;
+            // Check and reserve under one lock so a concurrent call skips this room.
+            {
+                let open = self.open.lock().unwrap();
+                let mut opening = self.opening.lock().unwrap();
+                if open.values().any(|o| o.dir == entry.dir) || !opening.insert(entry.dir.clone()) {
+                    continue;
+                }
             }
             let res = self.reopen(&entry).await;
+            self.opening.lock().unwrap().remove(&entry.dir);
             out.push((entry.name.clone(), res));
         }
         out
@@ -189,17 +221,25 @@ impl HostedRooms {
         }
         let room_max = cli::parse_autonomy(&entry.room_max)?;
         let ip = self.bind_ip()?;
-        let port = self.pick_port(ip, Some(entry.port), &self.other_ports(Some(&entry.dir))?)?;
-        let handle = cli::start_room(data_dir, ip, port, entry.name.clone(), room_max, vec![], self.net.mdns).await?;
+        let used = self.other_ports(Some(&entry.dir))?;
+        let handle = self.start_on_free_port(&data_dir, ip, Some(entry.port), &used, &entry.name, room_max, &[]).await?;
         let bound = handle.addr.port();
+        let id = handle.room_id().clone();
         if bound != entry.port {
             let dir = entry.dir.clone();
             if let Err(e) = self.update_index(|v| v.iter_mut().filter(|e| e.dir == dir).for_each(|e| e.port = bound)) {
                 handle.shutdown().await;
                 return Err(e);
             }
+            // This PC's own member entry for the room must follow the room to its new address.
+            if let Ok(saved) = member::load_saved_rooms(&self.home) {
+                for mut r in saved.into_iter().filter(|r| r.room_id == id) {
+                    r.addr = handle.addr.ip();
+                    r.port = bound;
+                    let _ = member::save_room(&self.home, &r);
+                }
+            }
         }
-        let id = handle.room_id().clone();
         self.open.lock().unwrap().insert(id.clone(), Open { dir: entry.dir.clone(), handle });
         Ok(id)
     }

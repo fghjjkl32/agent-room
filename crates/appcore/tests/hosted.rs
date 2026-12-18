@@ -131,3 +131,39 @@ async fn create_room_without_lan_ip_errors() {
     assert_eq!(rooms.count(), 0);
     assert!(!home.path().join("hosted.json").exists());
 }
+
+#[tokio::test]
+async fn reopen_on_new_port_updates_own_saved_room() {
+    let home = tempfile::tempdir().unwrap();
+    let rooms = HostedRooms::new(home.path().to_path_buf(), loopback());
+    let (id, invite) = rooms.create("팀", Autonomy::A, &[]).await.unwrap();
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    appcore::join::self_join(home.path(), &rooms, &id, "내 PC", tokens).await.unwrap();
+    rooms.shutdown_all().await;
+    let _squatter = std::net::TcpListener::bind(("127.0.0.1", invite.port)).unwrap();
+
+    let again = HostedRooms::new(home.path().to_path_buf(), loopback());
+    assert!(again.reopen_all().await[0].1.is_ok());
+    let new_port = again.with(&id, |h| h.addr.port()).unwrap();
+    assert_ne!(new_port, invite.port);
+    let saved = member::load_saved_rooms(home.path()).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].port, new_port);
+    again.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn concurrent_reopen_all_opens_each_room_once() {
+    let home = tempfile::tempdir().unwrap();
+    let first = HostedRooms::new(home.path().to_path_buf(), loopback());
+    first.create("팀", Autonomy::A, &[]).await.unwrap();
+    first.shutdown_all().await;
+
+    let again = HostedRooms::new(home.path().to_path_buf(), loopback());
+    let (a, b) = tokio::join!(again.reopen_all(), again.reopen_all());
+    let all: Vec<_> = a.into_iter().chain(b).collect();
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert!(all[0].1.is_ok());
+    assert_eq!(again.count(), 1);
+    again.shutdown_all().await;
+}
