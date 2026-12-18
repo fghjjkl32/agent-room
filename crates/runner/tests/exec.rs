@@ -395,16 +395,17 @@ fn built_in_templates_carry_runner_session_only() {
         session: "runner:T:abc".into(),
         mcp_config: "/h/runs/T/mcp.json".into(),
     };
-    let claude = render_command(&builtin_template("claude", false).unwrap(), &inv);
+    let claude = render_command(&builtin_template("claude", false, Path::new("/h/.agent-room")).unwrap(), &inv);
     assert!(claude.contains("--output-format stream-json --verbose"), "{claude}");
     assert!(claude.contains("--mcp-config '/h/runs/T/mcp.json'") && claude.contains("--strict-mcp-config"), "{claude}");
-    assert!(claude.contains("--permission-mode acceptEdits") && !claude.contains("--disallowedTools"), "{claude}");
+    assert!(claude.contains("--permission-mode acceptEdits") && !claude.contains("--disallowedTools Bash"), "{claude}");
     // Code tasks may run git to commit, but nothing else through the shell (and never push).
     assert!(claude.contains("\"Bash(git commit:*)\"") && !claude.contains("push") && !claude.contains("\"Bash\""), "{claude}");
-    assert!(render_command(&builtin_template("claude", true).unwrap(), &inv).contains("--disallowedTools Bash"));
-    let codex = render_command(&builtin_template("codex", false).unwrap(), &inv);
+    assert!(render_command(&builtin_template("claude", true, Path::new("/h/.agent-room")).unwrap(), &inv).contains("--disallowedTools Bash"));
+    let codex = render_command(&builtin_template("codex", false, Path::new("/h/.agent-room")).unwrap(), &inv);
     assert!(codex.contains("codex exec --json --cd '/h/worktrees/T' --sandbox workspace-write"), "{codex}");
-    assert!(builtin_template("other", false).is_none());
+    assert!(builtin_template("other", false, Path::new("/h")).is_none());
+    assert!(builtin_template("codex", true, Path::new("/h")).is_none(), "R23: no codex lending");
 
     // Placeholders are shell-quoted.
     let evil = Invocation { workdir: "/a b/'x'; rm -rf /".into(), ..inv.clone() };
@@ -527,4 +528,62 @@ fn worktree_for_a_retried_task_starts_fresh() {
     runner::worktree::remove(&second).unwrap();
     assert!(!second.path.exists());
     assert!(git(&repo, &["branch", "--list", &second.branch]).trim().is_empty());
+}
+
+#[test]
+fn claude_command_denies_secret_paths() {
+    let inv = Invocation {
+        prompt_file: "/p".into(),
+        workdir: "/w".into(),
+        mcp_url: "http://127.0.0.1:7421/mcp".into(),
+        session: "runner:T:abc".into(),
+        mcp_config: "/m".into(),
+    };
+    for lending in [false, true] {
+        let cmd = render_command(&builtin_template("claude", lending, Path::new("/Users/me/.agent-room")).unwrap(), &inv);
+        assert!(cmd.contains("--disallowedTools"), "{cmd}");
+        for rule in [
+            "'Read(//Users/me/.agent-room/mcp-token)'",
+            "'Edit(//Users/me/.agent-room/mcp-token)'",
+            "'Read(//Users/me/.agent-room/runs/**)'",
+            "'Read(//Users/me/.agent-room/rooms.json)'",
+            "'Read(~/.claude.json)'",
+            "'Edit(~/.claude.json)'",
+            "'Read(~/.claude/**)'",
+            "'Edit(~/.claude/**)'",
+            "'Read(~/.codex/**)'",
+            "'Edit(~/.codex/**)'",
+        ] {
+            assert!(cmd.contains(rule), "missing {rule} in {cmd}");
+        }
+        // The task's own worktree under the agent-room home stays editable.
+        assert!(!cmd.contains(".agent-room/**") && !cmd.contains("worktrees"), "{cmd}");
+    }
+}
+
+#[test]
+fn codex_lending_capability_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("proj")).unwrap();
+    let toml = r#"
+[[agent]]
+name = "cx"
+runtime = "codex"
+[[agent.capability]]
+name = "코드"
+workdir = "~/proj"
+kind = "code"
+[[agent.capability]]
+name = "빌려주기"
+workdir = "~/lend"
+kind = "lending"
+"#;
+    let (cfg, warnings) = RunnerConfig::from_toml_str(toml, &home).unwrap();
+    assert!(cfg.is_disabled("cx", "빌려주기"));
+    assert!(!cfg.is_disabled("cx", "코드"));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("빌려주기") && warnings[0].contains("셸"), "{warnings:?}");
+    let regs = cfg.registrations(&home);
+    assert_eq!(regs[0].capabilities.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["코드"]);
 }

@@ -9,7 +9,7 @@ pub mod worktree;
 
 pub use config::{capability_info, expand_tilde, parse_rules, repo_of, AccessCfg, AgentCfg, CapabilityCfg, CapabilityKind, RunnerConfig};
 pub use exec::{
-    builtin_template, claude_mcp_config, codex_mcp_config, render_command, run_task, scope_block, shell_quote, Invocation, PostRun,
+    builtin_template, claude_deny_rules, claude_mcp_config, has_builtin_template, codex_mcp_config, render_command, run_task, scope_block, shell_quote, Invocation, PostRun,
     RunContext, RunOutcome, RunReport,
 };
 pub use lending::{can_accept, LendingUsage};

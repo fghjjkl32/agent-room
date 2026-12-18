@@ -41,25 +41,46 @@ pub struct Invocation {
 /// Git commands a code-task Claude may run without asking (it must commit; it must not push).
 const CLAUDE_GIT_TOOLS: &str = r#"--allowedTools "Bash(git add:*)" "Bash(git commit:*)" "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)""#;
 
-/// Built-in command for `claude` / `codex`; `None` for other runtimes (they need a template).
-pub fn builtin_template(runtime: &str, lending: bool) -> Option<String> {
+/// Claude permission deny rules keeping a runner-launched Claude away from the user's MCP bearer
+/// token and other Agent Room / AI client secrets (R24). Syntax per Claude Code permissions docs:
+/// `//abs/path` is absolute, `~/path` is home-relative, and `Edit(...)` rules cover every
+/// file-editing tool (Write, NotebookEdit), `Read(...)` covers Grep/Glob best-effort.
+/// The whole agent-room home cannot be denied: the task's own worktree lives under
+/// `<home>/worktrees/`, and deny always beats allow. So the secret-bearing entries are listed.
+pub fn claude_deny_rules(agent_room_home: &Path) -> Vec<String> {
+    let home = agent_room_home.display().to_string();
+    let home = home.trim_end_matches('/');
+    let mut paths: Vec<String> = ["mcp-token", "rooms.json", "runner.toml", "lending-usage.json", "tokens/**", "runs/**"]
+        .iter()
+        .map(|p| format!("/{home}/{p}"))
+        .collect();
+    paths.extend(["~/.claude.json", "~/.claude/**", "~/.codex/**"].map(String::from));
+    paths.iter().flat_map(|p| [format!("Read({p})"), format!("Edit({p})")]).collect()
+}
+
+/// Built-in command for `claude` / `codex`; `None` for other runtimes (they need a template) and
+/// for codex lending (R23: codex cannot run without a shell, so v1 refuses it at config load).
+/// `agent_room_home` feeds the Claude deny rules.
+pub fn builtin_template(runtime: &str, lending: bool, agent_room_home: &Path) -> Option<String> {
+    let deny = claude_deny_rules(agent_room_home).iter().map(|r| shell_quote(r)).collect::<Vec<_>>().join(" ");
     match (runtime, lending) {
         ("claude", false) => Some(format!(
-            r#"claude -p "$(cat {{prompt_file}})" --output-format stream-json --verbose --mcp-config {{mcp_config}} --strict-mcp-config {CLAUDE_GIT_TOOLS} --permission-mode acceptEdits"#
+            r#"claude -p "$(cat {{prompt_file}})" --output-format stream-json --verbose --mcp-config {{mcp_config}} --strict-mcp-config {CLAUDE_GIT_TOOLS} --disallowedTools {deny} --permission-mode acceptEdits"#
         )),
-        ("claude", true) => Some(
-            r#"claude -p "$(cat {prompt_file})" --output-format stream-json --verbose --mcp-config {mcp_config} --strict-mcp-config --permission-mode acceptEdits --disallowedTools Bash"#.into(),
-        ),
-        // MCP comes from the generated CODEX_HOME (see `codex_mcp_config`).
+        ("claude", true) => Some(format!(
+            r#"claude -p "$(cat {{prompt_file}})" --output-format stream-json --verbose --mcp-config {{mcp_config}} --strict-mcp-config --permission-mode acceptEdits --disallowedTools Bash {deny}"#
+        )),
+        // MCP comes from the generated CODEX_HOME (see `codex_mcp_config`). Residual risk (R24):
+        // codex has a shell and no per-path read deny, so it can still read
+        // `<agent-room home>/mcp-token`; the workspace-write sandbox only limits writes.
         ("codex", false) => Some(r#"codex exec --json --cd {workdir} --sandbox workspace-write "$(cat {prompt_file})""#.into()),
-        // Codex cannot combine `read-only` with one writable folder (`--add-dir` only extends
-        // `workspace-write`), so lending uses `workspace-write` rooted at the dedicated folder:
-        // writes are confined to it and network is off. Codex has no switch to drop its shell.
-        ("codex", true) => {
-            Some(r#"codex exec --json --cd {workdir} --skip-git-repo-check --sandbox workspace-write "$(cat {prompt_file})""#.into())
-        }
         _ => None,
     }
+}
+
+/// Whether a runtime has a built-in command (code tasks).
+pub fn has_builtin_template(runtime: &str) -> bool {
+    matches!(runtime, "claude" | "codex")
 }
 
 /// POSIX single-quoting.
@@ -365,7 +386,7 @@ async fn execute(
         .agent
         .command_template
         .clone()
-        .or_else(|| builtin_template(runtime, lending))
+        .or_else(|| builtin_template(runtime, lending, &ctx.home))
         .with_context(|| format!("runtime '{runtime}' 에 실행 명령(command_template)이 없습니다"))?;
     let command = render_command(&template, &inv);
 
@@ -392,12 +413,16 @@ async fn execute(
 
     // Live worklog: parse stdout, redact, flush every `worklog_interval`.
     let pending: Arc<Mutex<Vec<WorklogEntry>>> = Arc::default();
+    // Stopped by signal, never aborted mid-post: an aborted post would drop the batch it took.
+    let (stop_flush, mut flush_stopped) = watch::channel(false);
     let flusher = {
         let (pending, client, id, every) = (pending.clone(), client.clone(), task.id.clone(), ctx.worklog_interval);
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(every).await;
-                flush(&pending, &client, &id).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(every) => flush(&pending, &client, &id).await,
+                    _ = flush_stopped.changed() => return,
+                }
             }
         })
     };
@@ -446,7 +471,8 @@ async fn execute(
     };
     let (final_msg, reported_failure) = reader.await.unwrap_or((None, false));
     let stderr_tail = err_reader.await.unwrap_or_default();
-    flusher.abort();
+    let _ = stop_flush.send(true);
+    let _ = flusher.await;
 
     if let Some(wt) = worktree_out.as_ref() {
         match worktree::change_summary(wt) {

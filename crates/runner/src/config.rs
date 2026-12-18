@@ -150,10 +150,19 @@ impl RunnerConfig {
         let (rules, mut warnings) = parse_rules(&cfg.access.allow);
         let mut disabled = BTreeSet::new();
         for agent in &mut cfg.agent {
-            if agent.command_template.is_none() && crate::exec::builtin_template(&agent.runtime, false).is_none() {
+            if agent.command_template.is_none() && !crate::exec::has_builtin_template(&agent.runtime) {
                 bail!("에이전트 '{}' 의 runtime '{}' 은 기본 실행 명령이 없습니다. command_template 을 적어 주세요.", agent.name, agent.runtime);
             }
             for cap in &mut agent.capability {
+                if agent.runtime == "codex" && cap.kind == CapabilityKind::Lending {
+                    // R23: lending must run without a shell, and codex cannot drop its shell.
+                    warnings.push(format!(
+                        "'{}' 의 할 줄 아는 일 '{}' 을 껐습니다: Codex 는 셸 없이 실행할 수 없어 사용량 빌려주기에 쓸 수 없습니다. Claude Code 에이전트로 등록해 주세요.",
+                        agent.name, cap.name
+                    ));
+                    disabled.insert((agent.name.clone(), cap.name.clone()));
+                    continue;
+                }
                 let dir = expand_tilde(&cap.workdir, user_home);
                 if cap.kind == CapabilityKind::Lending && !dir.exists() {
                     // The dedicated lending folder may be created on first use.
