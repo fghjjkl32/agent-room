@@ -3,7 +3,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::TimeZone;
 use clap::{Parser, Subcommand};
-use cli::{format_log, mcp_config_text, pick_lan_ip, serve, state_label, token_store, ServeOptions, DEFAULT_HOST_PORT, DEFAULT_MCP_PORT};
+use cli::{absolute_home, format_log, mcp_config_text, pick_lan_ip, serve, state_label, token_store, ServeOptions, DEFAULT_HOST_PORT, DEFAULT_MCP_PORT};
 use host::{start_host, HostConfig, HostHandle};
 use member::{agent_room_home, load_saved_rooms, local_ifaces, network_notice, JoinOptions, NetHint, RoomClient};
 use proto::{Autonomy, Event, Invite, MemberId, ScopeRule, TaskId};
@@ -76,7 +76,13 @@ enum Cmd {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    let home = agent_room_home(cli.home.as_deref());
+    let home = match absolute_home(&agent_room_home(cli.home.as_deref())) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("오류: 저장 폴더 경로를 확인하지 못했습니다: {e}");
+            std::process::exit(1);
+        }
+    };
     let res = match cli.cmd {
         Cmd::Host { name, port, max_autonomy, allow, allow_loopback } => run_host(&home, name, port, &max_autonomy, &allow, allow_loopback).await,
         Cmd::Serve { mcp_port } => run_serve(&home, mcp_port).await,
