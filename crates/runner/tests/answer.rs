@@ -1,0 +1,176 @@
+//! Requester-side auto answer end to end: in-process host, real local MCP server, fake agent
+//! (`scripts/fake-agent.sh` calling the MCP `reply` tool over curl). No real AI.
+
+use host::{start_host, HostConfig, HostHandle};
+use mcp::{serve_mcp, McpHandle, RoomRegistry};
+use member::{JoinOptions, MemoryTokenStore, RoomClient, TokenStore};
+use proto::*;
+use runner::*;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+fn fake_agent() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fake-agent.sh").canonicalize().unwrap()
+}
+
+struct Env {
+    _dirs: Vec<tempfile::TempDir>,
+    _host: HostHandle,
+    mcp: McpHandle,
+    registry: Arc<RoomRegistry>,
+    client: RoomClient,
+    requester: AgentId,
+    worker: AgentId,
+    home: PathBuf,
+}
+
+async fn env() -> Env {
+    let host_dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let h = start_host(HostConfig::new(host_dir.path().to_path_buf(), "127.0.0.1:0".parse().unwrap(), "테스트방".into())).await.unwrap();
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let mut events = h.subscribe();
+    let opts = JoinOptions { allow_loopback: true, home: Some(home.path().to_path_buf()), tokens: Some(tokens), poll_interval: Duration::from_millis(20), ..JoinOptions::default() };
+    let pending = RoomClient::join_with(&h.create_invite(), "지영", opts).await.unwrap();
+    let id = pending.member_id().clone();
+    loop {
+        if let Event::MemberPending { member_id, .. } = events.recv().await.unwrap() {
+            if member_id == id {
+                break;
+            }
+        }
+    }
+    h.approve(&id).unwrap();
+    let client = pending.wait_approved().await.unwrap();
+    let regs = vec![
+        AgentRegistration { name: "a-agent".into(), runtime: "claude".into(), capabilities: vec![] },
+        AgentRegistration { name: "web-agent".into(), runtime: "claude".into(), capabilities: vec![] },
+    ];
+    client.register_agents(&regs).await.unwrap();
+    let agents = client.agents().await.unwrap();
+    let find = |n: &str| agents.iter().find(|a| a.name == n).map(|a| a.id.clone()).unwrap();
+    let registry = Arc::new(RoomRegistry::new("unused-user-token"));
+    registry.add_room("테스트방", client.clone());
+    let mcp = serve_mcp(registry.clone(), 0).await.unwrap();
+    let agent_home = home.path().join("agent-room");
+    Env { requester: find("a-agent"), worker: find("web-agent"), _dirs: vec![host_dir, home], _host: h, mcp, registry, client, home: agent_home }
+}
+
+impl Env {
+    fn cfg(&self) -> AnswerCfg {
+        let agent = AgentCfg {
+            name: "a-agent".into(),
+            runtime: "custom".into(),
+            command_template: Some(format!("sh '{}' {{prompt_file}}", fake_agent().display())),
+            capability: vec![],
+        };
+        AnswerCfg::new(self.home.clone(), self.registry.clone(), self.mcp.url(), agent)
+    }
+
+    /// A claimed task with a Question from the worker; returns (task, thread).
+    async fn ask(&self, question: &str) -> (TaskId, Vec<Message>) {
+        let id = self
+            .client
+            .create_task(&NewTask { from_agent: self.requester.clone(), target: Target::Agent(self.worker.clone()), kind: "code".into(), body: "원래 요청 내용".into(), autonomy: None, attachments: vec![] })
+            .await
+            .unwrap();
+        self.client.claim(&id, &self.worker).await.unwrap();
+        let q = PostMessage { from: self.worker.clone(), kind: MsgKind::Question, body: question.into(), needs_human: false, answered_by: None };
+        self.client.post_message(&id, &q).await.unwrap();
+        let thread = self.client.messages(&id, None).await.unwrap();
+        (id, thread)
+    }
+}
+
+#[tokio::test]
+async fn auto_answer_replies_to_question() {
+    let e = env().await;
+    let (task, thread) = e.ask("ANSWER_OK 컬럼 이름을 birthYear 로 할까요?").await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut cfg = e.cfg();
+    cfg.notify = Some(tx);
+    let out = answer_question(&cfg, &thread, &e.client).await.unwrap();
+    assert!(!out.needs_human);
+    assert!(out.ai_replied);
+    let msgs = e.client.messages(&task, None).await.unwrap();
+    let ans = msgs.last().unwrap();
+    assert_eq!(ans.kind, MsgKind::Answer);
+    assert_eq!(ans.from, e.requester);
+    assert_eq!(ans.answered_by, Some(AnsweredBy::Ai));
+    assert!(!ans.needs_human);
+    assert!(ans.body.contains("자동 답변"), "{}", ans.body);
+    assert_eq!(ans.id, out.answer.id);
+    assert!(rx.try_recv().is_err(), "no human notification for a normal answer");
+    // The session is gone and the scratch/run files are cleaned up.
+    assert!(!e.home.join("runs").join(format!("answer-{task}")).exists());
+}
+
+#[tokio::test]
+async fn unsure_answer_escalates_to_human() {
+    let e = env().await;
+    let (task, thread) = e.ask("ANSWER_UNSURE 운영 DB 를 지워도 되나요?").await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut cfg = e.cfg();
+    cfg.notify = Some(tx);
+    let out = answer_question(&cfg, &thread, &e.client).await.unwrap();
+    assert!(out.needs_human);
+    assert!(out.ai_replied);
+    let msgs = e.client.messages(&task, None).await.unwrap();
+    let ans = msgs.last().unwrap();
+    assert_eq!((ans.kind, ans.needs_human, ans.answered_by), (MsgKind::Answer, true, Some(AnsweredBy::Ai)));
+    assert_eq!(rx.try_recv().unwrap(), HumanNeeded { task_id: task });
+}
+
+#[tokio::test]
+async fn silent_agent_escalates_with_default_message() {
+    let e = env().await;
+    let (task, thread) = e.ask("ANSWER_SILENT 아무 말도 안 하면?").await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut cfg = e.cfg();
+    cfg.notify = Some(tx);
+    let out = answer_question(&cfg, &thread, &e.client).await.unwrap();
+    assert!(out.needs_human);
+    assert!(!out.ai_replied);
+    let msgs = e.client.messages(&task, None).await.unwrap();
+    let ans = msgs.last().unwrap();
+    assert_eq!(ans.body, "자동 답변을 만들지 못했습니다.");
+    assert_eq!((ans.kind, ans.needs_human, ans.answered_by, &ans.from), (MsgKind::Answer, true, Some(AnsweredBy::Ai), &e.requester));
+    assert_eq!(rx.try_recv().unwrap(), HumanNeeded { task_id: task });
+}
+
+#[tokio::test]
+async fn handle_event_answers_each_question_once() {
+    let e = env().await;
+    let (task, thread) = e.ask("ANSWER_OK 한 번만 답해 주세요").await;
+    let question = thread.last().unwrap().clone();
+    let tracker = AnswerTracker::default();
+    let cfg = e.cfg();
+    let ev = Event::NewMessage(question.clone());
+    let first = handle_event(&cfg, &e.client, &tracker, &ev).await.unwrap();
+    assert!(first.is_some());
+    // The same event again (reconnect replay) is not answered twice.
+    assert!(handle_event(&cfg, &e.client, &tracker, &ev).await.unwrap().is_none());
+    // Non-question events are ignored.
+    let answer = e.client.messages(&task, None).await.unwrap().last().unwrap().clone();
+    assert!(handle_event(&cfg, &e.client, &tracker, &Event::NewMessage(answer)).await.unwrap().is_none());
+    let answers = e.client.messages(&task, None).await.unwrap().iter().filter(|m| m.kind == MsgKind::Answer).count();
+    assert_eq!(answers, 1);
+}
+
+#[tokio::test]
+async fn run_over_time_limit_is_killed_and_escalates() {
+    let e = env().await;
+    let (task, thread) = e.ask("ANSWER_OK 오래 걸리는 질문").await;
+    let mut cfg = e.cfg();
+    cfg.agent.command_template = Some("sleep 30".into());
+    cfg.max_run = Duration::from_millis(300);
+    let started = std::time::Instant::now();
+    let out = answer_question(&cfg, &thread, &e.client).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(out.needs_human && !out.ai_replied);
+    assert_eq!(e.client.messages(&task, None).await.unwrap().last().unwrap().body, DEFAULT_ANSWER);
+    let left = std::process::Command::new("pgrep").args(["-f", "sleep 30"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&left.stdout).trim().is_empty(), "sleep left running");
+}

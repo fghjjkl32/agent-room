@@ -303,9 +303,9 @@ struct Executed {
 }
 
 /// Unregisters the runner session however the run ends.
-struct SessionGuard<'a> {
-    registry: &'a RoomRegistry,
-    secret: String,
+pub(crate) struct SessionGuard<'a> {
+    pub(crate) registry: &'a RoomRegistry,
+    pub(crate) secret: String,
 }
 
 impl Drop for SessionGuard<'_> {
@@ -321,6 +321,36 @@ impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+/// Runs `sh -c command` in its own process group with the output discarded, bounded by `max_run`.
+/// Shares the group handling of `execute` (TERM then KILL of everything left in the group, kill on
+/// drop and on timeout) for runs that only matter through their side effects (the answer run).
+pub(crate) async fn run_shell(command: &str, cwd: &Path, envs: &[(&str, String)], max_run: Duration) -> Result<()> {
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c").arg(command).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = cmd.spawn().context("AI 를 실행하지 못했습니다")?;
+    let mut group = GroupGuard(if cfg!(unix) { child.id() } else { None });
+    tokio::select! {
+        s = child.wait() => drop(s.context("AI 프로세스를 기다리지 못했습니다")?),
+        _ = tokio::time::sleep(max_run) => {
+            group.kill();
+            let _ = child.start_kill();
+            match tokio::time::timeout(KILL_WAIT, child.wait()).await {
+                Ok(s) => drop(s.context("AI 프로세스를 기다리지 못했습니다")?),
+                Err(_) => return Err(anyhow!("AI 를 멈추려 했지만 프로세스가 {}초 안에 끝나지 않았습니다.", KILL_WAIT.as_secs())),
+            }
+        }
+    }
+    group.term();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    group.kill();
+    Ok(())
 }
 
 /// Sends a signal to a whole process group (the AI runs in its own group).
@@ -372,7 +402,7 @@ struct Output {
 const READER_GRACE: Duration = Duration::from_secs(3);
 
 /// Run files (prompt, MCP config, CODEX_HOME) live outside the worktree and are removed after.
-struct RunFiles(PathBuf);
+pub(crate) struct RunFiles(pub(crate) PathBuf);
 
 impl Drop for RunFiles {
     fn drop(&mut self) {
@@ -380,7 +410,7 @@ impl Drop for RunFiles {
     }
 }
 
-fn write_private(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).with_context(|| format!("{} 를 쓰지 못했습니다", path.display()))?;
     #[cfg(unix)]
     {
@@ -391,10 +421,10 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
 }
 
 /// A `CODEX_HOME` holding only our MCP server, with the user's codex login linked in.
-fn prepare_codex_home(dir: &Path, ctx: &RunContext, inv: &Invocation) -> Result<()> {
+pub(crate) fn prepare_codex_home(dir: &Path, user_home: &Path, inv: &Invocation) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     write_private(&dir.join("config.toml"), &codex_mcp_config(&inv.mcp_url, &inv.session))?;
-    let real = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| ctx.user_home.join(".codex"));
+    let real = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| user_home.join(".codex"));
     let auth = real.join("auth.json");
     if auth.exists() {
         #[cfg(unix)]
@@ -472,7 +502,7 @@ async fn execute(
         .kill_on_drop(true);
     if runtime == "codex" {
         let codex_home = files.0.join("codex-home");
-        prepare_codex_home(&codex_home, ctx, &inv)?;
+        prepare_codex_home(&codex_home, &ctx.user_home, &inv)?;
         cmd.env("CODEX_HOME", &codex_home);
     }
     #[cfg(unix)]

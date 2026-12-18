@@ -10,6 +10,8 @@
 #   SESSION write $AGENT_ROOM_SESSION / $AGENT_ROOM_MCP_URL into agent-room-out/
 #   SLEEP   sleep 30 s in a child (pid in agent-room-out/sleep.pid) until the runner kills it
 #   BACKGROUND leave `sleep 30` running in the background holding stdout (pid in bg.pid)
+#   ANSWER_OK / ANSWER_UNSURE / ANSWER_SILENT  (requester-side answer runs) call the MCP `reply`
+#           tool over curl: a normal answer, an answer with needs_human=true, or no reply at all
 # Always writes agent-room-out/hello.txt. The final answer is the prompt's first line.
 set -u
 
@@ -19,6 +21,28 @@ first=$(head -n 1 "$prompt_file")
 
 json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+# mcp_reply ROOM TASK BODY NEEDS_HUMAN(true|false): calls the MCP `reply` tool over streamable HTTP
+# with the runner session header (initialize -> notifications/initialized -> tools/call). Handles the
+# Mcp-Session-Id header and both JSON and SSE (`data:`) responses. Prints the tool response body.
+# Reusable by later markers (e.g. a question asked by a worker-side run).
+mcp_reply() {
+  _url="${AGENT_ROOM_MCP_URL:?}"
+  _hdrs=$(mktemp)
+  _acc='Accept: application/json, text/event-stream'
+  _ct='Content-Type: application/json'
+  _ses="X-Agent-Session: ${AGENT_ROOM_SESSION:?}"
+  curl -s --max-time 30 -D "$_hdrs" -o /dev/null -H "$_ct" -H "$_acc" -H "$_ses" -X POST "$_url" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fake-agent","version":"0"}}}'
+  _sid=$(tr -d '\r' < "$_hdrs" | sed -n 's/^[Mm][Cc][Pp]-[Ss][Ee][Ss][Ss][Ii][Oo][Nn]-[Ii][Dd]: *//p' | head -n 1)
+  rm -f "$_hdrs"
+  if [ -n "$_sid" ]; then _sidh="Mcp-Session-Id: $_sid"; else _sidh='X-Fake-None: 1'; fi
+  curl -s --max-time 30 -o /dev/null -H "$_ct" -H "$_acc" -H "$_ses" -H "$_sidh" -X POST "$_url" \
+    -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+  curl -s --max-time 30 -H "$_ct" -H "$_acc" -H "$_ses" -H "$_sidh" -X POST "$_url" \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"reply\",\"arguments\":{\"room\":\"$1\",\"task_id\":\"$2\",\"body\":\"$(json_escape "$3")\",\"needs_human\":$4}}}" \
+    | sed -n 's/^data: *//p;/^{/p'
 }
 
 tool_use() { # name, input-json
@@ -50,6 +74,14 @@ fi
 if grep -q SESSION "$prompt_file"; then
   printf '%s\n' "${AGENT_ROOM_SESSION:-}" > agent-room-out/session.txt
   printf '%s\n' "${AGENT_ROOM_MCP_URL:-}" > agent-room-out/mcp-url.txt
+fi
+
+if grep -q ANSWER_SILENT "$prompt_file"; then
+  :
+elif grep -q ANSWER_UNSURE "$prompt_file"; then
+  mcp_reply "${AGENT_ROOM_ROOM:-}" "${AGENT_ROOM_TASK_ID:-}" "잘 모르겠습니다. 사람이 정해야 합니다." true > agent-room-out/reply.json
+elif grep -q ANSWER_OK "$prompt_file"; then
+  mcp_reply "${AGENT_ROOM_ROOM:-}" "${AGENT_ROOM_TASK_ID:-}" "자동 답변: 네, 그렇게 진행해 주세요." false > agent-room-out/reply.json
 fi
 
 if grep -q SLEEP "$prompt_file"; then
