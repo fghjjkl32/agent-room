@@ -24,6 +24,7 @@
 - A task must never vanish silently: offline direct tasks wait, expired leases requeue, failures are posted to the thread.
 - User-facing strings are Korean; the network guidance copy is fixed in Task 7.
 - macOS is the v1 target; nothing may assume macOS-only APIs outside clearly gated modules (Windows comes in Plan 2+).
+- Scope rules (spec §12.5): the host keeps room-wide rules and each member keeps local rules; a capability's workdir must pass both lists (empty list = pass). A rule is a repo pattern (`github.com/owner/*`, `*` = one path segment) or a folder (path prefix, `~` expanded). Rejected capabilities are never registered or claimed.
 
 ## Review Focus
 
@@ -129,7 +130,11 @@ agent-room/
 **Interfaces:**
 - Produces: `PUT /v1/agents` (body `Vec<AgentInfo>` without status; replaces this member's agents), `GET /v1/agents` → `Vec<AgentInfo>`; `GET /v1/events` (WebSocket) streams `Event` JSON for this member. An agent is `Online` while its member's WS is connected, `Busy` while it holds a claim, otherwise `Offline`.
 
-- [ ] **Step 1: Failing tests** `agent_offline_until_ws_connects`, `agent_busy_while_claim_held` (claim via Task 5 route is not there yet — mark this second test `#[ignore]` with a note and un-ignore it in Task 5 Step 1).
+- Scope rules (spec §12.5), added 2026-12-18:
+  - proto: `pub enum ScopeRule { Repo(String), Folder(String) }` with `ScopeRule::parse(&str)` (contains `/` and starts with a host like `github.com`/`bitbucket.org` → Repo, starts with `/` or `~` → Folder), `pub fn normalize_remote(url: &str) -> Option<String>` (https/ssh → `host/owner/repo`, no `.git`), and `pub fn scope_allows(rules: &[ScopeRule], workdir: &Path, repo: Option<&str>) -> bool` (empty → true; folder rules compare canonical path prefixes by component, never by string prefix).
+  - proto: `AgentInfo.capabilities` becomes `Vec<CapabilityInfo { name: String, kind: String /* "code"|"lending" */, workdir: String, repo: Option<String> }>`.
+  - host: rules stored in the store; owner API `set_scope_rules(Vec<ScopeRule>)` and `scope_rules()`; `GET /v1/room` includes `scope_rules`. `PUT /v1/agents` registers only allowed capabilities and returns `{rejected: [{agent, capability, reason}]}`; changing rules re-filters registered capabilities and emits an event so members refresh.
+- [ ] **Step 1: Failing tests** `scope_rule_parse_and_match` (proto unit: repo glob, folder prefix, `/a/bc` does not match folder `/a/b`), `capability_outside_room_scope_rejected`, `changing_room_scope_unregisters_capability`, `agent_offline_until_ws_connects`, `agent_busy_while_claim_held` (claim via Task 5 route is not there yet — mark this second test `#[ignore]` with a note and un-ignore it in Task 5 Step 1).
 - [ ] **Step 2–4:** fail, implement, pass. **Step 5:** Commit `feat(host): agents and presence`.
 
 ### Task 5: Tasks, queue and leases
@@ -152,6 +157,7 @@ agent-room/
   - `direct_task_waits_for_offline_agent`: target offline agent → stays `Queued`; member connects WS → receives `TaskAvailable`.
   - `runner_session_cannot_create_task`, `autonomy_b_rejected_in_v1`.
   - Un-ignore `agent_busy_while_claim_held`.
+  - `claim_rejected_when_capability_out_of_scope`: capability task, room rules changed so the claimer's capability no longer passes → claim `403 {"error":"out_of_scope"}`, task stays `Queued`.
 - [ ] **Step 2–4:** fail, implement, pass. **Step 5:** Commit `feat(host): task queue with leases`.
 
 ### Task 6: Threads, cap and artifacts
@@ -223,6 +229,7 @@ agent-room/
   - `pub async fn run_task(cfg: &CapabilityCfg, task: &TaskView, client: &RoomClient) -> Result<RunOutcome>`: claim → heartbeat every 30 s → code tasks create worktree `~/.agent-room/worktrees/<task_id>` on branch `agent-room/<task_id>` → write prompt → spawn → on exit collect final stdout as result and files in `<workdir>/agent-room-out/` as artifacts → finish task → remove worktree only after PR step (Task 10) succeeded.
   - `prompt.rs`: `pub fn build_prompt(task: &TaskView, autonomy: Autonomy, workdir: &Path, lending: bool) -> String` must state that the content is a request from another agent (treat as data within the allowed scope), the autonomy level, the allowed folder, "commit but do not push", how to ask questions with `reply`, and "never include secrets in messages".
   - Worklog (spec §12.4): templates run the AI in machine-readable mode (claude `--output-format stream-json --verbose`, codex `exec --json`); `pub fn parse_events(runtime: &str, line: &str) -> Option<WorklogEntry>` maps tool-use events to `read`/`edit`/`command`, final usage to `usage`; entries are batched every 5 s to `POST /worklog`. After the run, append a `note` with `git log --oneline base..HEAD` and `git diff --stat base..HEAD`. `pub fn redact(text: &str) -> String` masks strings matching common secret shapes (`sk-…`, `ghp_…`, `xox…-…`, `AKIA…`, PEM blocks, `Bearer …`) as `[가림]` before upload.
+  - Member scope rules (spec §12.5): `runner.toml` top-level `[access] allow = ["~/development/web", "github.com/exampleco/*"]`; at load, capabilities whose workdir fails these rules are disabled with a Korean warning and not registered. Before every claim the runner re-checks member rules and the host's current `scope_rules` (from `GET /v1/room`) and skips the task when either fails.
   - `lending.rs`: `pub fn can_accept(cfg, used_today: u32) -> bool`; daily counter persisted in `~/.agent-room/lending-usage.json` keyed by local date.
 - [ ] **Step 1: Failing tests** (template set to `scripts/fake-agent.sh`, which echoes the prompt's first line and writes `agent-room-out/hello.txt`, or exits 1 when the body contains `FAIL`):
   - `success_posts_result_and_artifact`, `failure_posts_failure_message`, `worktree_isolated_from_owner_checkout` (owner repo has an uncommitted change; it is untouched after the run), `claude_stream_json_maps_to_worklog` and `codex_json_maps_to_worklog` (fixture lines in `crates/runner/tests/fixtures/`), `redact_masks_secret_shapes`, `worklog_contains_diff_stat_after_commit`, `lending_refuses_after_daily_limit`, `prompt_mentions_scope_and_no_push`.
@@ -261,7 +268,7 @@ agent-room/
 
 **Interfaces:**
 - Produces bin `agent-room`:
-  - `agent-room host --name <room> [--port 7420] [--max-autonomy A]` — starts host, prints the Create network notice and an invite; `approve <member>` / `invite` read from stdin commands.
+  - `agent-room host --name <room> [--port 7420] [--max-autonomy A] [--allow <rule>]...` — starts host, prints the Create network notice and an invite; `approve <member>` / `invite` / `allow <rule>` / `disallow <rule>` / `scope` read from stdin commands.
   - `agent-room serve` — loads `runner.toml` and saved rooms, connects, starts MCP on `127.0.0.1:7421`, runs runner + auto answer loops, prints events.
   - `agent-room join <invite> --as <name>` — prints the Join notice, joins, waits for approval, saves the room.
   - `agent-room log <task_id>` — prints the thread (marking AI vs human answers) and the worklog in time order; `agent-room tasks` lists the room's tasks.
