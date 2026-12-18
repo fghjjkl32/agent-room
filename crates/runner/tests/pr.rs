@@ -326,6 +326,20 @@ async fn no_commits_means_no_pr() {
 }
 
 #[tokio::test]
+async fn uncommitted_changes_keep_worktree() {
+    let e = env("https://github.com/exampleco/web.git").await;
+    let (task, report) = e.run(github_creds(), "DIRTY edit without saving to git").await;
+    assert_eq!(task.state, TaskState::Done);
+    let wt = report.worktree.unwrap();
+    let body = task.result.unwrap();
+    assert!(body.contains(&format!("커밋되지 않은 변경이 있어 작업 복사본을 남겨 두었습니다: {}", wt.path.display())), "{body}");
+    assert_eq!(std::fs::read_to_string(wt.path.join("dirty.txt")).unwrap(), "unsaved work\n");
+    let branch = format!("agent-room/{}", task.id);
+    assert!(!git(&e.repo, &["branch", "--list", &branch]).is_empty(), "branch kept");
+    assert!(e.mock.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn missing_credentials_fails_task_with_korean_message() {
     let e = env("https://github.com/exampleco/web.git").await;
     let none: Arc<dyn CredsSource> = Arc::new(StaticCreds { github: None, bitbucket: None });

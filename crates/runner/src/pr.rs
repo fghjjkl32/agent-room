@@ -217,6 +217,12 @@ impl PrPostRun {
     async fn run(&self, task: &TaskView, wt: &Worktree, result: &str) -> Result<String> {
         let summary = worktree::change_summary(wt).context("변경 내용을 확인하지 못했습니다")?;
         if summary.is_none() {
+            // Edits the AI did not commit are not on the branch; never delete them (R27).
+            // `agent-room-out/` is excluded in the repo, so it does not count as dirty.
+            let dirty = git_status(&wt.path)?;
+            if !dirty.trim().is_empty() {
+                return Ok(format!("{}\n\n커밋되지 않은 변경이 있어 작업 복사본을 남겨 두었습니다: {}", result.trim(), wt.path.display()));
+            }
             let _ = worktree::remove(wt);
             return Ok(result.to_string());
         }
@@ -231,6 +237,10 @@ impl PrPostRun {
         let _ = worktree::remove(wt);
         Ok(format!("{}\n\nPR: {url}", result.trim()))
     }
+}
+
+fn git_status(dir: &std::path::Path) -> Result<String> {
+    worktree::git(dir, &["status", "--porcelain"]).context("작업 복사본 상태를 확인하지 못했습니다")
 }
 
 /// Drops `user:password@` from an https remote before it is shown.

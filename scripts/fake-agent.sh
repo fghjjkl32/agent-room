@@ -6,6 +6,7 @@
 # Runs in the task folder (worktree or lending folder). Markers in the prompt (request body):
 #   FAIL    exit 1 after writing a message to stderr
 #   COMMIT  create fake-change.txt and commit it (code tasks)
+#   DIRTY   write dirty.txt and leave it uncommitted (code tasks)
 #   SESSION write $AGENT_ROOM_SESSION / $AGENT_ROOM_MCP_URL into agent-room-out/
 #   SLEEP   sleep 30 s in a child (pid in agent-room-out/sleep.pid) until the runner kills it
 #   BACKGROUND leave `sleep 30` running in the background holding stdout (pid in bg.pid)
@@ -33,6 +34,10 @@ tool_use Read "{\"file_path\":\"$(json_escape "$prompt_file")\"}"
 mkdir -p agent-room-out
 printf 'hello from fake agent\n' > agent-room-out/hello.txt
 tool_use Write "{\"file_path\":\"$(json_escape "$PWD/agent-room-out/hello.txt")\",\"content\":\"hello\"}"
+
+if grep -q DIRTY "$prompt_file"; then
+  printf 'unsaved work\n' > dirty.txt
+fi
 
 if grep -q COMMIT "$prompt_file"; then
   printf 'fake change\n' > fake-change.txt
