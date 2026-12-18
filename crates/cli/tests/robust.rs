@@ -179,3 +179,92 @@ async fn join_requests_survive_a_lagged_event_bus() {
     listener.abort();
     h.shutdown().await;
 }
+
+/// TCP forwarder whose target can be switched (another host, another certificate) and whose open
+/// connections can be cut.
+struct Proxy {
+    port: u16,
+    target: Arc<Mutex<std::net::SocketAddr>>,
+    conns: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Proxy {
+    async fn start(target: std::net::SocketAddr) -> Proxy {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let target = Arc::new(Mutex::new(target));
+        let conns: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Default::default();
+        let (aim, keep) = (target.clone(), conns.clone());
+        tokio::spawn(async move {
+            while let Ok((mut inbound, _)) = listener.accept().await {
+                let to = *aim.lock().unwrap();
+                keep.lock().unwrap().push(tokio::spawn(async move {
+                    if let Ok(mut out) = tokio::net::TcpStream::connect(to).await {
+                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut out).await;
+                    }
+                }));
+            }
+        });
+        Proxy { port, target, conns }
+    }
+
+    fn switch_to(&self, to: std::net::SocketAddr) {
+        *self.target.lock().unwrap() = to;
+        for h in self.conns.lock().unwrap().drain(..) {
+            h.abort();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_host_certificate_stops_the_room_once_with_a_message() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let other_dir = tempfile::tempdir().unwrap();
+    let web_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let lend = work.path().canonicalize().unwrap().join("lend");
+    std::fs::create_dir_all(&lend).unwrap();
+    let h = start(host_dir.path(), 0).await;
+    let other = start(other_dir.path(), 0).await;
+    let proxy = Proxy::start(h.addr).await;
+
+    // web joins through the proxy, so its saved room points at the proxy's address.
+    let web_tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let mut events = h.subscribe();
+    let mut invite = h.create_invite();
+    invite.port = proxy.port;
+    let opts = JoinOptions { allow_loopback: true, home: Some(web_home.path().to_path_buf()), tokens: Some(web_tokens.clone()), poll_interval: Duration::from_millis(20), ..JoinOptions::default() };
+    let pending = RoomClient::join_with(&invite, "web", opts).await.unwrap();
+    let id = pending.member_id().clone();
+    loop {
+        if let Event::MemberPending { member_id, .. } = events.recv().await.unwrap() {
+            if member_id == id {
+                break;
+            }
+        }
+    }
+    h.approve(&id).unwrap();
+    pending.wait_approved().await.unwrap();
+
+    let timing = ServeTiming {
+        rescan_every: Duration::from_millis(150),
+        events: member::EventOptions { initial_backoff: Duration::from_millis(20), max_backoff: Duration::from_millis(50), ..member::EventOptions::default() },
+        ..ServeTiming::default()
+    };
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let web_serve = serve(lender_opts(web_home.path(), &lend, web_tokens, lines.clone(), timing)).await.unwrap();
+    wait_until("web connected", &lines, || async { lines.lock().unwrap().iter().any(|l| l.contains("에 연결했습니다")) }).await;
+
+    // The owner reset the host folder (new certificate) while web is serving.
+    proxy.switch_to(other.addr);
+    let stopped = |l: &String| l.contains("인증서 지문이 초대 코드와 다릅니다") && l.contains("더 이상 요청을 받지 않습니다");
+    wait_until("the room stops with a message", &lines, || async { lines.lock().unwrap().iter().any(stopped) }).await;
+    // Several rescan ticks later it is still said only once.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let n = lines.lock().unwrap().iter().filter(|l| stopped(l)).count();
+    assert_eq!(n, 1, "{:#?}", lines.lock().unwrap());
+
+    web_serve.shutdown().await;
+    other.shutdown().await;
+    h.shutdown().await;
+}

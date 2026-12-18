@@ -456,7 +456,7 @@ impl RoomClient {
         self.event_feed(opts).filter_map(|item| async move {
             match item {
                 EventItem::Event(e) => Some(e),
-                EventItem::Resync => None,
+                EventItem::Resync | EventItem::Fatal(_) => None,
             }
         })
     }
@@ -496,6 +496,24 @@ pub enum EventItem {
     Event(Event),
     /// The connection was re-established; events in between may be lost.
     Resync,
+    /// The stream has stopped for good; this is its last item.
+    Fatal(FatalReason),
+}
+
+/// Why an event stream stopped for good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FatalReason {
+    /// The host's certificate is not the pinned one any more (see [`MemberError::CertMismatch`]).
+    CertMismatch,
+}
+
+impl FatalReason {
+    /// The matching error, for its Korean text and handling.
+    pub fn error(self) -> MemberError {
+        match self {
+            FatalReason::CertMismatch => MemberError::CertMismatch,
+        }
+    }
 }
 
 fn check_task_id(id: &TaskId) -> Result<()> {
@@ -611,6 +629,7 @@ async fn run_events(inner: Arc<Inner>, tx: tokio::sync::mpsc::Sender<EventItem>,
         // A different certificate never fixes itself: stop instead of reconnecting forever.
         if let Err(e) = &attempt {
             if is_pin_mismatch(e) {
+                let _ = tx.send(EventItem::Fatal(FatalReason::CertMismatch)).await;
                 return;
             }
         }

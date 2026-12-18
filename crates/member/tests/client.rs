@@ -364,6 +364,11 @@ async fn a_different_certificate_stops_retries() {
     let client = RoomClient::offline_with(&saved, tokens.as_ref()).unwrap();
     let mut ev = Box::pin(client.events_with_backoff(Duration::from_millis(10), Duration::from_millis(20)));
     assert_eq!(tokio::time::timeout(Duration::from_secs(10), ev.next()).await.expect("stream must end"), None);
+    // event_feed says why before it ends.
+    let mut feed = Box::pin(client.event_feed(member::EventOptions::default()));
+    let last = tokio::time::timeout(Duration::from_secs(10), feed.next()).await.expect("fatal item");
+    assert_eq!(last, Some(member::EventItem::Fatal(member::FatalReason::CertMismatch)));
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), feed.next()).await.expect("stream must end"), None);
 }
 
 /// Real multicast round trip. Ignored by default (needs a LAN-capable machine); run with

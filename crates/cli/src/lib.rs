@@ -17,6 +17,7 @@ use std::future::Future;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::AbortHandle;
@@ -384,6 +385,8 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
             running: Mutex::default(),
             in_flight: Mutex::default(),
             registering: Mutex::default(),
+            loops: Mutex::default(),
+            stopped: AtomicBool::new(false),
             tasks: tasks.clone(),
         });
         let registered = if reachable {
@@ -410,11 +413,11 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
         if opts.timing.listen_events {
             let r = room.clone();
             let h = tokio::spawn(async move { r.event_loop().await });
-            tasks.lock().unwrap().push(h.abort_handle());
+            room.add_loop(h.abort_handle());
         }
         let r = room.clone();
         let h = tokio::spawn(async move { r.rescan_loop().await });
-        tasks.lock().unwrap().push(h.abort_handle());
+        room.add_loop(h.abort_handle());
     }
     Ok(ServeHandle { mcp, mcp_token: token, tasks })
 }
@@ -444,10 +447,44 @@ struct Room {
     in_flight: Mutex<HashSet<TaskId>>,
     /// A background registration retry is running (only one at a time).
     registering: Mutex<bool>,
+    /// The room's own loops (events, rescans), aborted when the room stops for good.
+    loops: Mutex<Vec<AbortHandle>>,
+    /// Set once the room stopped for good (the host's certificate changed).
+    stopped: AtomicBool,
     tasks: Arc<Mutex<Vec<AbortHandle>>>,
 }
 
 impl Room {
+    fn add_loop(&self, h: AbortHandle) {
+        self.tasks.lock().unwrap().push(h.clone());
+        self.loops.lock().unwrap().push(h);
+        // A loop started after the room stopped must not keep running.
+        if self.stopped.load(Ordering::SeqCst) {
+            self.abort_loops();
+        }
+    }
+
+    fn abort_loops(&self) {
+        for h in self.loops.lock().unwrap().drain(..) {
+            h.abort();
+        }
+    }
+
+    /// Handles an error that may end this room for good: a changed host certificate stops the
+    /// room's loops and is announced once. Returns whether the room is (now) stopped.
+    fn stop_if_fatal(&self, e: &member::MemberError) -> bool {
+        if !matches!(e, member::MemberError::CertMismatch) {
+            return self.stopped.load(Ordering::SeqCst);
+        }
+        if !self.stopped.swap(true, Ordering::SeqCst) {
+            self.say(&format!(
+                "{e} 이 방에서는 더 이상 요청을 받지 않습니다. 새 초대 코드로 다시 참여한 뒤 `agent-room serve` 를 다시 실행해 주세요."
+            ));
+            self.abort_loops();
+        }
+        true
+    }
+
     fn say(&self, line: &str) {
         (self.out)(&format!("[{}] {line}", self.name));
     }
@@ -500,7 +537,9 @@ impl Room {
                     }
                     Err(e) if e.is_transient() => delay = (delay * 2).min(me.timing.register_retry_max),
                     Err(e) => {
-                        me.say(&format!("에이전트를 방에 등록하지 못했습니다: {e}"));
+                        if !me.stop_if_fatal(&e) {
+                            me.say(&format!("에이전트를 방에 등록하지 못했습니다: {e}"));
+                        }
                         *me.registering.lock().unwrap() = false;
                         return;
                     }
@@ -517,7 +556,11 @@ impl Room {
                 self.say(&format!("에이전트를 방에 등록하지 못했습니다: {e} 등록될 때까지 계속 다시 시도합니다."));
                 self.clone().register_in_background();
             }
-            Err(e) => self.say(&format!("에이전트를 방에 등록하지 못했습니다: {e}")),
+            Err(e) => {
+                if !self.stop_if_fatal(&e) {
+                    self.say(&format!("에이전트를 방에 등록하지 못했습니다: {e}"));
+                }
+            }
         }
     }
 
@@ -530,6 +573,10 @@ impl Room {
                 EventItem::Resync => {
                     let me = self.clone();
                     self.spawn(Box::pin(async move { me.resync().await }));
+                }
+                EventItem::Fatal(reason) => {
+                    self.stop_if_fatal(&reason.error());
+                    return;
                 }
             }
         }
@@ -549,7 +596,17 @@ impl Room {
     /// Starts a take for every queued task one of our capabilities fits. Tasks already being
     /// looked at are skipped by `take` (the in-flight set).
     async fn rescan_queued(self: Arc<Self>) {
-        let Ok(queued) = self.client.list_tasks(Some(TaskState::Queued), Some(RESCAN_LIMIT)).await else { return };
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let queued = match self.client.list_tasks(Some(TaskState::Queued), Some(RESCAN_LIMIT)).await {
+            Ok(q) => q,
+            Err(e) => {
+                // Network trouble is retried on the next tick; a changed certificate stops the room.
+                self.stop_if_fatal(&e);
+                return;
+            }
+        };
         for t in queued {
             let Some((agent, cap, _)) = self.pick(&t) else { continue };
             if self.has_free_slot(&agent, &cap) && !self.in_flight.lock().unwrap().contains(&t.id) {
@@ -653,6 +710,9 @@ impl Room {
 
     /// Takes and runs a task if one of our capabilities fits and has a free slot.
     async fn take(self: Arc<Self>, id: TaskId) {
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
         if !self.in_flight.lock().unwrap().insert(id.clone()) {
             return;
         }
