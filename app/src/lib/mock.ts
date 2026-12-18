@@ -40,6 +40,7 @@ interface State {
   tokenSaved: boolean;
   autostart: boolean;
   serveLines: string[];
+  found: DiscoveredRoomDto[];
   seq: number;
 }
 
@@ -128,6 +129,7 @@ function fixture(): State {
     tokenSaved: false,
     autostart: false,
     serveLines: ["러너를 시작했습니다.", "로컬 MCP: http://127.0.0.1:7421/mcp"],
+    found: [{ name: "모바일팀", addr: "192.168.0.23", port: 7420 }],
     seq: 0,
   };
 }
@@ -140,6 +142,16 @@ const listeners = new Map<EventName, Set<Listener>>();
 export function reset(): void {
   state = fixture();
   listeners.clear();
+}
+
+/** Dev and screenshot scenarios on top of the fixture: `empty` = no joined room and none found. */
+export function scenario(name: string): void {
+  if (name === "empty") {
+    state.rooms = [];
+    state.details = {};
+    state.threads = {};
+    state.found = [];
+  }
 }
 
 export function listen<K extends EventName>(name: K, cb: (payload: EventPayloads[K]) => void): () => void {
@@ -189,7 +201,7 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
     case "list_rooms":
       return state.rooms;
     case "discover_rooms":
-      return [{ name: "모바일팀", addr: "192.168.0.23", port: 7420 }] satisfies DiscoveredRoomDto[];
+      return state.found;
     case "network_notice": {
       const hint = str(args, "hint") as NetHint;
       return NETWORK_NOTICES[hint] ?? fail("알 수 없는 안내입니다.");
@@ -276,7 +288,7 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
       return { mime: "image/png", dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=" };
     case "activity": {
       const rows: ActivityRow[] = (state.threads["r-web"] ?? []).map((t, i) => ({ roomId: "r-web", roomName: "웹팀", direction: i % 2 === 0 ? "sent" : "received", task: t.task }));
-      return rows.sort((a, b) => b.task.createdAt - a.task.createdAt);
+      return { rows: rows.sort((a, b) => b.task.createdAt - a.task.createdAt), unreachable: [] };
     }
     case "agent_settings":
       return structuredClone(state.settings);

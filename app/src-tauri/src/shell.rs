@@ -4,7 +4,9 @@
 use appcore::notify::{Bridge, Notice, UiEvent};
 use appcore::{App, AppError, JoinProgress};
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
@@ -16,7 +18,12 @@ pub struct Shell {
     bridge: AsyncMutex<Option<Bridge>>,
     /// Where the last notification points; opened when the app is brought back from the tray.
     last_notice_route: Mutex<Option<String>>,
+    /// Set once the graceful shutdown has started, so it runs only once.
+    shutting_down: AtomicBool,
 }
+
+/// How long the graceful shutdown may take before the app exits anyway.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -52,7 +59,7 @@ fn notice_route(n: &Notice) -> String {
 
 impl Shell {
     pub fn new(app: Arc<App>) -> Self {
-        Shell { app, bridge: AsyncMutex::new(None), last_notice_route: Mutex::new(None) }
+        Shell { app, bridge: AsyncMutex::new(None), last_notice_route: Mutex::new(None), shutting_down: AtomicBool::new(false) }
     }
 
     /// Opens the hosted rooms, starts `serve` and the event bridge.
@@ -136,8 +143,34 @@ impl Shell {
     /// Brings the window back from the tray, on the last notification's screen if there was one.
     pub fn reopen(&self, handle: &AppHandle) {
         show_main(handle);
-        if let Some(route) = self.last_notice_route.lock().unwrap().take() {
+        if let Some(route) = self.take_notice_route() {
             emit_navigate(handle, route);
+        }
+    }
+
+    /// The last notification's screen, cleared so it cannot redirect a later window opening.
+    pub fn take_notice_route(&self) -> Option<String> {
+        self.last_notice_route.lock().unwrap().take()
+    }
+
+    /// Whether the graceful shutdown has started.
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    /// Stops the bridge, `serve` and every hosted room, giving up after [`SHUTDOWN_WAIT`].
+    /// Only the first call does anything.
+    pub async fn shutdown(&self) {
+        if self.shutting_down.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let work = async {
+            self.bridge.lock().await.take();
+            self.app.serve.stop().await;
+            self.app.hosted.shutdown_all().await;
+        };
+        if tokio::time::timeout(SHUTDOWN_WAIT, work).await.is_err() {
+            (self.app.serve.line_sink())("종료 정리가 5초 안에 끝나지 않아 그대로 종료합니다.");
         }
     }
 }
@@ -199,9 +232,23 @@ pub fn quit_flow(handle: &AppHandle) {
 
 fn quit_now(handle: AppHandle, shell: Arc<Shell>) {
     tauri::async_runtime::spawn(async move {
-        shell.bridge.lock().await.take();
-        shell.app.serve.stop().await;
-        shell.app.hosted.shutdown_all().await;
+        shell.shutdown().await;
         handle.exit(0);
     });
+}
+
+/// The OS asked the app to quit with no window to ask in (the last window is gone): shut down
+/// gracefully without a dialog, then exit.
+pub fn quit_without_asking(handle: &AppHandle) {
+    let shell = handle.state::<Arc<Shell>>().inner().clone();
+    quit_now(handle.clone(), shell);
+}
+
+/// The event loop is ending without [`quit_now`] (Dock "종료", logout, system shutdown):
+/// finish the graceful shutdown here, on the main thread, within [`SHUTDOWN_WAIT`].
+pub fn shutdown_blocking(handle: &AppHandle) {
+    let Some(shell) = handle.try_state::<Arc<Shell>>().map(|s| s.inner().clone()) else { return };
+    if !shell.is_shutting_down() {
+        tauri::async_runtime::block_on(shell.shutdown());
+    }
 }

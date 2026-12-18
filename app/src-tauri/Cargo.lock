@@ -30,6 +30,7 @@ dependencies = [
  "tauri-plugin-autostart",
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
+ "tokio",
 ]
 
 [[package]]

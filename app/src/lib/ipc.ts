@@ -2,7 +2,7 @@
 // the Tauri runtime, or with VITE_MOCK_IPC=1, everything goes to the mock in ./mock.ts.
 import * as mock from "./mock";
 import type {
-  ActivityRow,
+  ActivityReport,
   AgentSettings,
   AppError,
   AppStatus,
@@ -80,7 +80,7 @@ export const ipc = {
   resumeThread: (roomId: string, taskId: string) => call<void>("resume_thread", { roomId, taskId }),
   downloadArtifact: (roomId: string, artifactId: string) => call<string>("download_artifact", { roomId, artifactId }),
   previewArtifact: (roomId: string, artifactId: string) => call<ArtifactPreview>("preview_artifact", { roomId, artifactId }),
-  activity: (limit?: number) => call<ActivityRow[]>("activity", { limit }),
+  activity: (limit?: number) => call<ActivityReport>("activity", { limit }),
   agentSettings: () => call<AgentSettings>("agent_settings"),
   saveAgentSettings: (settings: AgentSettings) => call<SaveResult>("save_agent_settings", { settings }),
   claudeTokenStatus: () => call<ClaudeTokenStatus>("claude_token_status"),

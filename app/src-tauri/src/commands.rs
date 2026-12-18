@@ -4,9 +4,10 @@
 
 use crate::shell::Shell;
 use appcore::{
-    ActivityRow, AgentSettings, AppError, AppStatus, ArtifactPreview, CreatedRoom, DiscoveredRoomDto, JoinTicket, MemberId, MessageDto, RoomDetail, RoomId, RoomSummary, SaveResult,
+    AgentSettings, AppError, AppStatus, ArtifactPreview, CreatedRoom, DiscoveredRoomDto, JoinTicket, MemberId, MessageDto, RoomDetail, RoomId, RoomSummary, SaveResult,
     TaskId, TaskRow, ThreadDetail,
 };
+use appcore::queries::ActivityReport;
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
@@ -131,8 +132,8 @@ pub async fn preview_artifact(sh: Sh<'_>, room_id: String, artifact_id: String) 
 }
 
 #[tauri::command]
-pub async fn activity(sh: Sh<'_>, limit: Option<u32>) -> Res<Vec<ActivityRow>> {
-    off_thread(sh.app.clone(), move |app| async move { app.activity(limit).await }).await
+pub async fn activity(sh: Sh<'_>, limit: Option<u32>) -> Res<ActivityReport> {
+    off_thread(sh.app.clone(), move |app| async move { app.activity_report(limit).await }).await
 }
 
 #[tauri::command]

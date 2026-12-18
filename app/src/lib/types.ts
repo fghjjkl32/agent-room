@@ -131,6 +131,17 @@ export interface ActivityRow {
   task: TaskRow;
 }
 
+/** A joined room that did not answer the activity log in time. */
+export interface UnreachableRoom {
+  roomId: string;
+  roomName: string;
+}
+
+export interface ActivityReport {
+  rows: ActivityRow[];
+  unreachable: UnreachableRoom[];
+}
+
 export interface CapabilitySettings {
   name: string;
   workdir: string;

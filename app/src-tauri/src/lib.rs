@@ -7,11 +7,58 @@ mod tray;
 
 use shell::Shell;
 use std::sync::Arc;
-use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
+/// The app menu's quit item; it replaces the predefined one, which would end the app at once.
+const QUIT_MENU_ID: &str = "app-quit";
+
+/// The macOS app menu with ⌘Q bound to [`shell::quit_flow`] (the predefined quit item calls
+/// `terminate:` and the app would stop without the hosting warning).
+#[cfg(target_os = "macos")]
+fn app_menu(h: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as P, Submenu};
+    let quit = MenuItem::with_id(h, QUIT_MENU_ID, "Agent Room 종료", true, Some("CmdOrCtrl+Q"))?;
+    let app = Submenu::with_items(
+        h,
+        "Agent Room",
+        true,
+        &[&P::about(h, None, None)?, &P::separator(h)?, &P::hide(h, None)?, &P::hide_others(h, None)?, &P::show_all(h, None)?, &P::separator(h)?, &quit],
+    )?;
+    let edit = Submenu::with_items(
+        h,
+        "편집",
+        true,
+        &[&P::undo(h, None)?, &P::redo(h, None)?, &P::separator(h)?, &P::cut(h, None)?, &P::copy(h, None)?, &P::paste(h, None)?, &P::select_all(h, None)?],
+    )?;
+    let window = Submenu::with_items(h, "윈도우", true, &[&P::minimize(h, None)?, &P::close_window(h, None)?])?;
+    Menu::with_items(h, &[&app, &edit, &window])
+}
+
+/// The OS asked the app to quit (the last window went away): ask first if a window can show the
+/// warning, otherwise shut down gracefully and exit.
+fn on_exit_requested(handle: &AppHandle) {
+    let Some(shell) = handle.try_state::<Arc<Shell>>() else { return };
+    if shell.is_shutting_down() {
+        return;
+    }
+    if handle.get_webview_window("main").is_some() {
+        shell::quit_flow(handle);
+    } else {
+        shell::quit_without_asking(handle);
+    }
+}
+
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_menu);
+    let app = builder
+        .on_menu_event(|handle, e| {
+            if e.id() == QUIT_MENU_ID {
+                shell::quit_flow(handle);
+            }
+        })
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_dialog::init())
@@ -71,8 +118,14 @@ pub fn run() {
         .expect("Agent Room 을 시작하지 못했습니다");
 
     app.run(|handle, event| match event {
-        // Closing the last window keeps the app in the menu bar; only "완전히 종료" exits.
-        RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+        // Not `AppHandle::exit` (that has a code): keep running until the quit flow, which may
+        // warn about hosted rooms, has shut everything down and exits with a code.
+        RunEvent::ExitRequested { api, code: None, .. } => {
+            api.prevent_exit();
+            on_exit_requested(handle);
+        }
+        // The loop ends without the quit flow (Dock "종료", logout, system shutdown).
+        RunEvent::Exit => shell::shutdown_blocking(handle),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => handle.state::<Arc<Shell>>().reopen(handle),
         _ => {}

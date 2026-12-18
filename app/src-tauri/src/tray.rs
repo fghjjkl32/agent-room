@@ -33,7 +33,7 @@ fn autostart_enabled(handle: &AppHandle) -> bool {
 
 fn on_menu_event(handle: &AppHandle, ev: MenuEvent) {
     match ev.id().as_ref() {
-        "open" => show_main(handle),
+        "open" => handle.state::<Arc<Shell>>().reopen(handle),
         "autostart" => {
             let _ = set_autostart(handle, !autostart_enabled(handle));
             refresh(handle.clone());
@@ -41,6 +41,8 @@ fn on_menu_event(handle: &AppHandle, ev: MenuEvent) {
         "quit" => quit_flow(handle),
         id => {
             if let Some(room) = id.strip_prefix(ROOM_PREFIX) {
+                // The chosen room wins over an older notification's screen.
+                handle.state::<Arc<Shell>>().take_notice_route();
                 show_main(handle);
                 emit_navigate(handle, format!("room/{room}"));
             }
