@@ -13,7 +13,6 @@ use rmcp::service::RequestContext;
 use rmcp::{tool, tool_handler, tool_router, ErrorData, RoleServer, ServerHandler};
 use serde::Deserialize;
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,7 +45,9 @@ pub struct SendRequestArgs {
     body: String,
     /// "A" (open a PR, default), "B" (merge) or "C" (deploy). v1 runs only A.
     autonomy: Option<String>,
-    /// Artifact ids, or absolute paths of local files to upload and attach.
+    /// Artifact ids, or absolute paths (`/...` or `~/...`) of local files to upload and attach.
+    /// Files in hidden folders of the home, in the Agent Room folder, symlinks, or outside the
+    /// member's `[access]` folders are refused.
     attachments: Option<Vec<String>>,
 }
 
@@ -215,9 +216,14 @@ impl McpServer {
         };
         let mut attachments = Vec::new();
         for item in a.attachments.unwrap_or_default() {
-            let p = Path::new(&item);
-            if p.is_absolute() && p.is_file() {
-                attachments.push(tri!(client.upload_artifact_file(None, p).await));
+            // Anything path-like is a local file and must pass the checks; it never falls back to
+            // being an artifact id.
+            if item.starts_with('/') || item.starts_with('~') {
+                let path = match self.reg.check_attachment(&item) {
+                    Ok(p) => p,
+                    Err(m) => return fail(m),
+                };
+                attachments.push(tri!(client.upload_artifact_file(None, &path).await));
             } else {
                 attachments.push(ArtifactId(item));
             }
@@ -331,7 +337,7 @@ impl McpServer {
         }
     }
 
-    #[tool(description = "Download a shared file to ~/AgentRoom/받은 파일/ and return its local path (파일 받기).")]
+    #[tool(description = "Download a shared file and return its local path: ~/AgentRoom/받은 파일/ for user sessions, <workdir>/agent-room-in/ inside a task run (파일 받기).")]
     async fn download_artifact(&self, Extension(parts): Parts, Parameters(a): Parameters<DownloadArgs>) -> ToolResult {
         let session = session_of(&parts)?;
         let (_, client) = match self.room(&a.room) {
@@ -339,7 +345,11 @@ impl McpServer {
             Err(m) => return fail(m),
         };
         let client = self.client_for(&session, client);
-        let path = tri!(client.download_artifact_into(&ArtifactId(a.artifact_id), self.reg.download_dir()).await);
+        let dir = match &session {
+            Session::Runner { download_dir: Some(d), .. } => d.clone(),
+            _ => self.reg.download_dir().to_path_buf(),
+        };
+        let path = tri!(client.download_artifact_into(&ArtifactId(a.artifact_id), &dir).await);
         Ok(CallToolResult::success(vec![ContentBlock::text(path.display().to_string())]))
     }
 }

@@ -321,3 +321,60 @@ async fn wait_for_update_returns_on_new_message() {
     let other = f.claimed_task("다른 일").await;
     assert!(call(&c, "wait_for_update", serde_json::json!({"room": "테스트방", "task_id": other.as_str(), "timeout_secs": 1})).await.is_err());
 }
+
+#[tokio::test]
+async fn send_request_refuses_unsafe_attachment_paths() {
+    let f = Fixture::new().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap().join("home");
+    let ar = home.join(".agent-room");
+    std::fs::create_dir_all(home.join(".aws")).unwrap();
+    std::fs::create_dir_all(home.join("docs")).unwrap();
+    std::fs::create_dir_all(&ar).unwrap();
+    std::fs::write(home.join(".aws/credentials"), "secret").unwrap();
+    std::fs::write(home.join("docs/spec.txt"), "명세").unwrap();
+    std::fs::write(home.join("notes.txt"), "메모").unwrap();
+    let reg = Arc::new(
+        RoomRegistry::new(USER_TOKEN)
+            .with_download_dir(&f.downloads)
+            .with_agent_room_home(&ar)
+            .with_user_home(&home)
+            .with_access_rules(vec![ScopeRule::Folder("~/docs".into())]),
+    );
+    reg.add_room("테스트방", f.a.clone());
+    let m = serve_mcp(reg, 0).await.unwrap();
+    let c = user(&m).await;
+    let send = |att: String| call(&c, "send_request", serde_json::json!({"room": "테스트방", "to": "proj", "kind": "code", "body": "b", "attachments": [att]}));
+
+    for bad in ["~/.aws/credentials".to_string(), "~/notes.txt".into(), "/no/such/file".into(), home.join("docs").display().to_string()] {
+        let err = send(bad.clone()).await.unwrap_err();
+        assert!(err.contains("첨부 파일"), "{bad}: {err}");
+    }
+    assert!(f.a.list_tasks(None, None).await.unwrap().is_empty(), "a refused attachment creates no task");
+
+    let r = json(&send("~/docs/spec.txt".into()).await.unwrap());
+    let view = f.a.task(&TaskId(r["task_id"].as_str().unwrap().to_string())).await.unwrap();
+    assert_eq!(view.attachments.len(), 1);
+}
+
+#[tokio::test]
+async fn runner_session_downloads_into_its_own_folder() {
+    let f = Fixture::new().await;
+    let t = f.claimed_task("고쳐줘").await;
+    let src = f.downloads.parent().unwrap().join("in.txt");
+    std::fs::write(&src, "입력").unwrap();
+    let art = f.a.upload_artifact_file(None, &src).await.unwrap();
+
+    let work = tempfile::tempdir().unwrap();
+    let in_dir = work.path().join("agent-room-in");
+    let secret = f.b_reg.register_runner_session_in(&t, mcp::RunnerSide::Claimer, Some(in_dir.clone()));
+    let c = connect(&f.b_mcp, &[("x-agent-session", format!("runner:{t}:{secret}"))], None).await;
+    let p = text(&call(&c, "download_artifact", serde_json::json!({"room": "테스트방", "artifact_id": art.as_str()})).await.unwrap());
+    assert!(Path::new(&p).starts_with(&in_dir), "{p}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "입력");
+
+    // A user session keeps the shared download folder.
+    let u = user(&f.b_mcp).await;
+    let p = text(&call(&u, "download_artifact", serde_json::json!({"room": "테스트방", "artifact_id": art.as_str()})).await.unwrap());
+    assert!(Path::new(&p).starts_with(&f.downloads), "{p}");
+}

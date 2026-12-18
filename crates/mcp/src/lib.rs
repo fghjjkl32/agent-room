@@ -38,7 +38,9 @@ pub enum RunnerSide {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Session {
     User,
-    Runner { task_id: TaskId, side: RunnerSide },
+    /// `download_dir`: where this run's `download_artifact` saves (`<run workdir>/agent-room-in`);
+    /// `None` → the registry's download folder.
+    Runner { task_id: TaskId, side: RunnerSide, download_dir: Option<PathBuf> },
 }
 
 #[derive(Clone)]
@@ -51,6 +53,7 @@ struct RoomEntry {
 struct RunnerReg {
     task_id: TaskId,
     side: RunnerSide,
+    download_dir: Option<PathBuf>,
 }
 
 /// The rooms this PC has joined plus the local MCP credentials. Shared by the MCP server and the
@@ -61,6 +64,9 @@ pub struct RoomRegistry {
     runners: RwLock<HashMap<String, RunnerReg>>,
     default_agents: RwLock<HashMap<RoomId, proto::AgentId>>,
     download_dir: PathBuf,
+    agent_room_home: PathBuf,
+    user_home: PathBuf,
+    access_rules: Vec<proto::ScopeRule>,
 }
 
 impl RoomRegistry {
@@ -73,7 +79,35 @@ impl RoomRegistry {
             runners: RwLock::default(),
             default_agents: RwLock::default(),
             download_dir: default_download_dir(),
+            agent_room_home: member::agent_room_home(None),
+            user_home: user_home_dir(),
+            access_rules: vec![],
         }
+    }
+
+    /// Agent Room home; `send_request` never uploads files from inside it. Default:
+    /// `member::agent_room_home(None)`.
+    pub fn with_agent_room_home(mut self, dir: impl Into<PathBuf>) -> RoomRegistry {
+        self.agent_room_home = dir.into();
+        self
+    }
+
+    /// The user's home (`~`): attachments under it may not sit in a hidden folder. Default `$HOME`.
+    pub fn with_user_home(mut self, dir: impl Into<PathBuf>) -> RoomRegistry {
+        self.user_home = dir.into();
+        self
+    }
+
+    /// Member `[access] allow` rules. When any folder rule is present, attachments must be inside
+    /// one of those folders (repo rules are ignored here).
+    pub fn with_access_rules(mut self, rules: Vec<proto::ScopeRule>) -> RoomRegistry {
+        self.access_rules = rules;
+        self
+    }
+
+    /// Checks a local file named in `send_request` attachments (see [`check_attachment`]).
+    pub fn check_attachment(&self, path: &str) -> Result<PathBuf, String> {
+        check_attachment(path, &self.agent_room_home, &self.user_home, &self.access_rules)
     }
 
     pub fn with_download_dir(mut self, dir: impl Into<PathBuf>) -> RoomRegistry {
@@ -128,8 +162,15 @@ impl RoomRegistry {
     }
 
     pub fn register_runner_session_as(&self, task_id: &TaskId, side: RunnerSide) -> String {
+        self.register_runner_session_in(task_id, side, None)
+    }
+
+    /// Like [`Self::register_runner_session_as`], with this run's download folder: its
+    /// `download_artifact` saves there (the run's `<workdir>/agent-room-in`, so the AI can read
+    /// what it downloaded without leaving its workdir). The caller creates the folder.
+    pub fn register_runner_session_in(&self, task_id: &TaskId, side: RunnerSide, download_dir: Option<PathBuf>) -> String {
         let secret = random_hex();
-        self.runners.write().unwrap().insert(secret.clone(), RunnerReg { task_id: task_id.clone(), side });
+        self.runners.write().unwrap().insert(secret.clone(), RunnerReg { task_id: task_id.clone(), side, download_dir });
         secret
     }
 
@@ -144,7 +185,7 @@ impl RoomRegistry {
             let (task, secret) = s.strip_prefix("runner:")?.rsplit_once(':')?;
             let runners = self.runners.read().unwrap();
             let reg = runners.get(secret)?;
-            return (reg.task_id.as_str() == task).then(|| Session::Runner { task_id: reg.task_id.clone(), side: reg.side });
+            return (reg.task_id.as_str() == task).then(|| Session::Runner { task_id: reg.task_id.clone(), side: reg.side, download_dir: reg.download_dir.clone() });
         }
         let token = authorization?.strip_prefix("Bearer ")?;
         constant_time_eq(token.as_bytes(), self.user_token.as_bytes()).then_some(Session::User)
@@ -158,8 +199,66 @@ pub fn runner_session_header(task_id: &TaskId, secret: &str) -> String {
 
 /// `~/AgentRoom/받은 파일`.
 pub fn default_download_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
-    home.join("AgentRoom").join("받은 파일")
+    user_home_dir().join("AgentRoom").join("받은 파일")
+}
+
+fn user_home_dir() -> PathBuf {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default()
+}
+
+fn canonical_or_same(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Validates a local file a user session wants to upload with `send_request` and returns its
+/// canonical path. `path` must start with `/` or `~/`. Refused (Korean error):
+/// - a symlink (checked on the given path), or anything that is not a regular file;
+/// - anything inside the Agent Room home (`agent_room_home`, canonicalized);
+/// - anything below `user_home` with a hidden component (`.ssh`, `.aws`, `.config`, ...);
+/// - when `folders` holds folder rules (repo rules are ignored): anything outside all of them.
+pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, folders: &[proto::ScopeRule]) -> Result<PathBuf, String> {
+    let given = if path == "~" {
+        user_home.to_path_buf()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        user_home.join(rest)
+    } else if path.starts_with('/') {
+        PathBuf::from(path)
+    } else {
+        return Err(format!("첨부 파일 '{path}' 는 / 나 ~/ 로 시작하는 절대 경로여야 합니다."));
+    };
+    let not_file = || format!("첨부 파일 '{path}' 을 찾을 수 없거나 일반 파일이 아닙니다.");
+    let meta = std::fs::symlink_metadata(&given).map_err(|_| not_file())?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("첨부 파일 '{path}' 은 심볼릭 링크라서 보낼 수 없습니다. 실제 파일 경로를 적어 주세요."));
+    }
+    let canonical = given.canonicalize().map_err(|_| not_file())?;
+    if !std::fs::metadata(&canonical).map(|m| m.is_file()).unwrap_or(false) {
+        return Err(not_file());
+    }
+    let refused = || format!("첨부 파일 '{path}' 은 보낼 수 없는 위치에 있습니다 (Agent Room 저장 폴더, 홈의 숨김 폴더, 내 작업 범위 밖).");
+    if canonical.starts_with(canonical_or_same(agent_room_home)) || canonical.starts_with(agent_room_home) {
+        return Err(refused());
+    }
+    let home = canonical_or_same(user_home);
+    if let Ok(rest) = canonical.strip_prefix(&home) {
+        if rest.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
+            return Err(refused());
+        }
+    }
+    let folders: Vec<PathBuf> = folders
+        .iter()
+        .filter_map(|r| match r {
+            proto::ScopeRule::Folder(f) => Some(match f.strip_prefix('~') {
+                Some(rest) => user_home.join(rest.trim_start_matches('/')),
+                None => PathBuf::from(f),
+            }),
+            proto::ScopeRule::Repo(_) => None,
+        })
+        .collect();
+    if !folders.is_empty() && !folders.iter().any(|dir| canonical.starts_with(canonical_or_same(dir))) {
+        return Err(refused());
+    }
+    Ok(canonical)
 }
 
 /// Reads `<home>/mcp-token`, creating it (random, mode 0600) if missing. `home` is the Agent
@@ -282,6 +381,63 @@ mod tests {
         }
     }
 
+    /// `home/` (user home) holding `ar/` (agent-room home), `.ssh/id`, `docs/a.txt`, `work/b.txt`,
+    /// a symlink `docs/link -> .ssh/id`, and `outside/c.txt` next to home.
+    fn attach_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let ar = home.join("ar");
+        for d in [ar.clone(), home.join(".ssh"), home.join("docs"), home.join("work"), root.join("outside")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for f in [ar.join("mcp-token"), home.join(".ssh/id"), home.join("docs/a.txt"), home.join("work/b.txt"), root.join("outside/c.txt")] {
+            std::fs::write(f, "x").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(home.join(".ssh/id"), home.join("docs/link")).unwrap();
+        (t, home, ar)
+    }
+
+    #[test]
+    fn attachment_accepts_plain_files() {
+        let (_t, home, ar) = attach_fixture();
+        let p = home.join("docs/a.txt");
+        assert_eq!(check_attachment(p.to_str().unwrap(), &ar, &home, &[]).unwrap(), p);
+        assert_eq!(check_attachment("~/docs/a.txt", &ar, &home, &[]).unwrap(), p);
+        let rules = [proto::ScopeRule::Folder("~/docs".into()), proto::ScopeRule::Repo("github.com/o/*".into())];
+        assert_eq!(check_attachment("~/docs/a.txt", &ar, &home, &rules).unwrap(), p);
+    }
+
+    #[test]
+    fn attachment_refusals() {
+        let (_t, home, ar) = attach_fixture();
+        let s = |p: &Path| p.to_str().unwrap().to_string();
+        // Inside the agent-room home.
+        assert!(check_attachment(&s(&ar.join("mcp-token")), &ar, &home, &[]).is_err());
+        // Hidden folder under the user home (also through `..`).
+        assert!(check_attachment("~/.ssh/id", &ar, &home, &[]).is_err());
+        assert!(check_attachment(&format!("{}/docs/../.ssh/id", home.display()), &ar, &home, &[]).is_err());
+        // A symlink, even to an allowed place.
+        #[cfg(unix)]
+        assert!(check_attachment("~/docs/link", &ar, &home, &[]).unwrap_err().contains("심볼릭"));
+        // Directories and missing files.
+        assert!(check_attachment("~/docs", &ar, &home, &[]).is_err());
+        assert!(check_attachment("~/docs/none.txt", &ar, &home, &[]).is_err());
+        assert!(check_attachment("~", &ar, &home, &[]).is_err());
+        // Outside every [access] folder rule.
+        let rules = [proto::ScopeRule::Folder("~/docs".into())];
+        assert!(check_attachment("~/work/b.txt", &ar, &home, &rules).is_err());
+        let outside = home.parent().unwrap().join("outside/c.txt");
+        assert!(check_attachment(&s(&outside), &ar, &home, &rules).is_err());
+        // Without folder rules a file outside the home is fine.
+        assert!(check_attachment(&s(&outside), &ar, &home, &[]).is_ok());
+        // Only repo rules: no folder limit.
+        assert!(check_attachment("~/work/b.txt", &ar, &home, &[proto::ScopeRule::Repo("github.com/o/r".into())]).is_ok());
+        // Not a path at all.
+        assert!(check_attachment("~other/x", &ar, &home, &[]).is_err());
+    }
+
     #[test]
     fn authenticate_sessions() {
         let reg = RoomRegistry::new("tok");
@@ -292,7 +448,12 @@ mod tests {
         let t = TaskId("T1".into());
         let s = reg.register_runner_session_as(&t, RunnerSide::Requester);
         let hdr = runner_session_header(&t, &s);
-        assert_eq!(reg.authenticate(None, Some(&hdr)), Some(Session::Runner { task_id: t.clone(), side: RunnerSide::Requester }));
+        assert_eq!(reg.authenticate(None, Some(&hdr)), Some(Session::Runner { task_id: t.clone(), side: RunnerSide::Requester, download_dir: None }));
+        let s2 = reg.register_runner_session_in(&t, RunnerSide::Claimer, Some("/w/agent-room-in".into()));
+        assert_eq!(
+            reg.authenticate(None, Some(&runner_session_header(&t, &s2))),
+            Some(Session::Runner { task_id: t.clone(), side: RunnerSide::Claimer, download_dir: Some("/w/agent-room-in".into()) })
+        );
         // A runner header never falls back to the user token.
         assert_eq!(reg.authenticate(Some("Bearer tok"), Some("runner:T1:bad")), None);
         assert_eq!(reg.authenticate(None, Some(&format!("runner:T2:{s}"))), None);

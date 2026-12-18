@@ -38,6 +38,15 @@ pub fn user_home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// Makes the Agent Room home absolute (canonical when it exists): a relative `--home` or
+/// `AGENT_ROOM_HOME` would make the runner's path deny rules for Claude match nothing.
+pub fn absolute_home(home: &Path) -> std::io::Result<PathBuf> {
+    match home.canonicalize() {
+        Ok(p) => Ok(p),
+        Err(_) => std::path::absolute(home),
+    }
+}
+
 /// Token storage for this machine: the OS keychain, or files under `<home>/tokens` (0600) when
 /// `AGENT_ROOM_TOKENS=file` (machines without a usable keychain). The folder name matters: the
 /// runner's Claude deny rules cover `<home>/tokens/**` (R24a).
@@ -219,7 +228,7 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
     }
 
     let token = load_or_create_mcp_token(&opts.home).context("로컬 MCP 토큰을 만들지 못했습니다")?;
-    let mut registry = RoomRegistry::new(token.clone());
+    let mut registry = RoomRegistry::new(token.clone()).with_agent_room_home(&opts.home).with_user_home(&opts.user_home).with_access_rules(cfg.access_rules());
     if let Some(d) = &opts.download_dir {
         registry = registry.with_download_dir(d.clone());
     }
@@ -482,6 +491,20 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_is_made_absolute() {
+        let cwd = std::env::current_dir().unwrap();
+        let missing = absolute_home(Path::new("no-such-agent-room-home")).unwrap();
+        assert!(missing.is_absolute());
+        assert_eq!(missing, cwd.join("no-such-agent-room-home"));
+        let dir = tempfile::tempdir().unwrap();
+        let rel = Path::new(dir.path()).join("x").join("..");
+        std::fs::create_dir_all(dir.path().join("x")).unwrap();
+        assert_eq!(absolute_home(&rel).unwrap(), dir.path().canonicalize().unwrap());
+        // `.` resolves to the current folder, never stays relative.
+        assert_eq!(absolute_home(Path::new(".")).unwrap(), cwd.canonicalize().unwrap());
+    }
 
     #[test]
     fn lan_ip_skips_loopback_and_public() {
