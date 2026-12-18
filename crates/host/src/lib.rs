@@ -1,1 +1,150 @@
+pub mod api;
 pub mod store;
+pub mod tls;
+
+use anyhow::{Context, Result};
+use axum_server::tls_rustls::RustlsConfig;
+use axum_server::Handle;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use proto::{Autonomy, Event, Invite, MemberId, RoomId};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use store::Store;
+use tokio::sync::broadcast;
+
+/// Invites stay valid for a day.
+const INVITE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone)]
+pub struct HostConfig {
+    pub data_dir: PathBuf,
+    pub bind: SocketAddr,
+    pub room_name: String,
+    pub room_max: Autonomy,
+    pub thread_cap: u32,
+}
+
+impl HostConfig {
+    /// Defaults: room max `A`, thread cap 20.
+    pub fn new(data_dir: PathBuf, bind: SocketAddr, room_name: String) -> Self {
+        Self { data_dir, bind, room_name, room_max: Autonomy::A, thread_cap: 20 }
+    }
+}
+
+/// Shared server state. Handlers and the owner API both go through it.
+pub struct HostState {
+    pub(crate) store: Mutex<Store>,
+    pub(crate) room_id: RoomId,
+    pub(crate) room_name: String,
+    pub(crate) room_max: Autonomy,
+    pub(crate) events: broadcast::Sender<Event>,
+    /// Freshly issued tokens, held in memory until the member's next poll collects them.
+    pub(crate) undelivered: Mutex<HashMap<MemberId, String>>,
+    addr: SocketAddr,
+    fingerprint: [u8; 32],
+}
+
+pub struct HostHandle {
+    pub addr: SocketAddr,
+    pub fingerprint: [u8; 32],
+    state: Arc<HostState>,
+    control: Handle<SocketAddr>,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub(crate) fn sha256_hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 32 random bytes, base64url.
+pub(crate) fn random_secret() -> String {
+    let mut b = [0u8; 32];
+    rand::fill(&mut b[..]);
+    URL_SAFE_NO_PAD.encode(b)
+}
+
+pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
+    std::fs::create_dir_all(&cfg.data_dir)?;
+    let (tls_cfg, fingerprint) = tls::load_or_create_cert(&cfg.data_dir)?;
+    let mut store = Store::open(&cfg.data_dir.join("host.db"))?;
+    let room = store.ensure_room(&cfg.room_name, cfg.room_max, cfg.thread_cap, now_ms())?;
+
+    let listener = std::net::TcpListener::bind(cfg.bind).with_context(|| format!("bind {}", cfg.bind))?;
+    listener.set_nonblocking(true)?;
+    let addr = listener.local_addr()?;
+
+    let (events, _) = broadcast::channel(256);
+    let state = Arc::new(HostState {
+        store: Mutex::new(store),
+        room_id: room.id,
+        room_name: room.name,
+        room_max: room.room_max,
+        events,
+        undelivered: Mutex::new(HashMap::new()),
+        addr,
+        fingerprint,
+    });
+
+    let control = Handle::new();
+    let server = axum_server::from_tcp_rustls(listener, RustlsConfig::from_config(Arc::new(tls_cfg)))?
+        .handle(control.clone());
+    let app = api::router(state.clone());
+    let task = tokio::spawn(async move { server.serve(app.into_make_service()).await });
+    control.listening().await.context("server failed to start listening")?;
+
+    Ok(HostHandle { addr, fingerprint, state, control, task })
+}
+
+impl HostHandle {
+    /// Subscribes to the host's event bus.
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.state.events.subscribe()
+    }
+
+    /// Creates a single-use invite pointing at this host's bound address.
+    pub fn create_invite(&self) -> Invite {
+        let secret = random_secret();
+        let now = now_ms();
+        self.state
+            .store
+            .lock()
+            .unwrap()
+            .insert_invite(&self.state.room_id, &sha256_hex(&secret), now, now + INVITE_TTL_MS)
+            .expect("insert invite");
+        Invite {
+            addr: self.state.addr.ip(),
+            port: self.state.addr.port(),
+            secret,
+            fingerprint: self.state.fingerprint,
+            room_name: self.state.room_name.clone(),
+        }
+    }
+
+    /// Approves a pending member and issues their bearer token (delivered on their next poll).
+    pub fn approve(&self, member: &MemberId) -> Result<()> {
+        let token = random_secret();
+        self.state.store.lock().unwrap().approve_member(member, &sha256_hex(&token), now_ms())?;
+        self.state.undelivered.lock().unwrap().insert(member.clone(), token);
+        Ok(())
+    }
+
+    pub fn reject(&self, member: &MemberId) -> Result<()> {
+        self.state.store.lock().unwrap().reject_member(member, now_ms())
+    }
+
+    /// Stops the server and waits for it to finish.
+    pub async fn shutdown(self) {
+        self.control.shutdown();
+        let _ = self.task.await;
+    }
+}

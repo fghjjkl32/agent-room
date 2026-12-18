@@ -1,0 +1,135 @@
+mod common;
+
+use common::{pinned_client, start, url};
+use proto::MemberId;
+use serde_json::{json, Value};
+
+async fn join(c: &reqwest::Client, h: &host::HostHandle, secret: &str) -> reqwest::Response {
+    c.post(url(h, "/v1/join")).json(&json!({"secret": secret, "member_name": "민수"})).send().await.unwrap()
+}
+
+#[tokio::test]
+async fn join_requires_approval_then_issues_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let c = pinned_client(h.fingerprint);
+    let mut events = h.subscribe();
+    let inv = h.create_invite();
+    assert_eq!(inv.port, h.addr.port());
+    assert_eq!(inv.fingerprint, h.fingerprint);
+
+    let r = join(&c, &h, &inv.secret).await;
+    assert_eq!(r.status(), 202);
+    let body: Value = r.json().await.unwrap();
+    let member_id = MemberId(body["member_id"].as_str().unwrap().to_string());
+    let poll = body["poll_token"].as_str().unwrap().to_string();
+    assert!(matches!(events.recv().await.unwrap(), proto::Event::MemberPending { .. }));
+
+    let poll_url = url(&h, &format!("/v1/join/{member_id}?poll_token={poll}"));
+    let st: Value = c.get(&poll_url).send().await.unwrap().json().await.unwrap();
+    assert_eq!(st["status"], "pending");
+    assert!(st.get("token").is_none());
+
+    h.approve(&member_id).unwrap();
+    let st: Value = c.get(&poll_url).send().await.unwrap().json().await.unwrap();
+    assert_eq!(st["status"], "approved");
+    let token = st["token"].as_str().unwrap().to_string();
+
+    let room = c.get(url(&h, "/v1/room")).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(room.status(), 200);
+    let room: Value = room.json().await.unwrap();
+    assert_eq!(room["name"], "테스트방");
+
+    // No or wrong token is rejected.
+    assert_eq!(c.get(url(&h, "/v1/room")).send().await.unwrap().status(), 401);
+    assert_eq!(c.get(url(&h, "/v1/room")).bearer_auth("nope").send().await.unwrap().status(), 401);
+    // Wrong poll token reveals nothing.
+    let bad = url(&h, &format!("/v1/join/{member_id}?poll_token=wrong"));
+    assert_eq!(c.get(&bad).send().await.unwrap().status(), 403);
+}
+
+#[tokio::test]
+async fn rejected_member_gets_no_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let c = pinned_client(h.fingerprint);
+    let inv = h.create_invite();
+    let body: Value = join(&c, &h, &inv.secret).await.json().await.unwrap();
+    let member_id = MemberId(body["member_id"].as_str().unwrap().to_string());
+    h.reject(&member_id).unwrap();
+    let poll_url = url(&h, &format!("/v1/join/{member_id}?poll_token={}", body["poll_token"].as_str().unwrap()));
+    let st: Value = c.get(&poll_url).send().await.unwrap().json().await.unwrap();
+    assert_eq!(st["status"], "rejected");
+    assert!(st.get("token").is_none());
+    assert!(h.approve(&member_id).is_err());
+}
+
+#[tokio::test]
+async fn invite_is_single_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let c = pinned_client(h.fingerprint);
+    let inv = h.create_invite();
+    assert_eq!(join(&c, &h, &inv.secret).await.status(), 202);
+    let second = join(&c, &h, &inv.secret).await;
+    assert_eq!(second.status(), 410);
+    let b: Value = second.json().await.unwrap();
+    assert_eq!(b["error"], "invite_used");
+}
+
+#[tokio::test]
+async fn forged_secret_creates_no_pending_member() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let c = pinned_client(h.fingerprint);
+    let r = join(&c, &h, "forged").await;
+    assert_eq!(r.status(), 403);
+    let b: Value = r.json().await.unwrap();
+    assert_eq!(b["error"], "invite_invalid");
+    let db = rusqlite::Connection::open(dir.path().join("host.db")).unwrap();
+    let n: i64 = db.query_row("SELECT COUNT(*) FROM members", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn secrets_and_tokens_are_not_stored_in_plaintext() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let c = pinned_client(h.fingerprint);
+    let inv = h.create_invite();
+    let body: Value = join(&c, &h, &inv.secret).await.json().await.unwrap();
+    let member_id = MemberId(body["member_id"].as_str().unwrap().to_string());
+    h.approve(&member_id).unwrap();
+    let poll_url = url(&h, &format!("/v1/join/{member_id}?poll_token={}", body["poll_token"].as_str().unwrap()));
+    let st: Value = c.get(&poll_url).send().await.unwrap().json().await.unwrap();
+    let token = st["token"].as_str().unwrap().to_string();
+    // The token is delivered once only.
+    let again: Value = c.get(&poll_url).send().await.unwrap().json().await.unwrap();
+    assert!(again.get("token").is_none());
+
+    let db = rusqlite::Connection::open(dir.path().join("host.db")).unwrap();
+    let dump: String = db
+        .query_row(
+            "SELECT (SELECT group_concat(code_hash) FROM invites) || (SELECT group_concat(token_hash || poll_hash) FROM members)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!dump.contains(&inv.secret) && !dump.contains(&token));
+}
+
+#[tokio::test]
+async fn fingerprint_stable_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let h1 = start(dir.path()).await;
+    let fp1 = h1.fingerprint;
+    h1.shutdown().await;
+    let h2 = start(dir.path()).await;
+    assert_eq!(fp1, h2.fingerprint);
+    // A client pinned to the old fingerprint still connects.
+    let c = pinned_client(fp1);
+    assert_eq!(c.get(url(&h2, "/v1/room")).send().await.unwrap().status(), 401);
+    // A client pinned to anything else does not.
+    let other = pinned_client([0u8; 32]);
+    assert!(other.get(url(&h2, "/v1/room")).send().await.is_err());
+}
