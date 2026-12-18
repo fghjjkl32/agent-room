@@ -1,4 +1,4 @@
-//! The 7 MCP tools. Results are JSON text; problems the AI should read (unknown room, host
+//! The 13 MCP tools. Results are JSON text; problems the AI should read (unknown room, host
 //! refusals, ...) come back as tool errors with Korean text.
 
 use crate::{RoomRegistry, RunnerSide, Session};
@@ -17,11 +17,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Tools a user session sees.
-pub const TOOLS_USER: [&str; 7] = ["list_rooms", "list_agents", "send_request", "get_thread", "reply", "wait_for_update", "download_artifact"];
+pub const TOOLS_USER: [&str; 13] = [
+    "list_rooms",
+    "list_agents",
+    "send_request",
+    "get_thread",
+    "reply",
+    "wait_for_update",
+    "download_artifact",
+    "list_workspaces",
+    "get_workspace",
+    "workspace_request",
+    "workspace_post",
+    "workspace_cancel",
+    "wait_for_workspace",
+];
 /// Tools a runner session sees (R22).
 pub const TOOLS_RUNNER: [&str; 4] = ["get_thread", "reply", "wait_for_update", "download_artifact"];
 
 const MAX_WAIT_SECS: u64 = 600;
+/// `include_diff` returns the patch text up to this size.
+const MAX_DIFF_BYTES: u64 = 512 * 1024;
 const POLL_EVERY: Duration = Duration::from_secs(2);
 
 type Parts = Extension<http::request::Parts>;
@@ -85,6 +101,54 @@ pub struct DownloadArgs {
     /// Room name or id.
     room: String,
     artifact_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetWorkspaceArgs {
+    /// Room name or id.
+    room: String,
+    workspace_id: String,
+    /// Also return the cumulative patch text (up to 512 KB; larger ones are left to download_artifact).
+    include_diff: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WorkspaceRequestArgs {
+    /// Room name or id.
+    room: String,
+    workspace_id: String,
+    /// What the workspace's AI should do.
+    body: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WorkspacePostArgs {
+    /// Room name or id.
+    room: String,
+    workspace_id: String,
+    body: String,
+    /// Id of the AI question this answers; leave out for a plain chat message.
+    reply_to: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WorkspaceCancelArgs {
+    /// Room name or id.
+    room: String,
+    workspace_id: String,
+    /// A queued request (item) id. Yours, or anyone's if you own the workspace.
+    item_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WaitWorkspaceArgs {
+    /// Room name or id.
+    room: String,
+    workspace_id: String,
+    /// Return once the workspace's seq is greater than this.
+    after_seq: u64,
+    /// Seconds to wait (default and maximum 600).
+    timeout_secs: Option<u64>,
 }
 
 /// One MCP session's handler. The session kind is read per request from the HTTP request
@@ -164,7 +228,7 @@ macro_rules! tri {
 
 impl McpServer {
     pub fn new(reg: Arc<RoomRegistry>) -> McpServer {
-        McpServer { reg, tool_router: Self::tool_router() }
+        McpServer { reg, tool_router: Self::tool_router() + Self::workspace_router() }
     }
 
     fn room(&self, name_or_id: &str) -> Result<(String, RoomClient), String> {
@@ -375,6 +439,110 @@ impl McpServer {
         };
         let path = tri!(client.download_artifact_into(&ArtifactId(a.artifact_id), &dir).await);
         Ok(CallToolResult::success(vec![ContentBlock::text(path.display().to_string())]))
+    }
+}
+
+#[tool_router(router = workspace_router)]
+impl McpServer {
+    #[tool(description = "List the shared workspaces you take part in, in a room (공동 작업 공간 목록).")]
+    async fn list_workspaces(&self, Parameters(a): Parameters<RoomArgs>) -> ToolResult {
+        let (_, client) = match self.room(&a.room) {
+            Ok(r) => r,
+            Err(m) => return fail(m),
+        };
+        let list = tri!(client.workspaces().await);
+        ok_json(serde_json::to_value(list).unwrap_or_default())
+    }
+
+    #[tool(description = "Read the shared workspace state: queue, live worklog, cumulative changes and conversation (공동 작업 공간 보기). With include_diff the cumulative patch text is returned as {\"snapshot\", \"diff\"}; over 512 KB it is left out (diff_too_large) and download_artifact fetches it.")]
+    async fn get_workspace(&self, Parameters(a): Parameters<GetWorkspaceArgs>) -> ToolResult {
+        let (_, client) = match self.room(&a.room) {
+            Ok(r) => r,
+            Err(m) => return fail(m),
+        };
+        let id = WorkspaceId(a.workspace_id);
+        let raw = tri!(client.workspace_raw(&id).await);
+        let snapshot: serde_json::Value = match serde_json::from_slice(&raw) {
+            Ok(v) => v,
+            Err(e) => return fail(format!("방 서버의 응답을 읽지 못했습니다: {e}")),
+        };
+        if a.include_diff != Some(true) {
+            return ok_json(snapshot);
+        }
+        let artifact = snapshot.pointer("/changes/patch_artifact_id").and_then(|v| v.as_str()).map(|s| ArtifactId(s.to_string()));
+        let Some(artifact) = artifact else {
+            return ok_json(serde_json::json!({"snapshot": snapshot, "diff": ""}));
+        };
+        let dir = tempfile::tempdir().map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let path = dir.path().join("changes.patch");
+        let size = tri!(client.download_artifact(&artifact, &path).await);
+        if size > MAX_DIFF_BYTES {
+            return ok_json(serde_json::json!({
+                "snapshot": snapshot,
+                "diff_too_large": true,
+                "hint": format!("diff 가 512 KB 를 넘습니다. download_artifact 로 artifact_id {artifact} 를 받아 파일로 읽어 주세요."),
+            }));
+        }
+        let bytes = tokio::fs::read(&path).await.map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        ok_json(serde_json::json!({"snapshot": snapshot, "diff": String::from_utf8_lossy(&bytes)}))
+    }
+
+    #[tool(description = "Add a request to the shared workspace queue; the owner's AI runs it in order. Returns the queued item (공동 작업 공간에 요청 보내기).")]
+    async fn workspace_request(&self, Parameters(a): Parameters<WorkspaceRequestArgs>) -> ToolResult {
+        let (_, client) = match self.room(&a.room) {
+            Ok(r) => r,
+            Err(m) => return fail(m),
+        };
+        let item = tri!(client.workspace_request(&WorkspaceId(a.workspace_id), &a.body).await);
+        ok_json(serde_json::to_value(item).unwrap_or_default())
+    }
+
+    #[tool(description = "Post a message in the shared workspace conversation; with reply_to it answers an AI question (공동 대화에 글 남기기).")]
+    async fn workspace_post(&self, Parameters(a): Parameters<WorkspacePostArgs>) -> ToolResult {
+        let (_, client) = match self.room(&a.room) {
+            Ok(r) => r,
+            Err(m) => return fail(m),
+        };
+        let post = WorkspacePost { body: a.body, reply_to: a.reply_to.map(MessageId) };
+        let msg = tri!(client.workspace_post(&WorkspaceId(a.workspace_id), &post).await);
+        ok_json(serde_json::to_value(msg).unwrap_or_default())
+    }
+
+    #[tool(description = "Cancel a queued request: your own, or anyone's if you own the workspace (공동 작업 요청 취소).")]
+    async fn workspace_cancel(&self, Parameters(a): Parameters<WorkspaceCancelArgs>) -> ToolResult {
+        let (_, client) = match self.room(&a.room) {
+            Ok(r) => r,
+            Err(m) => return fail(m),
+        };
+        tri!(client.workspace_cancel(&WorkspaceId(a.workspace_id), &TaskId(a.item_id)).await);
+        ok_json(serde_json::json!({}))
+    }
+
+    #[tool(description = "Wait (at most timeout_secs, ≤ 600) until the shared workspace's seq passes after_seq; returns the new state, or {\"timeout\": true, \"seq\": n} (공동 작업 공간 새 소식 기다리기).")]
+    async fn wait_for_workspace(&self, Parameters(a): Parameters<WaitWorkspaceArgs>) -> ToolResult {
+        let (_, client) = match self.room(&a.room) {
+            Ok(r) => r,
+            Err(m) => return fail(m),
+        };
+        let id = WorkspaceId(a.workspace_id);
+        let secs = a.timeout_secs.unwrap_or(MAX_WAIT_SECS).min(MAX_WAIT_SECS);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+        loop {
+            let raw = tri!(client.workspace_raw(&id).await);
+            let snapshot: serde_json::Value = match serde_json::from_slice(&raw) {
+                Ok(v) => v,
+                Err(e) => return fail(format!("방 서버의 응답을 읽지 못했습니다: {e}")),
+            };
+            let seq = snapshot["seq"].as_u64().unwrap_or(0);
+            if seq > a.after_seq {
+                return ok_json(snapshot);
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return ok_json(serde_json::json!({"timeout": true, "seq": seq}));
+            }
+            tokio::time::sleep(POLL_EVERY.min(deadline - now)).await;
+        }
     }
 }
 

@@ -148,12 +148,26 @@ async fn tool_names(c: &Client) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn user_session_lists_seven_tools() {
+async fn user_session_lists_workspace_tools_runner_does_not() {
     let f = Fixture::new().await;
     let c = user(&f.a_mcp).await;
     assert_eq!(
         tool_names(&c).await,
-        ["download_artifact", "get_thread", "list_agents", "list_rooms", "reply", "send_request", "wait_for_update"]
+        [
+            "download_artifact",
+            "get_thread",
+            "get_workspace",
+            "list_agents",
+            "list_rooms",
+            "list_workspaces",
+            "reply",
+            "send_request",
+            "wait_for_update",
+            "wait_for_workspace",
+            "workspace_cancel",
+            "workspace_post",
+            "workspace_request"
+        ]
     );
     let rooms = json(&call(&c, "list_rooms", serde_json::json!({})).await.unwrap());
     assert_eq!(rooms[0]["name"], "테스트방");
@@ -430,4 +444,140 @@ fn attachments_from_personal_folders_need_an_access_rule() {
     // The owner chose a folder under Documents: files there may be sent.
     let rules = vec![ScopeRule::Folder("~/Documents".into())];
     assert!(mcp::check_attachment("~/Documents/memo.txt", &ar, &home, &rules).is_ok());
+}
+
+// ---- shared workspaces ----
+
+/// Owner "주인" (agent "coder" with code capability "web") and participant "참여자", each with a
+/// local MCP server.
+struct Ws {
+    _dirs: Vec<tempfile::TempDir>,
+    _host: HostHandle,
+    owner: RoomClient,
+    part: RoomClient,
+    part_mcp: McpHandle,
+    id: WorkspaceId,
+    agent: AgentId,
+}
+
+impl Ws {
+    async fn new() -> Ws {
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let h = start(dir.path()).await;
+        let owner = join(&h, home.path(), "주인").await;
+        let part = join(&h, home.path(), "참여자").await;
+        let mut web = cap("web");
+        web.repo = Some("github.com/o/web".into());
+        owner.register_agents(&[reg("coder", vec![web])]).await.unwrap();
+        let agent = owner.agents().await.unwrap().into_iter().find(|a| a.name == "coder").unwrap().id;
+        let snap = owner.create_workspace(&NewWorkspace { agent_id: agent.clone(), capability: "web".into(), title: "결제 화면".into(), members: vec![part.member_id().clone()] }).await.unwrap();
+        let reg = Arc::new(RoomRegistry::new(USER_TOKEN));
+        reg.add_room("테스트방", part.clone());
+        let part_mcp = serve_mcp(reg, 0).await.unwrap();
+        Ws { _dirs: vec![dir, home], _host: h, owner, part, part_mcp, id: snap.id, agent }
+    }
+
+    /// The owner runs the next queued item to the end, uploading `patch` as its changes.
+    async fn run_item(&self, item: &TaskId, patch: Vec<u8>) {
+        let lease = self.owner.claim(item, &self.agent).await.unwrap().lease_id;
+        let art = self.owner.upload_artifact(Some(item), &format!("changes-{}-{item}.patch", self.id), patch).await.unwrap();
+        self.owner.finish(item, TaskState::Done, "완료", &lease).await.unwrap();
+        if self.owner.workspace(&self.id).await.unwrap().base_commit.is_none() {
+            self.owner.workspace_set_base(&self.id, "b0").await.unwrap();
+        }
+        let c = WorkspaceChanges {
+            head: "c1".into(),
+            files: vec![],
+            files_omitted: 0,
+            total_added: 0,
+            total_removed: 0,
+            commits: vec![],
+            patch_artifact_id: Some(art),
+            patch_truncated: false,
+            patch_error: None,
+            after_item: item.clone(),
+            at: 5,
+        };
+        self.owner.workspace_report_changes(&self.id, &c).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn get_workspace_equals_host_snapshot() {
+    let w = Ws::new().await;
+    w.part.workspace_request(&w.id, "하나").await.unwrap();
+    let c = user(&w.part_mcp).await;
+    let r = call(&c, "get_workspace", serde_json::json!({"room": "테스트방", "workspace_id": w.id.as_str()})).await.unwrap();
+    let want: serde_json::Value = serde_json::from_slice(&w.part.workspace_raw(&w.id).await.unwrap()).unwrap();
+    assert_eq!(json(&r), want);
+    let list = json(&call(&c, "list_workspaces", serde_json::json!({"room": "테스트방"})).await.unwrap());
+    assert_eq!(list[0]["id"], w.id.as_str());
+    assert_eq!(list[0]["queue_len"], 1);
+}
+
+#[tokio::test]
+async fn get_workspace_include_diff() {
+    let w = Ws::new().await;
+    let one = w.part.workspace_request(&w.id, "하나").await.unwrap();
+    w.run_item(&one.id, b"diff --git a/x b/x\n".to_vec()).await;
+    let c = user(&w.part_mcp).await;
+    let args = serde_json::json!({"room": "테스트방", "workspace_id": w.id.as_str(), "include_diff": true});
+    let v = json(&call(&c, "get_workspace", args.clone()).await.unwrap());
+    assert_eq!(v["diff"], "diff --git a/x b/x\n");
+    assert_eq!(v["snapshot"]["id"], w.id.as_str());
+
+    let two = w.part.workspace_request(&w.id, "둘").await.unwrap();
+    w.run_item(&two.id, vec![b'a'; 600 * 1024]).await;
+    let v = json(&call(&c, "get_workspace", args).await.unwrap());
+    assert_eq!(v["diff_too_large"], true);
+    assert!(v.get("diff").is_none());
+    assert!(v["hint"].as_str().unwrap().contains("download_artifact"), "{v}");
+    assert!(v["snapshot"]["changes"]["patch_artifact_id"].is_string());
+}
+
+#[tokio::test]
+async fn wait_for_workspace_wakes_and_times_out() {
+    let w = Ws::new().await;
+    let c = user(&w.part_mcp).await;
+    let after = w.part.workspace(&w.id).await.unwrap().seq;
+    let part = w.part.clone();
+    let id = w.id.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        part.workspace_request(&id, "깨워줘").await.unwrap();
+    });
+    let v = json(&call(&c, "wait_for_workspace", serde_json::json!({"room": "테스트방", "workspace_id": w.id.as_str(), "after_seq": after, "timeout_secs": 30})).await.unwrap());
+    assert!(v["seq"].as_u64().unwrap() > after, "{v}");
+    assert_eq!(v["queue"].as_array().unwrap().len(), 1);
+    let seq = v["seq"].as_u64().unwrap();
+    let t = Instant::now();
+    let v = json(&call(&c, "wait_for_workspace", serde_json::json!({"room": "테스트방", "workspace_id": w.id.as_str(), "after_seq": seq, "timeout_secs": 1})).await.unwrap());
+    assert_eq!(v, serde_json::json!({"timeout": true, "seq": seq}));
+    assert!(t.elapsed() < Duration::from_secs(10));
+    // Over the cap is clamped, not refused: an already newer seq returns at once.
+    let v = json(&call(&c, "wait_for_workspace", serde_json::json!({"room": "테스트방", "workspace_id": w.id.as_str(), "after_seq": 0, "timeout_secs": 9999})).await.unwrap());
+    assert_eq!(v["seq"].as_u64().unwrap(), seq);
+}
+
+#[tokio::test]
+async fn workspace_request_and_cancel_via_tools() {
+    let w = Ws::new().await;
+    let c = user(&w.part_mcp).await;
+    let room = serde_json::json!("테스트방");
+    let item = json(&call(&c, "workspace_request", serde_json::json!({"room": room, "workspace_id": w.id.as_str(), "body": "버튼 색"})).await.unwrap());
+    assert_eq!(item["body"], "버튼 색");
+    let msg = json(&call(&c, "workspace_post", serde_json::json!({"room": room, "workspace_id": w.id.as_str(), "body": "안녕하세요"})).await.unwrap());
+    assert_eq!(msg["body"], "안녕하세요");
+    let snap = w.part.workspace(&w.id).await.unwrap();
+    assert_eq!(snap.queue.len(), 1);
+    assert!(snap.conversation.iter().any(|m| m.body == "안녕하세요"));
+    let r = json(&call(&c, "workspace_cancel", serde_json::json!({"room": room, "workspace_id": w.id.as_str(), "item_id": item["id"]})).await.unwrap());
+    assert_eq!(r, serde_json::json!({}));
+    assert!(w.part.workspace(&w.id).await.unwrap().queue.is_empty());
+    // Host refusals come back as tool errors.
+    let err = call(&c, "workspace_post", serde_json::json!({"room": room, "workspace_id": "nope", "body": "x"})).await.unwrap_err();
+    assert!(!err.is_empty());
+    let err = call(&c, "workspace_post", serde_json::json!({"room": room, "workspace_id": w.id.as_str(), "body": "x", "reply_to": "no-such"})).await.unwrap_err();
+    assert!(!err.is_empty());
 }
