@@ -1,0 +1,207 @@
+//! The shell's state and its OS side: the event bridge mapped to IPC events and notifications,
+//! showing and hiding the window, quitting and autostart (spec addendum §4, §6, §7).
+
+use appcore::notify::{Bridge, Notice, UiEvent};
+use appcore::{App, AppError, JoinProgress};
+use serde::Serialize;
+use std::sync::{Arc, Mutex};
+use tauri::async_runtime::Mutex as AsyncMutex;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_notification::NotificationExt;
+
+pub struct Shell {
+    pub app: Arc<App>,
+    bridge: AsyncMutex<Option<Bridge>>,
+    /// Where the last notification points; opened when the app is brought back from the tray.
+    last_notice_route: Mutex<Option<String>>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct MemberPendingPayload {
+    room_id: String,
+    member_id: String,
+    name: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ThreadUpdatedPayload {
+    room_id: String,
+    task_id: String,
+}
+
+#[derive(Serialize, Clone)]
+struct NavigatePayload {
+    route: String,
+}
+
+pub fn emit_navigate(app: &AppHandle, route: String) {
+    let _ = app.emit("navigate", NavigatePayload { route });
+}
+
+fn notice_route(n: &Notice) -> String {
+    match (&n.room, &n.task) {
+        (Some(r), Some(t)) => format!("thread/{}/{}", r.0, t.0),
+        (Some(r), None) => format!("room/{}", r.0),
+        _ => "rooms".into(),
+    }
+}
+
+impl Shell {
+    pub fn new(app: Arc<App>) -> Self {
+        Shell { app, bridge: AsyncMutex::new(None), last_notice_route: Mutex::new(None) }
+    }
+
+    /// Opens the hosted rooms, starts `serve` and the event bridge.
+    pub async fn boot(self: Arc<Self>, handle: AppHandle) {
+        let note = self.app.serve.line_sink();
+        for (name, res) in self.app.hosted.reopen_all().await {
+            if let Err(e) = res {
+                note(&format!("'{name}' 방을 다시 열지 못했습니다: {}", e.message));
+            }
+        }
+        if let Err(e) = self.app.serve.start().await {
+            note(&format!("러너를 시작하지 못했습니다: {}", e.message));
+        }
+        self.respawn_bridge(&handle).await;
+        self.rooms_changed(handle);
+    }
+
+    async fn respawn_bridge(self: &Arc<Self>, handle: &AppHandle) {
+        let mut slot = self.bridge.lock().await;
+        // Stop the old listeners first so no event is handled twice.
+        slot.take();
+        let (h1, h2, me) = (handle.clone(), handle.clone(), self.clone());
+        let on_notice = Arc::new(move |n: Notice| me.notify(&h1, n));
+        let me = self.clone();
+        let on_ui = Arc::new(move |e: UiEvent| me.ui_event(&h2, e));
+        *slot = Some(self.app.spawn_bridge(on_notice, on_ui).await);
+    }
+
+    fn notify(&self, handle: &AppHandle, n: Notice) {
+        let _ = handle.notification().builder().title(&n.title).body(&n.body).show();
+        let route = notice_route(&n);
+        *self.last_notice_route.lock().unwrap() = Some(route.clone());
+        // The open window is left alone; a hidden one shows the notice's screen when reopened.
+        let visible = handle.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false);
+        if !visible {
+            emit_navigate(handle, route);
+        }
+    }
+
+    fn ui_event(self: &Arc<Self>, handle: &AppHandle, e: UiEvent) {
+        match e {
+            UiEvent::RoomsChanged => self.clone().rooms_changed(handle.clone()),
+            UiEvent::MemberPending { room, member_id, name } => {
+                let _ = handle.emit("member-pending", MemberPendingPayload { room_id: room.0, member_id: member_id.0, name });
+            }
+            UiEvent::ThreadUpdated { room, task } => {
+                let _ = handle.emit("thread-updated", ThreadUpdatedPayload { room_id: room.0, task_id: task.0 });
+            }
+        }
+    }
+
+    /// Tells the screens and rebuilds the tray menu.
+    pub fn rooms_changed(self: Arc<Self>, handle: AppHandle) {
+        let _ = handle.emit("rooms-changed", ());
+        crate::tray::refresh(handle);
+    }
+
+    /// After a join, leave, new room or settings change: restart `serve` (R6) and the bridge so
+    /// the rooms are picked up.
+    pub fn memberships_changed(self: Arc<Self>, handle: AppHandle) {
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = self.app.serve.restart().await {
+                (self.app.serve.line_sink())(&format!("러너를 다시 시작하지 못했습니다: {}", e.message));
+            }
+            self.respawn_bridge(&handle).await;
+            self.rooms_changed(handle);
+        });
+    }
+
+    /// Forwards join progress to the screens; an approved join restarts `serve`.
+    pub fn join_sink(self: Arc<Self>, handle: AppHandle) -> appcore::join::ProgressSink {
+        Arc::new(move |p: JoinProgress| {
+            let approved = p.stage == "approved";
+            let _ = handle.emit("join-progress", p);
+            if approved {
+                self.clone().memberships_changed(handle.clone());
+            }
+        })
+    }
+
+    /// Brings the window back from the tray, on the last notification's screen if there was one.
+    pub fn reopen(&self, handle: &AppHandle) {
+        show_main(handle);
+        if let Some(route) = self.last_notice_route.lock().unwrap().take() {
+            emit_navigate(handle, route);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_dock_visible(handle: &AppHandle, visible: bool) {
+    let policy = if visible { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory };
+    let _ = handle.set_activation_policy(policy);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_dock_visible(_handle: &AppHandle, _visible: bool) {}
+
+pub fn show_main(handle: &AppHandle) {
+    set_dock_visible(handle, true);
+    if let Some(w) = handle.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// The close button only hides the window; rooms and `serve` keep running.
+pub fn hide_main(handle: &AppHandle) {
+    if let Some(w) = handle.get_webview_window("main") {
+        let _ = w.hide();
+    }
+    set_dock_visible(handle, false);
+}
+
+pub fn set_autostart(handle: &AppHandle, enabled: bool) -> Result<(), AppError> {
+    let al = handle.autolaunch();
+    let res = if enabled { al.enable() } else { al.disable() };
+    res.map_err(|e| AppError::msg(format!("로그인 시 자동 실행을 바꾸지 못했습니다: {e}")))
+}
+
+/// "완전히 종료": warns when this PC hosts rooms, then stops `serve` and every hosted room.
+pub fn quit_flow(handle: &AppHandle) {
+    let shell = handle.state::<Arc<Shell>>().inner().clone();
+    let h = handle.clone();
+    match appcore::quit_warning(shell.app.hosted.count()) {
+        None => quit_now(h, shell),
+        Some(text) => {
+            show_main(handle);
+            handle
+                .dialog()
+                .message(text)
+                .title("Agent Room")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom("종료".into(), "취소".into()))
+                .show(move |ok| {
+                    if ok {
+                        quit_now(h, shell);
+                    }
+                });
+        }
+    }
+}
+
+fn quit_now(handle: AppHandle, shell: Arc<Shell>) {
+    tauri::async_runtime::spawn(async move {
+        shell.bridge.lock().await.take();
+        shell.app.serve.stop().await;
+        shell.app.hosted.shutdown_all().await;
+        handle.exit(0);
+    });
+}

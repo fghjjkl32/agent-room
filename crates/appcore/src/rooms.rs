@@ -87,7 +87,7 @@ impl App {
         out
     }
 
-    async fn summary(&self, room: &RoomId, saved_name: &str) -> RoomSummary {
+    pub(crate) async fn summary(&self, room: &RoomId, saved_name: &str) -> RoomSummary {
         let hosted = self.hosted.with(room, |h| {
             let members = h.members().unwrap_or_default();
             let count = |s: &str| members.iter().filter(|m| m.status == s).count() as u32;

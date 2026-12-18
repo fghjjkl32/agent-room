@@ -2,11 +2,13 @@
 //! the `serve` supervisor, queries, agent settings and notification decisions. The Tauri shell
 //! only maps IPC commands and events onto this crate.
 
+pub mod boot;
 pub mod dto;
 pub mod error;
 pub mod hosted;
 pub mod join;
 pub mod notify;
+pub mod ops;
 pub mod queries;
 pub mod rooms;
 pub mod serve_sup;
@@ -14,11 +16,11 @@ pub mod settings;
 
 pub use dto::*;
 pub use error::AppError;
+pub use proto::{MemberId, RoomId, TaskId};
 
 use hosted::{HostedRooms, NetCfg};
 use join::Joins;
 use member::{RoomClient, TokenStore};
-use proto::RoomId;
 use serve_sup::ServeSupervisor;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -65,5 +67,42 @@ impl App {
             decider: Arc::default(),
             human_needed: cfg.human_needed.map(|rx| Arc::new(tokio::sync::Mutex::new(rx))),
         }
+    }
+}
+
+/// The warning shown before quitting while this PC hosts rooms (spec addendum §7); none when it
+/// hosts no room.
+pub fn quit_warning(hosted: usize) -> Option<String> {
+    (hosted > 0).then(|| format!("이 PC가 방장인 방 {hosted}개가 멈춥니다. 종료할까요?"))
+}
+
+/// One room line of the tray menu: its name and connection state.
+pub fn tray_room_label(room: &RoomSummary) -> String {
+    let state = match room.connected.as_str() {
+        "online" => "연결됨",
+        "connecting" => "연결 중",
+        _ => "연결 끊김",
+    };
+    format!("{} · {state}", room.name)
+}
+
+#[cfg(test)]
+mod shell_text_tests {
+    use super::*;
+
+    #[test]
+    fn quit_warning_text() {
+        assert_eq!(quit_warning(0), None);
+        assert_eq!(quit_warning(2).as_deref(), Some("이 PC가 방장인 방 2개가 멈춥니다. 종료할까요?"));
+    }
+
+    #[test]
+    fn tray_room_label_shows_state() {
+        let mut r = RoomSummary { room_id: "r1".into(), name: "웹팀".into(), is_host: false, connected: "online".into(), member_count: 2, pending_count: 0 };
+        assert_eq!(tray_room_label(&r), "웹팀 · 연결됨");
+        r.connected = "offline".into();
+        assert_eq!(tray_room_label(&r), "웹팀 · 연결 끊김");
+        r.connected = "connecting".into();
+        assert_eq!(tray_room_label(&r), "웹팀 · 연결 중");
     }
 }
