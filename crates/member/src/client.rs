@@ -21,6 +21,17 @@ use std::time::Duration;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Text of the TLS error the pin verifier raises; found again in error chains to tell a wrong
+/// certificate (never fixed by retrying) apart from a network problem.
+const PIN_MISMATCH: &str = "agent-room certificate fingerprint mismatch";
+
+/// Whether an error (anywhere in its source chain) is the pin verifier refusing the certificate.
+/// The chain wraps it in io and hyper errors whose types differ by library, so its debug text is
+/// searched for the verifier's own marker.
+fn is_pin_mismatch(e: &dyn std::fmt::Debug) -> bool {
+    format!("{e:?}").contains(PIN_MISMATCH)
+}
+
 /// Accepts exactly one certificate: the one whose SHA-256 equals the invite's fingerprint.
 /// The host name is irrelevant (LAN IPs, self-signed cert); the signature checks still run.
 #[derive(Debug)]
@@ -42,7 +53,7 @@ impl ServerCertVerifier for PinVerifier {
         if got == self.expected {
             Ok(ServerCertVerified::assertion())
         } else {
-            Err(rustls::Error::General("fingerprint mismatch".into()))
+            Err(rustls::Error::General(PIN_MISMATCH.into()))
         }
     }
 
@@ -80,7 +91,9 @@ fn build_http(tls: &ClientConfig) -> Result<reqwest::Client> {
 }
 
 fn net_err(e: reqwest::Error) -> MemberError {
-    if e.is_decode() {
+    if is_pin_mismatch(&e) {
+        MemberError::CertMismatch
+    } else if e.is_decode() {
         MemberError::Protocol(e.to_string())
     } else {
         MemberError::ConnectFailed(e.to_string())
@@ -467,11 +480,13 @@ pub struct EventOptions {
     pub ping_every: Duration,
     /// No frame at all (event, ping, pong) for this long → the connection is dead; reconnect.
     pub idle_timeout: Duration,
+    /// A connection must stay up this long before the reconnect backoff starts over.
+    pub stable_after: Duration,
 }
 
 impl Default for EventOptions {
     fn default() -> Self {
-        Self { initial_backoff: Duration::from_secs(1), max_backoff: Duration::from_secs(30), ping_every: Duration::from_secs(20), idle_timeout: Duration::from_secs(45) }
+        Self { initial_backoff: Duration::from_secs(1), max_backoff: Duration::from_secs(30), ping_every: Duration::from_secs(20), idle_timeout: Duration::from_secs(45), stable_after: Duration::from_secs(10) }
     }
 }
 
@@ -592,8 +607,15 @@ async fn run_events(inner: Arc<Inner>, tx: tokio::sync::mpsc::Sender<EventItem>,
     let mut delay = opts.initial_backoff;
     let mut connected_before = false;
     loop {
-        if let Ok(mut ws) = ws_connect(&inner).await {
-            delay = opts.initial_backoff;
+        let attempt = ws_connect(&inner).await;
+        // A different certificate never fixes itself: stop instead of reconnecting forever.
+        if let Err(e) = &attempt {
+            if is_pin_mismatch(e) {
+                return;
+            }
+        }
+        if let Ok(mut ws) = attempt {
+            let up_since = tokio::time::Instant::now();
             if connected_before && tx.send(EventItem::Resync).await.is_err() {
                 return;
             }
@@ -631,6 +653,11 @@ async fn run_events(inner: Arc<Inner>, tx: tokio::sync::mpsc::Sender<EventItem>,
                         }
                     }
                 }
+            }
+            // Only a connection that stayed up resets the backoff; a host that accepts and drops
+            // at once is not hammered.
+            if up_since.elapsed() >= opts.stable_after {
+                delay = opts.initial_backoff;
             }
         }
         tokio::select! {

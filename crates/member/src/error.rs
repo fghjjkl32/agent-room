@@ -10,6 +10,10 @@ pub enum MemberError {
     /// Could not reach the host, or its certificate did not match the invite.
     #[error("{}", network_notice(NetHint::ConnectFailed))]
     ConnectFailed(String),
+    /// The host's certificate is not the one in the invite (host folder reset, or another
+    /// machine at that address). Retrying cannot fix it.
+    #[error("방 서버의 인증서 지문이 초대 코드와 다릅니다. 방장에게 새 초대 코드를 받아 다시 참여해 주세요.")]
+    CertMismatch,
     /// The host answered with an error status.
     #[error("{}", api_message(.code))]
     Api { status: u16, code: String },

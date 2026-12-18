@@ -43,8 +43,10 @@ async fn rejects_wrong_fingerprint() {
     inv.fingerprint[0] ^= 0xff;
     let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
     let err = RoomClient::join_with(&inv, "민수", opts(home.path(), tokens.clone())).await.err().expect("must fail");
-    assert!(matches!(err, MemberError::ConnectFailed(_)), "{err:?}");
-    assert_eq!(err.to_string(), member::network_notice(member::NetHint::ConnectFailed));
+    // A wrong certificate is its own, final error: retrying cannot fix it.
+    assert!(matches!(err, MemberError::CertMismatch), "{err:?}");
+    assert!(!err.is_transient());
+    assert!(err.to_string().contains("인증서 지문이 초대 코드와 다릅니다"), "{err}");
     // No join reached the host, and the invite was not consumed.
     assert!(tokio::time::timeout(Duration::from_millis(200), events.recv()).await.is_err());
     RoomClient::join_with(&good, "민수", opts(home.path(), tokens)).await.unwrap();
@@ -152,6 +154,7 @@ struct Proxy {
     conns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     refuse: Arc<std::sync::atomic::AtomicBool>,
     stall: Arc<tokio::sync::Notify>,
+    target: Arc<std::sync::Mutex<std::net::SocketAddr>>,
 }
 
 impl Proxy {
@@ -161,7 +164,8 @@ impl Proxy {
         let conns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> = Default::default();
         let refuse: Arc<std::sync::atomic::AtomicBool> = Default::default();
         let stall: Arc<tokio::sync::Notify> = Default::default();
-        let (keep, refusing, stalling) = (conns.clone(), refuse.clone(), stall.clone());
+        let target = Arc::new(std::sync::Mutex::new(target));
+        let (keep, refusing, stalling, aim) = (conns.clone(), refuse.clone(), stall.clone(), target.clone());
         tokio::spawn(async move {
             while let Ok((mut inbound, _)) = listener.accept().await {
                 if refusing.load(std::sync::atomic::Ordering::SeqCst) {
@@ -169,8 +173,9 @@ impl Proxy {
                     continue;
                 }
                 let stalling = stalling.clone();
+                let to = *aim.lock().unwrap();
                 let h = tokio::spawn(async move {
-                    if let Ok(mut out) = tokio::net::TcpStream::connect(target).await {
+                    if let Ok(mut out) = tokio::net::TcpStream::connect(to).await {
                         let stalled = stalling.notified();
                         tokio::select! {
                             _ = tokio::io::copy_bidirectional(&mut inbound, &mut out) => {}
@@ -182,7 +187,7 @@ impl Proxy {
                 keep.lock().unwrap().push(h);
             }
         });
-        Proxy { port, conns, refuse, stall }
+        Proxy { port, conns, refuse, stall, target }
     }
 
     fn cut(&self) {
@@ -194,6 +199,11 @@ impl Proxy {
     /// Open connections go silent; new ones work normally.
     fn stall(&self) {
         self.stall.notify_waiters();
+    }
+
+    /// New connections go to `to` (e.g. another host with another certificate).
+    fn retarget(&self, to: std::net::SocketAddr) {
+        *self.target.lock().unwrap() = to;
     }
 
     fn refuse(&self, on: bool) {
@@ -270,6 +280,7 @@ async fn events_stream_reconnects_after_silent_connection() {
         max_backoff: Duration::from_millis(100),
         ping_every: Duration::from_millis(50),
         idle_timeout: Duration::from_millis(300),
+        stable_after: Duration::from_secs(10),
     };
     let mut ev: FeedStream = Box::pin(a.event_feed(opts));
     assert_eq!(next_item(&h, &mut ev, false).await.expect("first event"), member::EventItem::Event(Event::ScopeChanged));
@@ -317,6 +328,42 @@ async fn join_waits_through_network_errors() {
     let lines = notices.lock().unwrap().clone();
     assert!(lines.iter().any(|l| l.contains("계속 기다립니다")), "{lines:?}");
     assert!(lines.iter().any(|l| l.contains("다시 연결했습니다")), "{lines:?}");
+}
+
+#[tokio::test]
+async fn a_different_certificate_stops_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let other_dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    // Same address later answered by a host with another certificate (folder reset, other PC).
+    let other = start(other_dir.path()).await;
+    assert_ne!(h.fingerprint, other.fingerprint);
+    let proxy = Proxy::start(h.addr).await;
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let direct = join_member(&h, home.path(), tokens.clone(), "민수").await;
+
+    // A pending join: the wait ends with the certificate error instead of retrying forever.
+    let mut invite = h.create_invite();
+    invite.port = proxy.port;
+    let mut o = opts(home.path(), tokens.clone());
+    o.max_retry_delay = Duration::from_millis(50);
+    let pending = RoomClient::join_with(&invite, "지영", o).await.unwrap();
+    proxy.retarget(other.addr);
+    proxy.cut();
+    let err = tokio::time::timeout(Duration::from_secs(10), pending.wait_approved()).await.expect("must not retry forever").err().unwrap();
+    assert!(matches!(err, MemberError::CertMismatch), "{err:?}");
+
+    // A saved room: connecting fails the same way, and is not transient.
+    let mut saved = direct.saved_room().clone();
+    saved.port = proxy.port;
+    let err = RoomClient::connect_with(&saved, tokens.as_ref()).await.err().unwrap();
+    assert!(matches!(err, MemberError::CertMismatch) && !err.is_transient(), "{err:?}");
+
+    // The event stream gives up instead of reconnecting forever.
+    let client = RoomClient::offline_with(&saved, tokens.as_ref()).unwrap();
+    let mut ev = Box::pin(client.events_with_backoff(Duration::from_millis(10), Duration::from_millis(20)));
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), ev.next()).await.expect("stream must end"), None);
 }
 
 /// Real multicast round trip. Ignored by default (needs a LAN-capable machine); run with
