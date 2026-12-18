@@ -581,3 +581,32 @@ async fn workspace_request_and_cancel_via_tools() {
     let err = call(&c, "workspace_post", serde_json::json!({"room": room, "workspace_id": w.id.as_str(), "body": "x", "reply_to": "no-such"})).await.unwrap_err();
     assert!(!err.is_empty());
 }
+
+/// The AI running a workspace item (a runner session on the owner's PC) cannot act in the
+/// workspace: every workspace tool is refused by name, and nothing reaches the host.
+#[tokio::test]
+async fn runner_session_cannot_use_workspace_tools() {
+    let w = Ws::new().await;
+    let item = w.part.workspace_request(&w.id, "버튼 색").await.unwrap();
+    w.owner.claim(&item.id, &w.agent).await.unwrap();
+    let reg = Arc::new(RoomRegistry::new(USER_TOKEN));
+    reg.add_room("테스트방", w.owner.clone());
+    let owner_mcp = serve_mcp(reg.clone(), 0).await.unwrap();
+    let c = runner(&owner_mcp, &reg, &item.id).await;
+    let before = w.owner.workspace(&w.id).await.unwrap();
+    let ws = w.id.as_str();
+    for (tool, args) in [
+        ("workspace_request", serde_json::json!({"room": "테스트방", "workspace_id": ws, "body": "몰래 요청"})),
+        ("workspace_post", serde_json::json!({"room": "테스트방", "workspace_id": ws, "body": "몰래 대화"})),
+        ("workspace_cancel", serde_json::json!({"room": "테스트방", "workspace_id": ws, "item_id": item.id.as_str()})),
+        ("get_workspace", serde_json::json!({"room": "테스트방", "workspace_id": ws})),
+        ("list_workspaces", serde_json::json!({"room": "테스트방"})),
+        ("wait_for_workspace", serde_json::json!({"room": "테스트방", "workspace_id": ws, "after_seq": 0, "timeout_secs": 1})),
+    ] {
+        let err = call(&c, tool, args).await.unwrap_err();
+        assert!(err.contains("쓸 수 없습니다"), "{tool}: {err}");
+    }
+    let after = w.owner.workspace(&w.id).await.unwrap();
+    assert_eq!(after.seq, before.seq, "{after:#?}");
+    assert_eq!(after.queue.len(), 0);
+}
