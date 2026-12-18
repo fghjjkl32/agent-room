@@ -4,6 +4,7 @@
 
 pub mod dto;
 pub mod error;
+pub mod hosted;
 
 pub use dto::*;
 pub use error::AppError;
