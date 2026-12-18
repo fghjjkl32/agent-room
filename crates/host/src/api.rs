@@ -203,6 +203,12 @@ async fn events(State(state): State<Shared>, Extension(Caller(member)): Extensio
     Ok(ws.on_upgrade(move |socket| pump_events(socket, rx, presence, member, backlog, closing)))
 }
 
+/// The host pings every member socket this often (members answer with a pong).
+const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+/// No frame from the member for this long → the socket is dead (the member pings every 20 s and
+/// answers our pings), so it is closed and the member stops counting as online.
+const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 async fn pump_events(
     mut socket: WebSocket,
     mut rx: tokio::sync::broadcast::Receiver<Envelope>,
@@ -218,6 +224,8 @@ async fn pump_events(
             return;
         }
     }
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    let mut last_frame = tokio::time::Instant::now();
     loop {
         if *closing.borrow() {
             let _ = socket.send(WsMessage::Close(None)).await;
@@ -225,6 +233,12 @@ async fn pump_events(
         }
         tokio::select! {
             _ = closing.changed() => continue,
+            _ = tokio::time::sleep_until(last_frame + IDLE_TIMEOUT) => break,
+            _ = ping.tick() => {
+                if socket.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
             env = rx.recv() => match env {
                 Ok(Envelope { audience, event }) => {
                     let for_me = match &audience {
@@ -246,10 +260,14 @@ async fn pump_events(
                 }
                 Err(RecvError::Closed) => break,
             },
-            incoming = socket.recv() => match incoming {
-                Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
-                Some(Ok(_)) => {}
-            },
+            incoming = socket.recv() => {
+                last_frame = tokio::time::Instant::now();
+                match incoming {
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    // axum answers pings itself; any frame proves the member is alive.
+                    Some(Ok(_)) => {}
+                }
+            }
         }
     }
 }

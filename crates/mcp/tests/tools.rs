@@ -283,6 +283,30 @@ async fn send_request_resolves_agent_name_before_capability() {
 }
 
 #[tokio::test]
+async fn send_request_refuses_ambiguous_agent_name() {
+    let f = Fixture::new().await;
+    // 민수 (a) and 지영 (b) both have an agent called "claude".
+    f.a.register_agents(&[reg("a-agent", vec![]), reg("claude", vec![])]).await.unwrap();
+    f.b.register_agents(&[reg("claude", vec![cap("proj")])]).await.unwrap();
+    let c = user(&f.a_mcp).await;
+    let err = call(&c, "send_request", serde_json::json!({"room": "테스트방", "to": "claude", "kind": "code", "body": "b"})).await.unwrap_err();
+    let agents = f.a.agents().await.unwrap();
+    let ids: Vec<_> = agents.iter().filter(|x| x.name == "claude").map(|x| x.id.to_string()).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(err.contains("여러 개") && err.contains("민수 의 PC") && err.contains("지영 의 PC"), "{err}");
+    for id in &ids {
+        assert!(err.contains(id.as_str()), "{err}");
+    }
+    assert!(f.a.list_tasks(None, None).await.unwrap().is_empty(), "nothing was sent");
+
+    // The id picks one exactly.
+    let b_claude = agents.iter().find(|x| x.name == "claude" && x.member_id == *f.b.member_id()).unwrap().id.clone();
+    let r = json(&call(&c, "send_request", serde_json::json!({"room": "테스트방", "to": b_claude.as_str(), "kind": "code", "body": "b"})).await.unwrap());
+    let view = f.a.task(&TaskId(r["task_id"].as_str().unwrap().to_string())).await.unwrap();
+    assert_eq!(view.target, Target::Agent(b_claude));
+}
+
+#[tokio::test]
 async fn send_request_without_own_agent_is_a_clear_error() {
     let f = Fixture::new().await;
     f.a.register_agents(&[]).await.unwrap();

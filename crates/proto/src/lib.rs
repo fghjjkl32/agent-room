@@ -257,6 +257,9 @@ pub struct CapabilityInfo {
 pub struct AgentInfo {
     pub id: AgentId,
     pub member_id: MemberId,
+    /// Name the member joined with (shown to tell same-named agents apart). Empty from older hosts.
+    #[serde(default)]
+    pub member_name: String,
     pub name: String,
     pub runtime: String,
     pub capabilities: Vec<CapabilityInfo>,

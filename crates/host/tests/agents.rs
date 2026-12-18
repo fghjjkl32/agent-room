@@ -46,6 +46,7 @@ async fn capability_outside_room_scope_rejected() {
 
     let agents = list(&c, &h, &token).await;
     assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].member_name, "민수", "agents carry the member's name");
     let names: Vec<_> = agents[0].capabilities.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["web"]);
 

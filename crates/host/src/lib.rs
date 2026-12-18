@@ -18,6 +18,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
+pub use store::RoomOpened;
 use store::Store;
 use tokio::sync::broadcast;
 
@@ -163,6 +164,8 @@ impl HostState {
 pub struct HostHandle {
     pub addr: SocketAddr,
     pub fingerprint: [u8; 32],
+    /// Whether the room was created now or reopened from the data folder.
+    pub opened: RoomOpened,
     state: Arc<HostState>,
     control: Handle<SocketAddr>,
     task: tokio::task::JoinHandle<std::io::Result<()>>,
@@ -193,7 +196,7 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
     std::fs::create_dir_all(cfg.data_dir.join("artifacts"))?;
     let (tls_cfg, fingerprint) = tls::load_or_create_cert(&cfg.data_dir)?;
     let mut store = Store::open(&cfg.data_dir.join("host.db"))?;
-    let room = store.ensure_room(&cfg.room_name, cfg.room_max, cfg.thread_cap, cfg.clock.now_ms())?;
+    let (room, opened) = store.ensure_room(&cfg.room_name, cfg.room_max, cfg.thread_cap, cfg.clock.now_ms())?;
 
     let listener = std::net::TcpListener::bind(cfg.bind).with_context(|| format!("bind {}", cfg.bind))?;
     listener.set_nonblocking(true)?;
@@ -237,7 +240,7 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
         None
     };
 
-    Ok(HostHandle { addr: bound, fingerprint, state, control, task, sweeper, _mdns: advertiser })
+    Ok(HostHandle { addr: bound, fingerprint, opened, state, control, task, sweeper, _mdns: advertiser })
 }
 
 impl HostHandle {
@@ -271,6 +274,28 @@ impl HostHandle {
         self.state.store.lock().unwrap().approve_member(member, &sha256_hex(&token), self.state.now())?;
         self.state.undelivered.lock().unwrap().insert(member.clone(), token);
         Ok(())
+    }
+
+    /// The room's name (the stored one when the room was reopened).
+    pub fn room_name(&self) -> &str {
+        &self.state.room_name
+    }
+
+    /// The room's maximum autonomy as in effect now.
+    pub fn room_max(&self) -> Autonomy {
+        self.state.room_max
+    }
+
+    /// Join requests the owner has not decided yet: (id, name), oldest first. Used to catch up
+    /// after the event bus dropped `MemberPending` events.
+    pub fn pending_members(&self) -> Result<Vec<(MemberId, String)>> {
+        self.state.store.lock().unwrap().pending_members()
+    }
+
+    /// [`HostHandle::pending_members`] as a function that outlives this borrow (for listener tasks).
+    pub fn pending_lister(&self) -> impl Fn() -> Result<Vec<(MemberId, String)>> + Send + Sync + 'static {
+        let state = self.state.clone();
+        move || state.store.lock().unwrap().pending_members()
     }
 
     pub fn reject(&self, member: &MemberId) -> Result<()> {

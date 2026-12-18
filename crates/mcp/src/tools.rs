@@ -37,7 +37,8 @@ pub struct RoomArgs {
 pub struct SendRequestArgs {
     /// Room name or id.
     room: String,
-    /// Agent name, or a capability ("할 줄 아는 일") name. Agent names are matched first.
+    /// Agent name or agent id, or a capability ("할 줄 아는 일") name. Agent ids and names are
+    /// matched first; a name two members both use is refused with the candidates' ids.
     to: String,
     /// Kind of work, e.g. "code".
     kind: String,
@@ -128,6 +129,30 @@ fn host_error(e: &MemberError) -> String {
     }
 }
 
+/// `to` of `send_request`: an agent id, else a unique agent name, else a capability name. Two
+/// agents with the same name (on different PCs) are never guessed between.
+fn resolve_target(agents: &[AgentInfo], to: &str) -> Result<Target, String> {
+    if let Some(x) = agents.iter().find(|x| x.id.as_str() == to) {
+        return Ok(Target::Agent(x.id.clone()));
+    }
+    let named: Vec<&AgentInfo> = agents.iter().filter(|x| x.name == to).collect();
+    match named.as_slice() {
+        [] => Ok(Target::Capability(to.to_string())),
+        [one] => Ok(Target::Agent(one.id.clone())),
+        many => {
+            let list = many
+                .iter()
+                .map(|x| {
+                    let owner = if x.member_name.is_empty() { x.member_id.to_string() } else { x.member_name.clone() };
+                    format!("- {owner} 의 PC: 에이전트 id {}", x.id)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Err(format!("'{to}' 이름의 에이전트가 방에 여러 개 있어 누구에게 보낼지 정하지 않았습니다.\n{list}\n받을 에이전트의 id 를 to 에 넣어 다시 보내 주세요."))
+        }
+    }
+}
+
 macro_rules! tri {
     ($e:expr) => {
         match $e {
@@ -209,10 +234,9 @@ impl McpServer {
                 None => return fail("이 PC 에 등록된 에이전트가 이 방에 없습니다. 먼저 에이전트를 등록해 주세요."),
             },
         };
-        let to = a.to.trim();
-        let target = match agents.iter().find(|x| x.name == to) {
-            Some(x) => Target::Agent(x.id.clone()),
-            None => Target::Capability(to.to_string()),
+        let target = match resolve_target(&agents, a.to.trim()) {
+            Ok(t) => t,
+            Err(m) => return fail(m),
         };
         let mut attachments = Vec::new();
         for item in a.attachments.unwrap_or_default() {

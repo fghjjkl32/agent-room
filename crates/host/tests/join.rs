@@ -165,3 +165,34 @@ async fn shutdown_closes_event_sockets() {
     .await;
     assert!(ended.is_ok(), "event socket stayed open after shutdown");
 }
+
+#[tokio::test]
+async fn pending_members_lists_undecided_joins() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let c = pinned_client(h.fingerprint);
+    let first: Value = join(&c, &h, &h.create_invite().secret).await.json().await.unwrap();
+    let second: Value = join(&c, &h, &h.create_invite().secret).await.json().await.unwrap();
+    let id = |v: &Value| MemberId(v["member_id"].as_str().unwrap().to_string());
+    let pending = h.pending_members().unwrap();
+    assert_eq!(pending.iter().map(|(m, n)| (m.clone(), n.as_str())).collect::<Vec<_>>(), vec![(id(&first), "민수"), (id(&second), "민수")]);
+    h.approve(&id(&first)).unwrap();
+    assert_eq!(h.pending_members().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn reopening_reports_the_stored_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    assert_eq!(h.opened, host::RoomOpened::Created);
+    let fp = h.fingerprint;
+    h.shutdown().await;
+    let mut cfg = host::HostConfig::new(dir.path().to_path_buf(), "127.0.0.1:0".parse().unwrap(), "새이름".into());
+    cfg.room_max = proto::Autonomy::B;
+    let h = host::start_host(cfg).await.unwrap();
+    assert_eq!(h.opened, host::RoomOpened::Reopened { requested_name: "새이름".into() });
+    assert_eq!(h.room_name(), "테스트방");
+    assert_eq!(h.room_max(), proto::Autonomy::B);
+    assert_eq!(h.fingerprint, fp);
+    h.shutdown().await;
+}

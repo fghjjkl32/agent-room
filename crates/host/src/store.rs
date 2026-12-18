@@ -47,16 +47,33 @@ impl Store {
     }
 
     /// Returns the room row, creating it from the given settings on first run.
-    pub fn ensure_room(&mut self, name: &str, room_max: Autonomy, thread_cap: u32, now: i64) -> Result<RoomRow> {
+    /// Creates the room on first start. On later starts the stored room is reopened: its id and
+    /// name stay (members and invites know the room by them), while the settings `room_max` and
+    /// `thread_cap` follow what the owner passed this time.
+    pub fn ensure_room(&mut self, name: &str, room_max: Autonomy, thread_cap: u32, now: i64) -> Result<(RoomRow, RoomOpened)> {
         if let Some(row) = self.room()? {
-            return Ok(row);
+            if row.room_max != room_max || row.thread_cap != thread_cap {
+                let tx = self.conn.transaction()?;
+                tx.execute("UPDATE rooms SET room_max = ?1, thread_cap = ?2 WHERE id = ?3", (autonomy_str(room_max), thread_cap, row.id.as_str()))?;
+                Store::audit(&tx, "owner", "room_settings_changed", autonomy_str(room_max), now)?;
+                tx.commit()?;
+            }
+            let opened = RoomOpened::Reopened { requested_name: name.to_string() };
+            return Ok((RoomRow { room_max, thread_cap, ..row }, opened));
         }
         let id = RoomId::new();
         self.conn.execute(
             "INSERT INTO rooms (id, name, room_max, thread_cap, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             (id.as_str(), name, autonomy_str(room_max), thread_cap, now),
         )?;
-        Ok(RoomRow { id, name: name.to_string(), room_max, thread_cap })
+        Ok((RoomRow { id, name: name.to_string(), room_max, thread_cap }, RoomOpened::Created))
+    }
+
+    /// Members waiting for the owner's decision, oldest first: (id, name).
+    pub fn pending_members(&self) -> Result<Vec<(MemberId, String)>> {
+        let mut stmt = self.conn.prepare("SELECT id, name FROM members WHERE status = 'pending' ORDER BY created_at, id")?;
+        let rows = stmt.query_map([], |r| Ok((MemberId(r.get(0)?), r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn room(&self) -> Result<Option<RoomRow>> {
@@ -247,16 +264,17 @@ impl Store {
     /// All agents in the room. Status is always `Offline` here; presence is layered on by the host.
     pub fn agents(&self) -> Result<Vec<AgentInfo>> {
         let mut stmt =
-            self.conn.prepare("SELECT id, member_id, name, runtime, capabilities FROM agents ORDER BY name, id")?;
+            self.conn.prepare("SELECT a.id, a.member_id, a.name, a.runtime, a.capabilities, COALESCE(m.name, '') FROM agents a LEFT JOIN members m ON m.id = a.member_id ORDER BY a.name, a.id")?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, member, name, runtime, caps) = row?;
+            let (id, member, name, runtime, caps, member_name) = row?;
             out.push(AgentInfo {
                 id: AgentId(id),
                 member_id: MemberId(member),
+                member_name,
                 name,
                 runtime,
                 capabilities: serde_json::from_str(&caps)?,
@@ -283,6 +301,15 @@ impl Store {
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
+}
+
+/// How [`Store::ensure_room`] got the room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoomOpened {
+    Created,
+    /// The room stored in this folder was reopened; `requested_name` is the name passed this time
+    /// (it may differ from the stored one, which is kept).
+    Reopened { requested_name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -379,5 +406,19 @@ mod tests {
         let v: i64 = s.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         let n: i64 = s.conn.query_row("SELECT COUNT(*) FROM audit", [], |r| r.get(0)).unwrap();
         assert_eq!((v, n), (5, 1));
+    }
+
+    #[test]
+    fn reopening_keeps_id_and_name_but_applies_settings() {
+        let mut s = Store::open_in_memory().unwrap();
+        let (first, how) = s.ensure_room("디자인팀", Autonomy::B, 20, 1).unwrap();
+        assert_eq!(how, RoomOpened::Created);
+        let (again, how) = s.ensure_room("다른이름", Autonomy::A, 30, 2).unwrap();
+        assert_eq!(how, RoomOpened::Reopened { requested_name: "다른이름".into() });
+        assert_eq!((again.id.clone(), again.name.as_str()), (first.id.clone(), "디자인팀"));
+        assert_eq!((again.room_max, again.thread_cap), (Autonomy::A, 30));
+        // Persisted, not only returned.
+        let stored = s.room().unwrap().unwrap();
+        assert_eq!((stored.room_max, stored.thread_cap), (Autonomy::A, 30));
     }
 }
