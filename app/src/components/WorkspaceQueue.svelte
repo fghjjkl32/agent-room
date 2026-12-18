@@ -64,6 +64,16 @@
   }
 
   const ended = $derived(view.phase === "finishing" || view.phase === "finished" || view.phase === "closed");
+  let copied = $state(false);
+  async function copyPr(url: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  }
+
   const canCancel = (it: WsItemDto) => viewer.isOwner || it.requesterId === viewer.memberId;
   const firstLine = (s: string) => s.split("\n")[0];
   const endLabel: Record<WsItemDto["state"], string> = { queued: "대기", running: "처리 중", done: "완료", failed: "실패", cancelled: "취소됨", stopped: "중단됨" };
@@ -98,7 +108,13 @@
     {:else if view.phase === "finished"}
       <div class="card plain col">
         <p>공동 작업 공간을 마무리하고 PR 을 만들었습니다.</p>
-        {#if view.prUrl}<code class="pr">{view.prUrl}</code>{/if}
+        {#if view.prUrl}
+          {@const url = view.prUrl}
+          <div class="pr-line">
+            <code class="pr">{url}</code>
+            <Button variant="plain" icon={copied ? "check" : "copy"} onclick={() => void copyPr(url)}>{copied ? "복사했습니다" : "주소 복사"}</Button>
+          </div>
+        {/if}
       </div>
     {:else if view.phase === "closed"}
       <div class="card plain"><p>{view.endNote ?? "주인이 공동 작업 공간을 닫았습니다."}</p></div>
@@ -173,12 +189,14 @@
 
 <style>
   .queue {
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
     min-height: 0;
   }
   .status {
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
@@ -276,7 +294,15 @@
     justify-content: flex-end;
     margin-top: 4px;
   }
+  .pr-line {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+  }
   .pr {
+    flex: 1;
+    min-width: 0;
     font-family: var(--font-mono);
     font-size: 14px;
     color: var(--text);

@@ -30,9 +30,12 @@
 
   let list: HTMLOListElement | undefined = $state();
   $effect(() => {
-    // Keep the newest message in view as the conversation grows.
+    // Keep the open question in view while it waits; otherwise the newest message.
     void view.conversation.length;
-    if (list) list.scrollTop = list.scrollHeight;
+    const open = view.openQuestionId;
+    if (!list) return;
+    const q = open ? list.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(open)}"]`) : null;
+    list.scrollTop = q ? q.offsetTop - 8 : list.scrollHeight;
   });
 
   let body = $state("");
@@ -65,7 +68,7 @@
     {#if view.conversation.length === 0}<li class="older">아직 대화가 없습니다.</li>{/if}
     {#each view.conversation as m (m.id)}
       {@const open = m.id === view.openQuestionId}
-      <li class="msg {m.kind}" class:open>
+      <li class="msg {m.kind}" class:open data-message-id={m.id}>
         <div class="head">
           <span class="author">{m.authorName}</span>
           {#if kindLabel[m.kind]}<span class="kind">{kindLabel[m.kind]}</span>{/if}
@@ -108,6 +111,7 @@
     font-size: var(--text-body);
   }
   .msgs {
+    position: relative;
     flex: 1;
     min-height: 0;
     overflow-y: auto;

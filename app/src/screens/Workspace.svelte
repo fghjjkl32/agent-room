@@ -83,6 +83,10 @@
     const id = detail?.view.changes?.patchArtifactId ?? null;
     if (id === patchFor) return;
     patchFor = id;
+    loadPatch(id);
+  });
+
+  function loadPatch(id: string | null): void {
     patch = null;
     patchError = null;
     if (!id) return;
@@ -94,7 +98,7 @@
       .catch((e) => {
         if (patchFor === id) patchError = toAppError(e).message;
       });
-  });
+  }
 
   const view = $derived(detail?.view ?? null);
   const viewer = $derived(detail?.viewer ?? null);
@@ -254,7 +258,7 @@
                 </p>
               </div>
             {:else}
-              <StepList steps={view.steps} />
+              <div class="log"><StepList steps={view.steps} /></div>
             {/if}
           {:else}
             <ChangesView {roomId} ws={view.changes} picked={pickedFile} onpick={pick} prLink={view.prUrl} />
@@ -265,7 +269,9 @@
                   {#if pickedFile}<Button variant="plain" onclick={() => (pickedFile = null)}>전체 보기</Button>{/if}
                 </div>
                 {#if patchError}
-                  <Notice tone="error" text={patchError} />
+                  <Notice tone="error" text={patchError}>
+                    <div><Button onclick={() => loadPatch(patchFor)}>다시 불러오기</Button></div>
+                  </Notice>
                 {:else if !view.changes.patchArtifactId}
                   <p class="note">diff 가 아직 올라오지 않았습니다.</p>
                 {:else if !patch}
@@ -484,6 +490,8 @@
   }
   .left {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
     grid-template-rows: minmax(0, auto) minmax(220px, 1fr);
     gap: var(--space-3);
     min-height: 0;
@@ -554,6 +562,13 @@
     min-height: 0;
     overflow-y: auto;
     padding-top: var(--space-3);
+  }
+  /* The 모두 접기 link lines up with the first row of filter chips when they wrap. */
+  .log :global(.toolbar) {
+    align-items: flex-start;
+  }
+  .log :global(.toolbar > .link) {
+    margin-top: 4px;
   }
   .note {
     display: flex;

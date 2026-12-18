@@ -36,7 +36,7 @@ async function show(phase: WorkspacePhase, who: Who, change?: (v: WorkspaceView)
 
 const queueArea = () => screen.getByRole("region", { name: "요청 현황" });
 const requestBox = () => screen.getByLabelText("요청 내용") as HTMLTextAreaElement;
-const chatBox = () => screen.getByLabelText("대화 내용") as HTMLTextAreaElement;
+const chatBox = () => screen.getByLabelText("대화 내용") as HTMLInputElement;
 const button = (name: string) => screen.queryByRole("button", { name });
 
 describe("Workspace", () => {
@@ -203,6 +203,17 @@ describe("Workspace", () => {
     await waitFor(() => expect(diff.querySelectorAll(".add").length).toBeGreaterThan(0));
     expect(diff.querySelectorAll(".del").length).toBeGreaterThan(0);
     expect(diff.textContent).toContain("src/pay/old.css");
+  });
+});
+
+describe("Workspace patch retry", () => {
+  it("offers 다시 불러오기 when the patch fails, and refetches it", async () => {
+    const patch = vi.spyOn(ipc, "workspacePatch").mockRejectedValueOnce({ code: "error", message: "결과물을 찾지 못했습니다." });
+    await show("running", "owner");
+    await fireEvent.click(screen.getByRole("tab", { name: /변경 내용/ }));
+    await fireEvent.click(await screen.findByRole("button", { name: "다시 불러오기" }));
+    await screen.findByRole("region", { name: "diff" });
+    expect(patch).toHaveBeenCalledTimes(2);
   });
 });
 
