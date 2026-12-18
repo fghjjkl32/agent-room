@@ -250,12 +250,13 @@ impl Env {
         ctx
     }
 
-    /// The fake agent plus two test-only markers on their own body line: `BIG` writes a ~3 MB
-    /// file (left for the runner to commit), `DOTENV` commits a `.env` file.
+    /// The fake agent plus test-only markers on their own body line: `BIG` writes a ~3 MB file
+    /// (left for the runner to commit), `DOTENV` commits a `.env` file, `LOCKINDEX` leaves the
+    /// worktree's `index.lock` behind so the runner's commit fails.
     fn ctx_extra(&self) -> RunContext {
         let mut ctx = self.ctx();
         ctx.agent.command_template = Some(format!(
-            "sh '{}' {{prompt_file}} && if grep -q '^BIG$' {{prompt_file}}; then seq 1 300000 | sed 's/^/generated line /' > big.txt; fi && if grep -q '^DOTENV$' {{prompt_file}}; then echo API_KEY=abc > .env && git add .env && git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --no-verify -m 'add env'; fi",
+            "sh '{}' {{prompt_file}} && if grep -q '^BIG$' {{prompt_file}}; then seq 1 300000 | sed 's/^/generated line /' > big.txt; fi && if grep -q '^DOTENV$' {{prompt_file}}; then echo API_KEY=abc > .env && git add .env && git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --no-verify -m 'add env'; fi && if grep -q '^LOCKINDEX$' {{prompt_file}}; then : > \"$(git rev-parse --git-dir)/index.lock\"; fi",
             fake_agent().display()
         ));
         ctx
@@ -351,7 +352,7 @@ async fn failed_item_resets_to_head() {
 async fn stop_kills_within_one_second() {
     let e = env().await;
     let ws = e.workspace().await;
-    let item = e.request(&ws, "SLEEP").await;
+    let item = e.request(&ws, "TOUCH s.txt\nSLEEP").await;
     let mut ctx = e.ctx();
     ctx.heartbeat_interval = Duration::from_secs(30);
     let wake = Arc::new(tokio::sync::Notify::new());
@@ -373,6 +374,43 @@ async fn stop_kills_within_one_second() {
     assert!(matches!(out, RunOutcome::Finished(ref r) if r.state == TaskState::Failed), "{out:?}");
     let alive = Command::new("kill").args(["-0", &pid]).status().unwrap().success();
     assert!(!alive, "sleep child {pid} still running");
+    let head = e.client.workspace(&ws).await.unwrap().base_commit.unwrap();
+    assert!(!e.wt(&ws).join("s.txt").exists(), "the stopped item's file is undone");
+    assert_eq!(git_out(&e.wt(&ws), &["status", "--porcelain"]), "");
+    assert_eq!(git_out(&e.wt(&ws), &["rev-parse", "HEAD"]), head);
+}
+
+#[tokio::test]
+async fn outputs_do_not_carry_over_between_items() {
+    let e = env().await;
+    let ws = e.workspace().await;
+    let first = e.request(&ws, "TOUCH a.txt\nSESSION").await;
+    let second = e.request(&ws, "TOUCH b.txt").await;
+    let ctx = e.ctx();
+    e.run(&ctx, &first).await;
+    let names = |arts: Vec<ArtifactInfo>| arts.into_iter().map(|a| a.name).collect::<Vec<_>>();
+    assert!(names(e.client.task_artifacts(&first.id).await.unwrap()).contains(&"session.txt".to_string()));
+    std::fs::write(e.wt(&ws).join("agent-room-in/old.txt"), "from item 1").unwrap();
+    let r = e.run(&ctx, &second).await;
+    assert_eq!(r.state, TaskState::Done, "{}", r.result);
+    let got = names(e.client.task_artifacts(&second.id).await.unwrap());
+    assert!(got.contains(&"hello.txt".to_string()), "{got:?}");
+    assert!(!got.iter().any(|n| n == "session.txt" || n == "mcp-url.txt"), "item 1's outputs re-uploaded: {got:?}");
+    assert!(!e.wt(&ws).join("agent-room-in/old.txt").exists());
+}
+
+#[tokio::test]
+async fn commit_failure_fails_the_item() {
+    let e = env().await;
+    let ws = e.workspace().await;
+    let item = e.request(&ws, "TOUCH d.txt\nLOCKINDEX").await;
+    let r = e.run(&e.ctx_extra(), &item).await;
+    assert_eq!(r.state, TaskState::Failed, "{}", r.result);
+    assert!(r.result.contains("커밋하지 못해"), "{}", r.result);
+    let snap = e.client.workspace(&ws).await.unwrap();
+    assert!(snap.changes.is_none(), "nothing reported for a failed item");
+    let task = e.client.task(&item.id).await.unwrap();
+    assert_eq!(task.state, TaskState::Failed);
 }
 
 #[tokio::test]

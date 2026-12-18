@@ -202,6 +202,8 @@ pub struct RunContext {
     pub sandbox_exec: Option<PathBuf>,
     /// Notified to make the heartbeat beat now instead of at its next tick (shared workspaces:
     /// the owner stopped the item, and the next beat answers `stale_lease`). Default `None`.
+    /// Wake it with `notify_one` (it keeps a permit when the heartbeat is not waiting at that
+    /// moment), never `notify_waiters` (lost when the heartbeat is mid-request).
     pub heartbeat_wake: Option<Arc<tokio::sync::Notify>>,
 }
 
@@ -811,6 +813,17 @@ pub(crate) async fn execute(
     };
     let out_dir = run_dir.join(OUT_DIR);
     let in_dir = run_dir.join(IN_DIR);
+    if workspace.is_some() {
+        // The shared worktree keeps these git-excluded folders across items: start each item
+        // empty, so an item never uploads or reads what an earlier one left.
+        for d in [&out_dir, &in_dir] {
+            if std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) {
+                std::fs::remove_dir_all(d).with_context(|| format!("{} 를 비우지 못했습니다", d.display()))?;
+            } else if std::fs::symlink_metadata(d).is_ok() {
+                std::fs::remove_file(d).with_context(|| format!("{} 를 지우지 못했습니다", d.display()))?;
+            }
+        }
+    }
     std::fs::create_dir_all(&out_dir)?;
     std::fs::create_dir_all(&in_dir)?;
 
@@ -986,6 +999,7 @@ pub(crate) async fn execute(
 
     let ran_ok = !timed_out && status.success() && !reported_failure;
     let mut commit_note = None;
+    let mut commit_failed = false;
     if let (true, true, Some(wt)) = (runner_commits, ran_ok, worktree_out.as_ref()) {
         let (wt, message) = (wt.clone(), workspace.clone().unwrap_or_else(|| runner_commit_message(task)));
         let committed = tokio::task::spawn_blocking(move || worktree::commit_all(&wt, &message)).await.unwrap_or_else(|e| Err(anyhow!("{e}")));
@@ -995,12 +1009,20 @@ pub(crate) async fn execute(
                     pending.lock().unwrap().push(WorklogEntry { at: now_ms(), kind: WorklogKind::Note, text: "AI 가 남긴 변경을 앱이 이 작업 브랜치에 커밋했습니다.".into() });
                 }
                 if !o.held_back.is_empty() {
-                    let note = format!("비밀 값이 들어 있을 수 있는 새 파일은 커밋하지 않고 작업 복사본에만 남겼습니다:\n{}", held_list(&o.held_back));
+                    // Ruling: a shared worktree is cleaned before the next item, so there the
+                    // held-back files are gone afterwards; the note says so.
+                    let where_ = if workspace.is_some() { "커밋하지 않았습니다. 공동 작업 공간에서는 다음 요청을 시작할 때 지워집니다" } else { "커밋하지 않고 작업 복사본에만 남겼습니다" };
+                    let note = format!("비밀 값이 들어 있을 수 있는 새 파일은 {where_}:\n{}", held_list(&o.held_back));
                     pending.lock().unwrap().push(WorklogEntry { at: now_ms(), kind: WorklogKind::Note, text: redact(&note) });
                     commit_note = Some(redact(&note));
                 }
             }
-            Err(e) => commit_note = Some(redact(&format!("AI 가 남긴 변경을 커밋하지 못했습니다: {e:#}"))),
+            Err(e) => {
+                commit_note = Some(redact(&format!("AI 가 남긴 변경을 커밋하지 못했습니다: {e:#}")));
+                // In a shared workspace uncommitted work is undone before the next item, so an
+                // item whose changes could not be committed has not been done.
+                commit_failed = workspace.is_some();
+            }
         }
     }
 
@@ -1024,7 +1046,9 @@ pub(crate) async fn execute(
     artifacts.extend(patch_artifact);
 
     let exit_code = status.code();
-    let (state, mut body) = if timed_out {
+    let (state, mut body) = if commit_failed {
+        (TaskState::Failed, "AI 는 작업을 마쳤지만 바뀐 내용을 커밋하지 못해 되돌렸습니다.".to_string())
+    } else if timed_out {
         (TaskState::Failed, format!("작업 시간이 {}분을 넘어 중단했습니다.", cap.max_minutes))
     } else if status.success() && !reported_failure {
         (TaskState::Done, final_msg.unwrap_or_else(|| "작업을 마쳤습니다. (AI 가 최종 답변을 남기지 않았습니다.)".into()))

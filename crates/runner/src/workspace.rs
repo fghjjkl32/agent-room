@@ -121,6 +121,9 @@ pub async fn run_workspace_item(
     if snap.state != WorkspaceState::Open {
         return skip("공동 작업 공간이 열려 있지 않아 가져오지 않았습니다.".into());
     }
+    // Ruling: spec §6.1 lists the personal-data screen with the step-1 checks; it runs after the
+    // open-state check here so a request for a closed workspace is skipped, not claimed and
+    // declined (decline claims the item). The AI never sees a declined request either way.
     if let Some(reason) = crate::screen::decline_reason(&task.body) {
         return decline(task, client, ctx, reason).await;
     }
