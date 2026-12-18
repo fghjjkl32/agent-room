@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { IpcError, ipc, onEvent, toAppError, usesMock } from "./ipc";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { IpcError, ipc, ipcMode, NO_SHELL, onEvent, toAppError, usesMock } from "./ipc";
 import { reset } from "./mock";
 import { parseRoute, routePath } from "./router";
 
@@ -64,5 +64,28 @@ describe("ipc", () => {
     expect(parseRoute("nonsense/x/y/z")).toEqual({ name: "rooms" });
     expect(routePath({ name: "thread", roomId: "r 1", taskId: "t" })).toBe("thread/r%201/t");
     expect(parseRoute(routePath({ name: "thread", roomId: "r 1", taskId: "t" }))).toEqual({ name: "thread", roomId: "r 1", taskId: "t" });
+  });
+});
+
+describe("ipc mode", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("uses the mock only in the mock build and tests, never by missing Tauri", () => {
+    expect(ipcMode("mock", false)).toBe("mock");
+    expect(ipcMode("mock", true)).toBe("mock");
+    expect(ipcMode("test", false)).toBe("mock");
+    expect(ipcMode("production", true)).toBe("tauri");
+    expect(ipcMode("development", true)).toBe("tauri");
+    expect(ipcMode("production", false)).toBe("missing");
+    expect(ipcMode("development", false)).toBe("missing");
+  });
+
+  it("fails calls in a real build opened outside the app", async () => {
+    vi.stubEnv("MODE", "production");
+    expect(usesMock()).toBe(false);
+    await expect(ipc.listRooms()).rejects.toMatchObject({ name: "IpcError", message: NO_SHELL });
+    const stop = onEvent("rooms-changed", () => {});
+    expect(typeof stop).toBe("function");
+    stop();
   });
 });

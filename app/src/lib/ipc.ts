@@ -1,5 +1,6 @@
-// One typed function per shell command (spec addendum §3) and the shell's events (§4). Without
-// the Tauri runtime, or with VITE_MOCK_IPC=1, everything goes to the mock in ./mock.ts.
+// One typed function per shell command (spec addendum §3) and the shell's events (§4). Only a
+// build made with `--mode mock` (screenshots, browser preview) or the test run talks to the mock in
+// ./mock.ts; any other build needs the Tauri runtime and fails without it.
 import * as mock from "./mock";
 import type {
   ActivityReport,
@@ -24,10 +25,23 @@ import type {
   ThreadDetail,
 } from "./types";
 
-export function usesMock(): boolean {
-  if (import.meta.env.VITE_MOCK_IPC === "1") return true;
-  return typeof window === "undefined" || !("__TAURI_INTERNALS__" in window);
+/** Where calls go: the mock, the Tauri shell, or nowhere (a real build opened outside the app). */
+export type IpcMode = "mock" | "tauri" | "missing";
+
+/** The vite modes that use the mock: the dedicated `mock` build and vitest. */
+const MOCK_MODES = ["mock", "test"];
+
+export function ipcMode(viteMode: string = import.meta.env.MODE, hasTauri: boolean = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window): IpcMode {
+  if (MOCK_MODES.includes(viteMode)) return "mock";
+  return hasTauri ? "tauri" : "missing";
 }
+
+export function usesMock(): boolean {
+  return ipcMode() === "mock";
+}
+
+/** Shown instead of the app when a real build runs without the Tauri shell. */
+export const NO_SHELL = "Agent Room 앱 안에서만 열 수 있습니다. 설치한 Agent Room 앱을 실행해 주세요.";
 
 const UNKNOWN_ERROR = "알 수 없는 오류가 발생했습니다.";
 
@@ -54,7 +68,9 @@ export class IpcError extends Error {
 
 async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   try {
-    if (usesMock()) return await mock.invoke<T>(cmd, args);
+    const mode = ipcMode();
+    if (mode === "mock") return await mock.invoke<T>(cmd, args);
+    if (mode === "missing") throw new Error(NO_SHELL);
     const { invoke } = await import("@tauri-apps/api/core");
     return await invoke<T>(cmd, args);
   } catch (e) {
@@ -94,7 +110,9 @@ export const ipc = {
 
 /** Calls `cb` for each `name` event until the returned function is called. */
 export function onEvent<K extends EventName>(name: K, cb: (payload: EventPayloads[K]) => void): () => void {
-  if (usesMock()) return mock.listen(name, cb);
+  const mode = ipcMode();
+  if (mode === "mock") return mock.listen(name, cb);
+  if (mode === "missing") return () => {};
   let stopped = false;
   let unlisten: (() => void) | undefined;
   void import("@tauri-apps/api/event")

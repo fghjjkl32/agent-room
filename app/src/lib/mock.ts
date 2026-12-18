@@ -1,5 +1,5 @@
 // A stand-in for the shell, used by tests, `vite dev` in a browser and the screenshot build
-// (VITE_MOCK_IPC=1). Fixture: two joined rooms (one hosted with a join request), one room found
+// (`--mode mock`). Fixture: two joined rooms (one hosted with a join request), one room found
 // on the network, four threads (queued, claimed, done with changes and usage, paused waiting for
 // a person) and one Claude agent with two capabilities.
 import type {

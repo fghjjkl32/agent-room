@@ -171,5 +171,5 @@ Tauri 가 만드는 tokio 런타임(`tauri::async_runtime`) 위에서 다음 작
 - **엔진 이동(R3)**: 기존 CLI 테스트가 그대로 통과해야 합니다. 옮긴 함수에는 루프백에서 방을 열고 참여하는 테스트를 추가합니다.
 - **appcore**: 실제 `start_host` 를 `127.0.0.1` 에서 열고, `MemoryTokenStore` 와 임시 home 을 사용해 방 만들기, 자동 참여, 승인·거절, 범위 규칙, 재시작 후 다시 열기, 참여 진행 이벤트, 스레드 조회, 사람 답장, 이어가기를 검증합니다. 알림 판단 함수와 `runner.toml` 왕복 변환은 단위 테스트로 검증합니다.
 - **화면**: vitest 와 `@testing-library/svelte` 로 IPC 를 흉내 내어 각 화면의 상태(빈 목록, 대기 중, 연결 실패, 방장 여부)를 검증합니다. 린트는 `svelte-check` 와 `tsc` 로 수행합니다.
-- **스크린샷**: `VITE_MOCK_IPC=1` 로 빌드한 결과를 `vite preview` 로 띄우고 headless Chrome 으로 화면마다 밝은·어두운 테마를 캡처합니다.
+- **스크린샷**: `npm run build:mock` (`vite build --mode mock`) 으로 빌드한 결과를 `vite preview` 로 띄우고 headless Chrome 으로 화면마다 밝은·어두운 테마를 캡처합니다.
 - **수동 확인**: 실제 `.app` 으로 트레이 상주, 창 숨김, 종료 경고, 알림, 자동 실행을 `docs/manual-checks.md` 의 새 절에 따라 확인합니다.

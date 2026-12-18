@@ -89,6 +89,12 @@ body {
   height: 100%;
 }
 
+.no-shell {
+  margin: 0;
+  padding: var(--space-6);
+  color: var(--text-secondary);
+}
+
 button,
 input,
 textarea,
