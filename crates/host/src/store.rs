@@ -46,7 +46,6 @@ impl Store {
         Ok(())
     }
 
-    /// Returns the room row, creating it from the given settings on first run.
     /// Creates the room on first start. On later starts the stored room is reopened: its id and
     /// name stay (members and invites know the room by them), while the settings `room_max` and
     /// `thread_cap` follow what the owner passed this time.
@@ -55,7 +54,8 @@ impl Store {
             if row.room_max != room_max || row.thread_cap != thread_cap {
                 let tx = self.conn.transaction()?;
                 tx.execute("UPDATE rooms SET room_max = ?1, thread_cap = ?2 WHERE id = ?3", (autonomy_str(room_max), thread_cap, row.id.as_str()))?;
-                Store::audit(&tx, "owner", "room_settings_changed", autonomy_str(room_max), now)?;
+                let detail = format!("room_max {} -> {}, thread_cap {} -> {thread_cap}", autonomy_str(row.room_max), autonomy_str(room_max), row.thread_cap);
+                Store::audit(&tx, "owner", "room_settings_changed", &detail, now)?;
                 tx.commit()?;
             }
             let opened = RoomOpened::Reopened { requested_name: name.to_string() };
@@ -417,8 +417,10 @@ mod tests {
         assert_eq!(how, RoomOpened::Reopened { requested_name: "다른이름".into() });
         assert_eq!((again.id.clone(), again.name.as_str()), (first.id.clone(), "디자인팀"));
         assert_eq!((again.room_max, again.thread_cap), (Autonomy::A, 30));
-        // Persisted, not only returned.
+        // Persisted, not only returned, and both changes are in the audit log.
         let stored = s.room().unwrap().unwrap();
         assert_eq!((stored.room_max, stored.thread_cap), (Autonomy::A, 30));
+        let detail: String = s.conn.query_row("SELECT subject FROM audit WHERE action = 'room_settings_changed'", [], |r| r.get(0)).unwrap();
+        assert_eq!(detail, "room_max B -> A, thread_cap 20 -> 30");
     }
 }

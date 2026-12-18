@@ -200,14 +200,9 @@ async fn events(State(state): State<Shared>, Extension(Caller(member)): Extensio
     let presence = Presence::new(state.clone(), member.clone());
     let backlog = queue::available_for_member(&state, &member).map_err(internal)?;
     let closing = state.closing.subscribe();
-    Ok(ws.on_upgrade(move |socket| pump_events(socket, rx, presence, member, backlog, closing)))
+    let timing = state.ws;
+    Ok(ws.on_upgrade(move |socket| pump_events(socket, rx, presence, member, backlog, closing, timing)))
 }
-
-/// The host pings every member socket this often (members answer with a pong).
-const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
-/// No frame from the member for this long → the socket is dead (the member pings every 20 s and
-/// answers our pings), so it is closed and the member stops counting as online.
-const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 async fn pump_events(
     mut socket: WebSocket,
@@ -216,26 +211,27 @@ async fn pump_events(
     member: MemberId,
     backlog: Vec<proto::Event>,
     mut closing: tokio::sync::watch::Receiver<bool>,
+    timing: crate::WsTiming,
 ) {
     use tokio::sync::broadcast::error::RecvError;
     for ev in backlog {
         let Ok(text) = serde_json::to_string(&ev) else { continue };
-        if socket.send(WsMessage::Text(text.into())).await.is_err() {
+        if !send_within(&mut socket, WsMessage::Text(text.into()), timing.send_timeout).await {
             return;
         }
     }
-    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + timing.ping_every, timing.ping_every);
     let mut last_frame = tokio::time::Instant::now();
     loop {
         if *closing.borrow() {
-            let _ = socket.send(WsMessage::Close(None)).await;
+            send_within(&mut socket, WsMessage::Close(None), timing.send_timeout).await;
             break;
         }
         tokio::select! {
             _ = closing.changed() => continue,
-            _ = tokio::time::sleep_until(last_frame + IDLE_TIMEOUT) => break,
+            _ = tokio::time::sleep_until(last_frame + timing.idle_timeout) => break,
             _ = ping.tick() => {
-                if socket.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
+                if !send_within(&mut socket, WsMessage::Ping(Vec::new().into()), timing.send_timeout).await {
                     break;
                 }
             }
@@ -249,13 +245,13 @@ async fn pump_events(
                         continue;
                     }
                     let Ok(text) = serde_json::to_string(&event) else { continue };
-                    if socket.send(WsMessage::Text(text.into())).await.is_err() {
+                    if !send_within(&mut socket, WsMessage::Text(text.into()), timing.send_timeout).await {
                         break;
                     }
                 }
                 // Slow consumer: events were dropped. Close so the client reconnects and resyncs.
                 Err(RecvError::Lagged(_)) => {
-                    let _ = socket.send(WsMessage::Close(None)).await;
+                    send_within(&mut socket, WsMessage::Close(None), timing.send_timeout).await;
                     break;
                 }
                 Err(RecvError::Closed) => break,
@@ -270,4 +266,10 @@ async fn pump_events(
             }
         }
     }
+}
+
+/// Sends one frame; false when it failed or the member did not take it within `limit` (a peer
+/// that stopped reading must not hold the pump, and with it the member's presence, forever).
+async fn send_within(socket: &mut WebSocket, msg: WsMessage, limit: std::time::Duration) -> bool {
+    matches!(tokio::time::timeout(limit, socket.send(msg)).await, Ok(Ok(())))
 }

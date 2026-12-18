@@ -171,3 +171,25 @@ async fn agent_busy_while_claim_held() {
     assert_eq!(status(w).await, AgentStatus::Online);
     h.shutdown().await;
 }
+
+#[tokio::test]
+async fn silent_member_socket_is_closed_and_goes_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = common::start_configured(dir.path(), |cfg| {
+        cfg.ws = host::WsTiming { ping_every: Duration::from_millis(100), idle_timeout: Duration::from_millis(400), send_timeout: Duration::from_secs(1) };
+    })
+    .await;
+    let c = pinned_client(h.fingerprint);
+    let (_, token) = join_member(&h, &c, "민수").await;
+    put(&c, &h, &token, &reg("a1", vec![])).await;
+    // The member never reads (so it never answers pings) and never sends: a dead link.
+    let ws = ws_connect(&h, &token).await.unwrap();
+    assert_eq!(list(&c, &h, &token).await[0].status, AgentStatus::Online);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while list(&c, &h, &token).await[0].status != AgentStatus::Offline {
+        assert!(std::time::Instant::now() < deadline, "the silent socket was never closed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(ws);
+    h.shutdown().await;
+}

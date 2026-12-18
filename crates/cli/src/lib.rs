@@ -536,10 +536,17 @@ impl Room {
     async fn rescan_queued(self: Arc<Self>) {
         let Ok(queued) = self.client.list_tasks(Some(TaskState::Queued), Some(RESCAN_LIMIT)).await else { return };
         for t in queued {
-            if self.pick(&t).is_some() && !self.in_flight.lock().unwrap().contains(&t.id) {
+            let Some((agent, cap, _)) = self.pick(&t) else { continue };
+            if self.has_free_slot(&agent, &cap) && !self.in_flight.lock().unwrap().contains(&t.id) {
                 self.spawn(self.clone().take_boxed(t.id));
             }
         }
+    }
+
+    /// Whether `cap` of `agent` runs fewer tasks than its `max_concurrent` right now.
+    fn has_free_slot(&self, agent: &AgentCfg, cap: &CapabilityCfg) -> bool {
+        let running = self.running.lock().unwrap();
+        running.get(&(agent.name.clone(), cap.name.clone())).copied().unwrap_or(0) < cap.max_concurrent.max(1)
     }
 
     /// After a reconnect: queued work, and questions on our own requests that came in while the

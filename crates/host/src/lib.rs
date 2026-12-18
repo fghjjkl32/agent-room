@@ -85,6 +85,25 @@ impl Subscription {
     }
 }
 
+/// Keepalive of member event sockets.
+#[derive(Debug, Clone, Copy)]
+pub struct WsTiming {
+    /// The host pings every member socket this often (members answer with a pong).
+    pub ping_every: std::time::Duration,
+    /// No frame from the member for this long → the socket is dead (members ping every 20 s and
+    /// answer our pings), so it is closed and the member stops counting as online.
+    pub idle_timeout: std::time::Duration,
+    /// Longest wait for one frame to be sent; a member that stopped reading is dropped.
+    pub send_timeout: std::time::Duration,
+}
+
+impl Default for WsTiming {
+    fn default() -> Self {
+        use std::time::Duration;
+        Self { ping_every: Duration::from_secs(20), idle_timeout: Duration::from_secs(60), send_timeout: Duration::from_secs(10) }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HostConfig {
     pub data_dir: PathBuf,
@@ -101,12 +120,14 @@ pub struct HostConfig {
     /// Address put in invites and mDNS records. `None` = the bound address. Set it when binding
     /// to `0.0.0.0` so invites carry a concrete, reachable LAN IP (R15).
     pub advertise_addr: Option<IpAddr>,
+    /// Keepalive of member event sockets.
+    pub ws: WsTiming,
 }
 
 impl HostConfig {
     /// Defaults: room max `A`, thread cap 20, artifact limit 200 MB.
     pub fn new(data_dir: PathBuf, bind: SocketAddr, room_name: String) -> Self {
-        Self { data_dir, bind, room_name, room_max: Autonomy::A, thread_cap: 20, artifact_max_bytes: 200 * 1024 * 1024, clock: Arc::new(SystemClock), advertise_mdns: false, advertise_addr: None }
+        Self { data_dir, bind, room_name, room_max: Autonomy::A, thread_cap: 20, artifact_max_bytes: 200 * 1024 * 1024, clock: Arc::new(SystemClock), advertise_mdns: false, advertise_addr: None, ws: WsTiming::default() }
     }
 }
 
@@ -127,6 +148,7 @@ pub struct HostState {
     pub(crate) connections: Mutex<HashMap<MemberId, usize>>,
     /// Flipped to `true` on shutdown so open `/v1/events` sockets close.
     pub(crate) closing: tokio::sync::watch::Sender<bool>,
+    pub(crate) ws: WsTiming,
     /// Address handed out in invites.
     addr: SocketAddr,
     fingerprint: [u8; 32],
@@ -217,6 +239,7 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
         undelivered: Mutex::new(HashMap::new()),
         connections: Mutex::new(HashMap::new()),
         closing: tokio::sync::watch::Sender::new(false),
+        ws: cfg.ws,
         addr,
         fingerprint,
     });
