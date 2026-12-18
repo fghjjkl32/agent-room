@@ -3,7 +3,7 @@
 //! `serve` with injected token storage, git credentials and PR API addresses (no keychain, no
 //! network).
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use mcp::{load_or_create_mcp_token, serve_mcp, McpHandle, RoomRegistry};
 use member::{load_saved_rooms, EventItem, EventOptions, FileTokenStore, IfaceAddr, KeychainTokenStore, RoomClient, TokenStore};
@@ -281,6 +281,10 @@ impl ServeHandle {
 /// everything is connected and registered.
 pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
     let out = opts.output.clone();
+    // `~` decides what is personal (spec §12.6): without it nothing could be protected.
+    if opts.user_home.as_os_str().is_empty() || opts.user_home == Path::new("/") || !opts.user_home.is_absolute() {
+        bail!("HOME 환경 변수가 비어 있거나 올바르지 않아 시작하지 않습니다. 개인 정보 보호 범위를 정하려면 홈 폴더(HOME)가 필요합니다. HOME 을 설정한 뒤 다시 실행해 주세요.");
+    }
     let path = opts.runner_config.clone().unwrap_or_else(|| RunnerConfig::default_path(&opts.home));
     let (cfg, warnings) = if path.exists() {
         RunnerConfig::load(&path, &opts.user_home)?
@@ -290,6 +294,15 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
     };
     for w in warnings {
         out(&w);
+    }
+    let mut cfg = cfg;
+    let sandbox_exec = runner::sandbox::available();
+    if let Some(why) = runner::no_sandbox(sandbox_exec.as_deref(), &cfg.privacy) {
+        // Fail closed: no capability is registered, so no request can reach an AI here.
+        out(&why);
+        cfg.disable_all();
+    } else if sandbox_exec.is_none() {
+        out("[주의] 운영체제 격리(sandbox-exec) 없이 AI 를 실행합니다 ([privacy] unsafe_no_sandbox). 개인 정보는 안내문과 요청 검사로만 보호됩니다.");
     }
     // Per-task lending folders left by a run that never finished (the app was stopped).
     for cap in cfg.agent.iter().flat_map(|a| &a.capability).filter(|c| c.kind == CapabilityKind::Lending) {
@@ -349,6 +362,8 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
             let mut c = AnswerCfg::new(opts.home.clone(), registry.clone(), mcp_url.clone(), a.clone());
             c.user_home = opts.user_home.clone();
             c.notify = Some(human_tx.clone());
+            c.privacy = cfg.privacy.clone();
+            c.sandbox_exec = sandbox_exec.clone();
             c
         });
         let room = Arc::new(Room {
@@ -601,7 +616,9 @@ impl Room {
         let Some(cfg) = &self.answer else { return };
         match handle_event(cfg, &self.client, &self.tracker, &ev).await {
             Ok(Some(o)) => {
-                if let Some(why) = &o.diagnostic {
+                if o.declined.is_some() {
+                    self.say(&format!("[개인 정보 요청 거절] 작업 {} 의 질문이 PC 주인의 개인 정보를 요구해 AI 를 실행하지 않고 거절 답변을 보냈습니다.", o.answer.task_id));
+                } else if let Some(why) = &o.diagnostic {
                     self.say(&format!("작업 {} 의 질문에 자동 답변 AI 가 답하지 못했습니다: {why} 질문을 사람 확인으로 넘겼습니다.", o.answer.task_id));
                 } else if o.ai_replied && !o.needs_human {
                     self.say(&format!("작업 {} 의 질문에 AI 가 자동으로 답했습니다.", o.answer.task_id));
@@ -669,6 +686,7 @@ impl Room {
         let mut ctx = RunContext::new(self.home.clone(), self.registry.clone(), self.mcp_url.clone(), agent, agent_id);
         ctx.user_home = self.user_home.clone();
         ctx.access = self.cfg.access_rules();
+        ctx.privacy = self.cfg.privacy.clone();
         if cap.kind == CapabilityKind::Code {
             let requester = match self.client.agents().await {
                 Ok(list) => list.into_iter().find(|a| a.id == task.from_agent).map(|a| a.name),
@@ -678,6 +696,10 @@ impl Room {
             ctx.post_run = Some(Arc::new(PrPostRun::new(self.creds.clone(), self.api.clone(), requester)));
         }
         let ran = match run_task(&cap, &task, &self.client, &ctx).await {
+            Ok(RunOutcome::Finished(r)) if r.declined.is_some() => {
+                self.say(&format!("[개인 정보 요청 거절] 작업 {} 은 PC 주인의 개인 정보를 요구해 AI 를 실행하지 않고 거절했습니다. 요청한 쪽에 이유를 보냈습니다.", r.task_id));
+                false
+            }
             Ok(RunOutcome::Finished(r)) => {
                 self.say(&format!("작업 {} 을 '{}' 로 처리했습니다: {}", r.task_id, cap.name, state_label(r.state)));
                 true
@@ -715,6 +737,19 @@ mod tests {
         assert_eq!(absolute_home(&rel).unwrap(), dir.path().canonicalize().unwrap());
         // `.` resolves to the current folder, never stays relative.
         assert_eq!(absolute_home(Path::new(".")).unwrap(), cwd.canonicalize().unwrap());
+    }
+
+    #[tokio::test]
+    async fn serve_refuses_to_start_without_a_home() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in ["", "/", "relative/home"] {
+            let creds = Arc::new(runner::StaticCreds { github: None, bitbucket: None });
+            let mut opts = ServeOptions::new(dir.path().to_path_buf(), Arc::new(member::MemoryTokenStore::default()), creds);
+            opts.user_home = PathBuf::from(bad);
+            opts.mcp_port = 0;
+            let err = serve(opts).await.err().expect("refused").to_string();
+            assert!(err.contains("HOME"), "{bad:?}: {err}");
+        }
     }
 
     #[test]

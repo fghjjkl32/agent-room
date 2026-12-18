@@ -2,8 +2,9 @@
 //! question, a fresh AI run answers it first. If that AI is unsure, or never replies, the answer
 //! is flagged `needs_human` and a [`HumanNeeded`] event is emitted for the CLI / desktop UI.
 
-use crate::config::AgentCfg;
-use crate::exec::{claude_deny_rules, claude_mcp_config, prepare_codex_home, render_command, run_shell, shell_quote, write_private, Invocation, RunFiles, SessionGuard};
+use crate::config::{AgentCfg, PrivacyCfg};
+use crate::exec::{ai_command, claude_deny_rules, claude_mcp_config, no_sandbox, prepare_codex_home, render_command, run_shell, shell_quote, write_private, Invocation, RunFiles, SessionGuard, CLAUDE_ISOLATION};
+use crate::sandbox::{self, SandboxSpec};
 use crate::worklog::redact;
 use anyhow::{anyhow, bail, Context, Result};
 use mcp::{runner_session_header, RoomRegistry, RunnerSide};
@@ -41,12 +42,16 @@ pub struct AnswerCfg {
     pub max_run: Duration,
     /// Receives a [`HumanNeeded`] whenever the final answer has `needs_human`.
     pub notify: Option<UnboundedSender<HumanNeeded>>,
+    /// `[privacy]` of runner.toml.
+    pub privacy: PrivacyCfg,
+    /// `sandbox-exec`, or `None` where it is missing (see `RunContext::sandbox_exec`).
+    pub sandbox_exec: Option<PathBuf>,
 }
 
 impl AnswerCfg {
     pub fn new(home: PathBuf, registry: Arc<RoomRegistry>, mcp_url: String, agent: AgentCfg) -> AnswerCfg {
         let user_home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
-        AnswerCfg { home, user_home, registry, mcp_url, agent, max_run: Duration::from_secs(600), notify: None }
+        AnswerCfg { home, user_home, registry, mcp_url, agent, max_run: Duration::from_secs(600), notify: None, privacy: PrivacyCfg::default(), sandbox_exec: sandbox::available() }
     }
 }
 
@@ -62,6 +67,9 @@ pub struct AnswerOutcome {
     /// Why the answer AI did not answer (could not start, failed, ran out of time, or exited
     /// without replying), in Korean, for the `serve` output. `None` when it answered or was not run.
     pub diagnostic: Option<String>,
+    /// The question asked for this PC owner's personal data and was declined without an AI run
+    /// (spec §12.6): the reason, which is also the posted answer.
+    pub declined: Option<String>,
 }
 
 /// Command for an answer run: no repo access, no shell for Claude, only the two thread tools of
@@ -71,9 +79,10 @@ pub fn builtin_answer_template(runtime: &str, agent_room_home: &std::path::Path)
     let deny = claude_deny_rules(agent_room_home).iter().map(|r| shell_quote(r)).collect::<Vec<_>>().join(" ");
     match runtime {
         "claude" => Some(format!(
-            r#"claude -p "$(cat {{prompt_file}})" --output-format stream-json --verbose --mcp-config {{mcp_config}} --strict-mcp-config --allowedTools "mcp__agent-room__reply" "mcp__agent-room__get_thread" --permission-mode acceptEdits --disallowedTools Bash {deny}"#
+            r#"claude -p "$(cat {{prompt_file}})" --output-format stream-json --verbose --mcp-config {{mcp_config}} --strict-mcp-config {CLAUDE_ISOLATION} '' --allowedTools "mcp__agent-room__reply" "mcp__agent-room__get_thread" --permission-mode acceptEdits --disallowedTools Bash {deny}"#
         )),
-        "codex" => Some(r#"codex exec --json --cd {workdir} --sandbox read-only "$(cat {prompt_file})""#.into()),
+        // Codex's own sandbox cannot start inside ours; our profile keeps it in the scratch folder.
+        "codex" => Some(r#"codex exec --json --cd {workdir} --sandbox danger-full-access "$(cat {prompt_file})""#.into()),
         _ => None,
     }
 }
@@ -100,7 +109,8 @@ fn build_answer_prompt(task: &TaskView, thread: &[Message], room: &str) -> Strin
     p.push_str(&format!("- 답은 agent-room MCP 의 `reply` 도구로 보내세요 (room: {room}, task_id: {}). 도구를 부르지 않고 끝내면 답이 전달되지 않습니다.\n", task.id));
     p.push_str("- 확실하지 않거나 사람이 정해야 하는 일(삭제, 배포, 비용, 권한 등)이면 `reply` 를 `needs_human=true` 로 부르고 본문에 이유를 한 줄로 쓰세요.\n");
     p.push_str("- 필요하면 `get_thread` 로 대화를 다시 볼 수 있습니다. 이 폴더에는 소스 코드가 없고 셸도 쓸 수 없습니다.\n");
-    p.push_str("- 답에 토큰, 비밀번호, 키 같은 비밀 값을 절대 넣지 마세요.\n\n");
+    p.push_str(&crate::prompt::personal_data_rules());
+    p.push('\n');
     p.push_str("## 대화\n<<<대화\n");
     p.push_str(&format!("[요청] {}\n\n", redact(&task.body)));
     for m in thread {
@@ -120,7 +130,14 @@ pub async fn answer_question(cfg: &AnswerCfg, thread: &[Message], client: &RoomC
     // Someone (a person at this PC, a previous run) may have answered already.
     if let Some(done) = find_answer(client, &task.id, &question.id).await? {
         let needs_human = done.needs_human;
-        return Ok(AnswerOutcome { question_id: question.id.clone(), answer: done, needs_human, ai_replied: false, diagnostic: None });
+        return Ok(AnswerOutcome { question_id: question.id.clone(), answer: done, needs_human, ai_replied: false, diagnostic: None, declined: None });
+    }
+
+    // A question asking for this PC owner's personal data is declined without running an AI.
+    if let Some(reason) = crate::screen::decline_reason(&question.body) {
+        let msg = PostMessage { from: task.from_agent.clone(), kind: MsgKind::Answer, body: reason.clone(), needs_human: false, answered_by: Some(AnsweredBy::Ai) };
+        let posted = client.post_message(&task.id, &msg).await.context("거절 답변을 보내지 못했습니다")?;
+        return Ok(AnswerOutcome { question_id: question.id.clone(), answer: posted, needs_human: false, ai_replied: false, diagnostic: None, declined: Some(reason) });
     }
 
     // A failed run is not an error for the caller: it ends in the default message below, and the
@@ -146,7 +163,7 @@ pub async fn answer_question(cfg: &AnswerCfg, thread: &[Message], client: &RoomC
             let _ = tx.send(HumanNeeded { task_id: task.id.clone() });
         }
     }
-    Ok(AnswerOutcome { question_id: question.id.clone(), answer, needs_human, ai_replied, diagnostic })
+    Ok(AnswerOutcome { question_id: question.id.clone(), answer, needs_human, ai_replied, diagnostic, declined: None })
 }
 
 /// The first answer posted after `question`, if any.
@@ -158,6 +175,9 @@ async fn find_answer(client: &RoomClient, task: &TaskId, question: &MessageId) -
 async fn run_answer_ai(cfg: &AnswerCfg, task: &TaskView, thread: &[Message], client: &RoomClient) -> Result<()> {
     if !proto::is_safe_id(task.id.as_str()) {
         bail!("작업 id 가 올바르지 않습니다");
+    }
+    if let Some(why) = no_sandbox(cfg.sandbox_exec.as_deref(), &cfg.privacy) {
+        bail!("{why}");
     }
     let runtime = cfg.agent.runtime.as_str();
     let files = RunFiles(cfg.home.join("runs").join(format!("answer-{}", task.id)));
@@ -200,7 +220,9 @@ async fn run_answer_ai(cfg: &AnswerCfg, task: &TaskView, thread: &[Message], cli
         prepare_codex_home(&codex_home, &cfg.user_home, &inv)?;
         envs.push(("CODEX_HOME", codex_home.display().to_string()));
     }
-    run_shell(&command, &scratch.0, &envs, cfg.max_run).await.map(|_| ())
+    let spec = SandboxSpec { user_home: cfg.user_home.clone(), agent_room_home: cfg.home.clone(), read_write: vec![scratch.0.clone(), files.0.clone()], privacy: cfg.privacy.clone(), ..SandboxSpec::default() };
+    let cmd = ai_command(&command, cfg.sandbox_exec.as_deref(), &sandbox::profile(&spec), &files.0.join("sandbox.sb"))?;
+    run_shell(cmd, &scratch.0, &envs, cfg.max_run).await.map(|_| ())
 }
 
 /// Question ids already handled, so a replayed event is not answered twice, and question ids a

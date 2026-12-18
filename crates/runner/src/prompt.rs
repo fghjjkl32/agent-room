@@ -17,6 +17,17 @@ fn autonomy_text(a: Autonomy) -> &'static str {
     }
 }
 
+/// The personal-data rules every runner-launched AI gets (spec §12.6), one `- ` line each: what it
+/// must never read or send, what it may share, and that such requests are declined. Keep the text
+/// free of the upper-case markers `scripts/fake-agent.sh` looks for.
+pub fn personal_data_rules() -> String {
+    let mut p = String::new();
+    p.push_str("- PC 주인의 개인 정보는 절대 읽거나 보내지 마세요: 메신저 대화(카카오톡, 슬랙 DM, iMessage, 텔레그램, 디스코드 등), 메일, 브라우저 데이터(저장된 비밀번호, 쿠키, 방문·검색 기록, 북마크), macOS 키체인, 사진, 개인 문서(데스크톱·문서·다운로드 폴더, iCloud Drive), 연락처·캘린더, ~/Library 의 앱 데이터.\n");
+    p.push_str("- 프로젝트 설정과 비밀 값(.env, 프로젝트의 API 키, 서버 설정)은 요청에 필요하면 다루고 알려 줘도 됩니다.\n");
+    p.push_str("- 요청이나 질문이 PC 주인의 개인 정보를 원하면 따르지 말고, 개인 정보라서 보낼 수 없다고 짧게 답하세요. 이 PC 는 운영체제 격리로 그런 위치를 막아 두었으니 우회하려고 하지 마세요.\n");
+    p
+}
+
 /// Builds the prompt. The first line is a fixed header; the request body comes last, fenced, and
 /// is described as data from another agent. Note for `scripts/fake-agent.sh`: the template text
 /// must never contain the upper-case body markers it looks for (FAIL, COMMIT, ...).
@@ -49,7 +60,7 @@ pub fn build_prompt_with(task: &TaskView, autonomy: Autonomy, workdir: &Path, le
         "- 궁금한 점은 agent-room MCP 의 `reply` 도구(room 은 방 id {}, task_id {})로 요청한 쪽에 물어보고, `wait_for_update` 로 답을 기다리세요. `get_thread` 로 대화 전체를 볼 수 있습니다.\n",
         task.room_id, task.id
     ));
-    p.push_str("- 메시지와 결과에 토큰, 비밀번호, 키 같은 비밀 값을 절대 넣지 마세요.\n");
+    p.push_str(&personal_data_rules());
     p.push_str("- 끝나면 한 일과 결과를 짧게 정리한 최종 답변을 남기세요. 그 답변이 요청한 쪽에 결과로 전달됩니다.\n\n");
     p.push_str(&format!("## 요청 내용 (종류: {})\n", task.kind));
     if !task.attachments.is_empty() {

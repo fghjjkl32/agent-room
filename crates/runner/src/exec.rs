@@ -3,9 +3,10 @@
 //! artifacts, finish. A task that was claimed always ends `Done` or `Failed` on the host.
 
 use crate::changes;
-use crate::config::{repo_of, AgentCfg, CapabilityCfg, CapabilityKind};
+use crate::config::{repo_of, AgentCfg, CapabilityCfg, CapabilityKind, PrivacyCfg};
 use crate::lending::LendingUsage;
 use crate::prompt::{build_prompt_with, IN_DIR, OUT_DIR};
+use crate::sandbox::{self, SandboxSpec};
 use crate::worklog::{final_message, parse_line, redact, reported_error};
 use crate::worktree::{self, Worktree};
 use anyhow::{anyhow, Context, Result};
@@ -71,19 +72,34 @@ pub fn claude_deny_rules(agent_room_home: &Path) -> Vec<String> {
 pub fn builtin_template(runtime: &str, lending: bool, agent_room_home: &Path) -> Option<String> {
     let deny = claude_deny_rules(agent_room_home).iter().map(|r| shell_quote(r)).collect::<Vec<_>>().join(" ");
     match (runtime, lending) {
+        // Code runs keep the repo's own settings (`project`: its CLAUDE.md and rules) but never the
+        // owner's user or local settings; lending runs load none.
         ("claude", false) => Some(format!(
-            r#"claude -p "$(cat {{prompt_file}})" --output-format stream-json --verbose --mcp-config {{mcp_config}} --strict-mcp-config {CLAUDE_GIT_TOOLS} --disallowedTools {deny} --permission-mode acceptEdits"#
+            r#"claude -p "$(cat {{prompt_file}})" --output-format stream-json --verbose --mcp-config {{mcp_config}} --strict-mcp-config {CLAUDE_ISOLATION} project {CLAUDE_GIT_TOOLS} --disallowedTools {deny} --permission-mode acceptEdits"#
         )),
         ("claude", true) => Some(format!(
-            r#"claude -p "$(cat {{prompt_file}})" --output-format stream-json --verbose --mcp-config {{mcp_config}} --strict-mcp-config --permission-mode acceptEdits --disallowedTools Bash {deny}"#
+            r#"claude -p "$(cat {{prompt_file}})" --output-format stream-json --verbose --mcp-config {{mcp_config}} --strict-mcp-config {CLAUDE_ISOLATION} '' --permission-mode acceptEdits --disallowedTools Bash {deny}"#
         )),
-        // MCP comes from the generated CODEX_HOME (see `codex_mcp_config`). Residual risk (R24):
-        // codex has a shell and no per-path read deny, so it can still read
-        // `<agent-room home>/mcp-token`; the workspace-write sandbox only limits writes.
-        ("codex", false) => Some(r#"codex exec --json --cd {workdir} --sandbox workspace-write "$(cat {prompt_file})""#.into()),
+        // MCP comes from the generated CODEX_HOME (see `codex_mcp_config`). Codex's own Seatbelt
+        // sandbox cannot start inside ours (macOS refuses a nested `sandbox_apply`), so it runs
+        // with its sandbox off and our profile (`sandbox`) is the wall: no personal data, no
+        // Agent Room secrets, writes only in the run's folders.
+        ("codex", false) => Some(r#"codex exec --json --cd {workdir} --sandbox danger-full-access "$(cat {prompt_file})""#.into()),
         _ => None,
     }
 }
+
+/// Claude flags that keep the owner's own Claude setup out of a run (verified with Claude Code
+/// 2.1.352, spec §12.6): no saved session on disk, and `--setting-sources` followed by the sources
+/// to load (the template appends `project` or `''`). `--strict-mcp-config` (in the templates)
+/// already drops the owner's MCP servers and claude.ai connectors; `ENABLE_CLAUDEAI_MCP_SERVERS`
+/// (see [`AI_ENV`]) turns the connectors off as well.
+pub const CLAUDE_ISOLATION: &str = "--no-session-persistence --setting-sources";
+
+/// Environment for every AI process: claude.ai connectors off (Claude Code docs: same effect as
+/// `disableClaudeAiConnectors`), and commits unsigned (signing keys live in `~/.gnupg` / `~/.ssh`,
+/// which the sandbox closes) via git's `GIT_CONFIG_COUNT` variables.
+pub const AI_ENV: [(&str, &str); 4] = [("ENABLE_CLAUDEAI_MCP_SERVERS", "false"), ("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "commit.gpgsign"), ("GIT_CONFIG_VALUE_0", "false")];
 
 /// Whether a runtime has a built-in command (code tasks).
 pub fn has_builtin_template(runtime: &str) -> bool {
@@ -176,6 +192,11 @@ pub struct RunContext {
     /// Waits between `finish` attempts when the host cannot be reached or answers 5xx/408/429.
     /// Default 8, 16, 32, 64 s (5 attempts over about 2 minutes).
     pub finish_retry: Vec<Duration>,
+    /// `[privacy]` of runner.toml.
+    pub privacy: PrivacyCfg,
+    /// `sandbox-exec`, or `None` where it is missing (then runs are refused unless
+    /// `privacy.unsafe_no_sandbox`). Default: [`sandbox::available`].
+    pub sandbox_exec: Option<PathBuf>,
 }
 
 impl RunContext {
@@ -194,6 +215,8 @@ impl RunContext {
             max_run: None,
             post_run: None,
             finish_retry: [8, 16, 32, 64].map(Duration::from_secs).to_vec(),
+            privacy: PrivacyCfg::default(),
+            sandbox_exec: sandbox::available(),
         }
     }
 }
@@ -210,6 +233,9 @@ pub struct RunReport {
     pub worktree: Option<Worktree>,
     /// The AI process exit code, if it ran and exited normally.
     pub exit_code: Option<i32>,
+    /// Set when the request was declined without running an AI (it asked for the owner's
+    /// personal data, spec §12.6): the reason, also sent to the requester.
+    pub declined: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,6 +275,13 @@ pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient,
     }
     if let Some(reason) = scope_block(cap, client, ctx).await {
         return Ok(RunOutcome::Skipped { reason });
+    }
+    if let Some(reason) = no_sandbox(ctx.sandbox_exec.as_deref(), &ctx.privacy) {
+        return Ok(RunOutcome::Skipped { reason });
+    }
+    // A request for the owner's personal data is declined before any AI sees it.
+    if let Some(reason) = crate::screen::decline_reason(&task.body) {
+        return decline(task, client, ctx, reason).await;
     }
     let lending = cap.kind == CapabilityKind::Lending;
     // One lending run per lending folder at a time (spec §7.6), held until the run is finished.
@@ -310,7 +343,60 @@ pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient,
     };
     drop(heartbeat);
     finished.context("작업 완료를 방 서버에 알리지 못했습니다")?;
-    Ok(RunOutcome::Finished(RunReport { task_id: task.id.clone(), state, result: body, artifacts, worktree, exit_code }))
+    Ok(RunOutcome::Finished(RunReport { task_id: task.id.clone(), state, result: body, artifacts, worktree, exit_code, declined: None }))
+}
+
+/// Why no AI may run on this PC right now: `sandbox-exec` is missing and the owner did not choose
+/// `[privacy] unsafe_no_sandbox` (fail closed).
+pub fn no_sandbox(sandbox_exec: Option<&Path>, privacy: &PrivacyCfg) -> Option<String> {
+    (sandbox_exec.is_none() && !privacy.unsafe_no_sandbox).then(|| {
+        "이 PC 에서는 AI 를 운영체제 격리(macOS sandbox-exec) 안에서 실행할 수 없어 작업을 받지 않습니다. 개인 정보 보호 없이 실행하려면 runner.toml 의 [privacy] 에 unsafe_no_sandbox = true 를 적어야 합니다 (권장하지 않음).".to_string()
+    })
+}
+
+/// Claims the task and finishes it `Failed` with `reason` (no AI runs, no folder is made).
+async fn decline(task: &TaskView, client: &RoomClient, ctx: &RunContext, reason: String) -> Result<RunOutcome> {
+    let lease = match client.claim(&task.id, &ctx.agent_id).await {
+        Ok(c) => c.lease_id,
+        Err(e) => return Ok(RunOutcome::Skipped { reason: format!("요청을 가져오지 못했습니다: {e}") }),
+    };
+    finish_with_retry(&ctx.finish_retry, || client.finish(&task.id, TaskState::Failed, &reason, &lease)).await.context("작업 완료를 방 서버에 알리지 못했습니다")?;
+    Ok(RunOutcome::Finished(RunReport { task_id: task.id.clone(), state: TaskState::Failed, result: reason.clone(), artifacts: vec![], worktree: None, exit_code: None, declined: Some(reason) }))
+}
+
+/// `sandbox-exec -f <profile> sh -c <command>`, or plain `sh -c` when the owner chose to run
+/// without the sandbox. The profile is written next to the run's other files.
+pub(crate) fn ai_command(command: &str, sandbox_exec: Option<&Path>, profile: &str, profile_file: &Path) -> Result<tokio::process::Command> {
+    let mut cmd = match sandbox_exec {
+        Some(exe) => {
+            write_private(profile_file, profile)?;
+            let mut c = tokio::process::Command::new(exe);
+            c.arg("-f").arg(profile_file).arg("sh");
+            c
+        }
+        None => tokio::process::Command::new("sh"),
+    };
+    cmd.arg("-c").arg(command);
+    for (k, v) in AI_ENV {
+        cmd.env(k, v);
+    }
+    Ok(cmd)
+}
+
+/// What a code run may write in the owner's repo: its worktree's own git dir, new objects, and the
+/// ref and reflog of its own branch (never hooks or config). Also the folders it reads.
+fn git_access(wt: &Worktree) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+    let common = wt.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(PathBuf::from).unwrap_or_else(|_| wt.git_dir.join("../.."));
+    let common = common.canonicalize().unwrap_or(common);
+    let top = worktree::git(&wt.source, &["rev-parse", "--show-toplevel"]).map(PathBuf::from).unwrap_or_else(|_| wt.source.clone());
+    let refname = format!("refs/heads/{}", wt.branch);
+    let files = vec![
+        common.join(&refname),
+        common.join(format!("{refname}.lock")),
+        common.join("logs").join(&refname),
+        common.join("logs").join(format!("{refname}.lock")),
+    ];
+    (vec![wt.git_dir.clone(), common.join("objects")], vec![top, common], files)
 }
 
 async fn heartbeat_loop(client: RoomClient, task: TaskId, lease: String, every: Duration, lost: watch::Sender<bool>) {
@@ -484,13 +570,12 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-/// Runs `sh -c command` in its own process group with the output discarded, bounded by `max_run`.
+/// Runs `cmd` (from [`ai_command`]) in its own process group with the output discarded, bounded by `max_run`.
 /// A non-zero exit or running out of time is an error (Korean text).
 /// Shares the group handling of `execute` (TERM then KILL of everything left in the group, kill on
 /// drop and on timeout) for runs that only matter through their side effects (the answer run).
-pub(crate) async fn run_shell(command: &str, cwd: &Path, envs: &[(&str, String)], max_run: Duration) -> Result<()> {
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c").arg(command).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+pub(crate) async fn run_shell(mut cmd: tokio::process::Command, cwd: &Path, envs: &[(&str, String)], max_run: Duration) -> Result<()> {
+    cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
     for (k, v) in envs {
         cmd.env(k, v);
     }
@@ -664,10 +749,16 @@ async fn execute(
         .with_context(|| format!("runtime '{runtime}' 에 실행 명령(command_template)이 없습니다"))?;
     let command = render_command(&template, &inv);
 
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c")
-        .arg(&command)
-        .current_dir(&run_dir)
+    let mut spec = SandboxSpec { user_home: ctx.user_home.clone(), agent_room_home: ctx.home.clone(), read_write: vec![run_dir.clone(), files.0.clone()], privacy: ctx.privacy.clone(), ..SandboxSpec::default() };
+    if let Some(wt) = worktree_out.as_ref() {
+        let (rw, ro, refs) = git_access(wt);
+        spec.read_write.push(wt.path.clone());
+        spec.read_write.extend(rw);
+        spec.read_only = ro;
+        spec.write_files = refs;
+    }
+    let mut cmd = ai_command(&command, ctx.sandbox_exec.as_deref(), &sandbox::profile(&spec), &files.0.join("sandbox.sb"))?;
+    cmd.current_dir(&run_dir)
         .env("AGENT_ROOM_TASK_ID", task.id.as_str())
         .env("AGENT_ROOM_MCP_URL", &ctx.mcp_url)
         .env("AGENT_ROOM_SESSION", &session)

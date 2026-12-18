@@ -16,6 +16,9 @@
 #   DOWNLOAD (task runs) call `download_artifact` for the first attachment id in the prompt, write
 #           the tool response to agent-room-out/download.json and copy what landed in
 #           agent-room-in/ to agent-room-out/downloaded.txt
+#   PROBE_READ <path> / PROBE_WRITE <path>  (one per prompt line) try to read the file / create it
+#           and append `read ok|denied <path>` / `write ok|denied <path>` to agent-room-out/probe.txt
+#           (checks the runner's OS sandbox)
 #   QUESTION_FIRST  (task runs only: prompt header "# Agent Room 요청") post a Question via `reply`
 #           whose text carries ANSWER_OK (so the requester's auto-answer run, which runs this same
 #           script, answers it), poll `get_thread` until an Answer arrives (60 s max), then commit
@@ -70,6 +73,16 @@ tool_use Read "{\"file_path\":\"$(json_escape "$prompt_file")\"}"
 mkdir -p agent-room-out
 printf 'hello from fake agent\n' > agent-room-out/hello.txt
 tool_use Write "{\"file_path\":\"$(json_escape "$PWD/agent-room-out/hello.txt")\",\"content\":\"hello\"}"
+
+if grep -q PROBE_ "$prompt_file"; then
+  : > agent-room-out/probe.txt
+  sed -n 's/^PROBE_READ //p' "$prompt_file" | while IFS= read -r p; do
+    if cat "$p" > /dev/null 2>&1; then echo "read ok $p"; else echo "read denied $p"; fi >> agent-room-out/probe.txt
+  done
+  sed -n 's/^PROBE_WRITE //p' "$prompt_file" | while IFS= read -r p; do
+    if ( : > "$p" ) 2> /dev/null; then echo "write ok $p"; else echo "write denied $p"; fi >> agent-room-out/probe.txt
+  done
+fi
 
 if grep -q DIRTY "$prompt_file"; then
   printf 'unsaved work\n' > dirty.txt

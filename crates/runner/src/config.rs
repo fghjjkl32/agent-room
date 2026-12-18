@@ -4,6 +4,12 @@
 //! [access]
 //! allow = ["~/development/web", "github.com/exampleco/*"]
 //!
+//! [privacy]                     # optional; see `sandbox` (spec §12.6)
+//! extra_deny = ["~/Work/private"]
+//! extra_read = ["~/Library/Logs/MyTool"]
+//! extra_write = ["~/.npm"]
+//! unsafe_no_sandbox = false
+//!
 //! [[agent]]
 //! name = "web-claude"
 //! runtime = "claude"            # "claude" | "codex" | anything else (needs command_template)
@@ -36,10 +42,31 @@ pub struct AccessCfg {
     pub allow: Vec<String>,
 }
 
+/// `[privacy]`: the OS-level walls around every AI this PC runs (spec §12.6, `sandbox`). The
+/// built-in personal-data list can only be extended here, never shortened.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct PrivacyCfg {
+    /// More folders or files no AI may read or write (`~/…` or absolute).
+    #[serde(default)]
+    pub extra_deny: Vec<String>,
+    /// More `~/Library` folders developer tools need to read (never a personal location).
+    #[serde(default)]
+    pub extra_read: Vec<String>,
+    /// More folders an AI may write, e.g. package caches like `~/.npm` (never a personal location).
+    #[serde(default)]
+    pub extra_write: Vec<String>,
+    /// Runs AIs without the OS sandbox when it is unavailable. Unsafe: personal data is then
+    /// protected only by the prompt and the request screening.
+    #[serde(default)]
+    pub unsafe_no_sandbox: bool,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct RunnerConfig {
     #[serde(default)]
     pub access: AccessCfg,
+    #[serde(default)]
+    pub privacy: PrivacyCfg,
     #[serde(default)]
     pub agent: Vec<AgentCfg>,
     /// `(agent, capability)` pairs turned off at load (missing folder or outside `[access]`).
@@ -155,6 +182,7 @@ impl RunnerConfig {
     pub fn from_toml_str(text: &str, user_home: &Path) -> Result<(RunnerConfig, Vec<String>)> {
         let mut cfg: RunnerConfig = toml::from_str(text).context("runner.toml 형식이 올바르지 않습니다")?;
         let (rules, mut warnings) = parse_rules(&cfg.access.allow);
+        warnings.extend(crate::sandbox::check_privacy(&cfg.privacy, user_home));
         let mut disabled = BTreeSet::new();
         for agent in &mut cfg.agent {
             if agent.command_template.is_none() && !crate::exec::has_builtin_template(&agent.runtime) {
@@ -207,6 +235,15 @@ impl RunnerConfig {
     /// Member scope rules from `[access] allow` (unreadable ones dropped).
     pub fn access_rules(&self) -> Vec<ScopeRule> {
         parse_rules(&self.access.allow).0
+    }
+
+    /// Turns every capability off (no OS sandbox on this PC): nothing is registered to take tasks.
+    pub fn disable_all(&mut self) {
+        for a in &self.agent {
+            for c in &a.capability {
+                self.disabled.insert((a.name.clone(), c.name.clone()));
+            }
+        }
     }
 
     /// Whether a capability was turned off at load.
