@@ -265,3 +265,30 @@ async fn room_list_and_detail_for_host_and_member() {
     assert_eq!(w.members.len(), 2);
     r.close().await;
 }
+
+#[tokio::test]
+async fn thread_detail_lists_the_claimers_result_files() {
+    let r = room().await;
+    let task = r.task(&r.owner_client, &r.owner_agent, &r.worker_agent, "화면 캡처").await;
+    let lease = r.worker_client.claim(&task, &r.worker_agent).await.unwrap().lease_id;
+    let shot = r.worker_client.upload_artifact(Some(&task), "after.PNG", vec![1, 2, 3]).await.unwrap();
+    let report = r.worker_client.upload_artifact(Some(&task), "report.txt", vec![0; 10]).await.unwrap();
+    let patch = r.worker_client.upload_artifact(Some(&task), "task.patch", b"diff".to_vec()).await.unwrap();
+    // Someone other than the claimer tagging a file with the task is not a result.
+    r.owner_client.upload_artifact(Some(&task), "not-a-result.txt", vec![1]).await.unwrap();
+    let summary = format!("변경 내용: 파일 1개, +1 −0\n- 수정 a.rs (+1 −0)\n전체 diff: 결과물 {patch} (task.patch)");
+    r.worker_client.post_worklog(&task, &[WorklogEntry { at: 1, kind: WorklogKind::Changes, text: summary }]).await.unwrap();
+    r.worker_client.finish(&task, TaskState::Done, "끝", &lease).await.unwrap();
+
+    let d = r.owner.thread_detail(&r.room, &task).await.unwrap();
+    let got: Vec<(&str, &str, u64, &str)> = d.artifacts.iter().map(|a| (a.id.as_str(), a.name.as_str(), a.size, a.kind.as_str())).collect();
+    assert_eq!(
+        got,
+        vec![(shot.as_str(), "after.PNG", 3, "image"), (report.as_str(), "report.txt", 10, "file"), (patch.as_str(), "task.patch", 4, "patch")]
+    );
+    // A queued task has no results yet.
+    let other = r.task(&r.owner_client, &r.owner_agent, &r.worker_agent, "다음 일").await;
+    r.owner_client.upload_artifact(Some(&other), "input.txt", vec![1]).await.unwrap();
+    assert!(r.owner.thread_detail(&r.room, &other).await.unwrap().artifacts.is_empty());
+    r.close().await;
+}

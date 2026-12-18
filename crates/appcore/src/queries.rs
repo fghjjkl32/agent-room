@@ -2,7 +2,7 @@
 //! Everything goes through this PC's member connection (R16).
 
 use crate::rooms::{mine, names, saved_rooms};
-use crate::{message_dto, steps, task_row, ActivityRow, App, AppError, ArtifactPreview, MessageDto, TaskRow, ThreadDetail};
+use crate::{message_dto, result_artifacts, steps, task_row, ActivityRow, App, AppError, ArtifactPreview, MessageDto, TaskRow, ThreadDetail};
 use base64::Engine;
 use member::RoomClient;
 use proto::{AgentId, AnsweredBy, ArtifactId, Message, MsgKind, PostMessage, RoomId, TaskId, TaskState, TaskView};
@@ -136,13 +136,18 @@ impl App {
         let t = client.task(task).await?;
         let messages = client.messages(task, None).await?;
         let worklog = client.worklog(task).await?;
-        let names = names(&client.agents().await?);
+        let agents = client.agents().await?;
+        let names = names(&agents);
+        let claimer = t.claimed_by.as_ref().and_then(|c| agents.iter().find(|a| &a.id == c)).map(|a| &a.member_id);
+        // A host from before the listing answers 404: the thread still shows, without files.
+        let uploaded = if claimer.is_some() { client.task_artifacts(task).await.unwrap_or_default() } else { Vec::new() };
         let waiting = waiting_question(&messages).map(|m| m.id.to_string());
         let elapsed_ms = matches!(t.state, TaskState::Done | TaskState::Failed)
             .then(|| messages.iter().rfind(|m| matches!(m.kind, MsgKind::Result | MsgKind::Failure)))
             .flatten()
             .map(|m| m.at - t.created_at);
         let (steps, changes, usage) = steps(&worklog);
+        let artifacts = result_artifacts(&uploaded, claimer, changes.as_ref().and_then(|c| c.patch_artifact_id.as_deref()));
         Ok(ThreadDetail {
             task: task_row(&t, &names, waiting.is_some()),
             autonomy: crate::hosted::autonomy_text(t.autonomy).into(),
@@ -150,6 +155,7 @@ impl App {
             messages: messages.iter().map(|m| message_dto(m, &names)).collect(),
             steps,
             changes,
+            artifacts,
             usage,
             elapsed_ms,
             paused: t.state == TaskState::Paused,

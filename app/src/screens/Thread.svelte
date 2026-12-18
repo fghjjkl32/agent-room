@@ -11,15 +11,15 @@
   import ThreadIcon from "../components/ThreadIcon.svelte";
   import { ipc, onEvent, toAppError } from "../lib/ipc";
   import { navigate } from "../lib/router";
-  import { dateTime, clock, findPrLink, parseChanges, type ThreadView } from "../lib/threadText";
-  import type { RoomSummary, TaskState } from "../lib/types";
+  import { dateTime, clock, findPrLink, parseChanges } from "../lib/threadText";
+  import type { RoomSummary, TaskState, ThreadDetail } from "../lib/types";
 
   // One request seen whole (spec §12.4): conversation, progress, work log, code changes, result.
   let { roomId, taskId }: { roomId: string; taskId: string } = $props();
 
   type Tab = "talk" | "log" | "changes" | "result";
 
-  let detail = $state<ThreadView | null>(null);
+  let detail = $state<ThreadDetail | null>(null);
   let room = $state<RoomSummary | null>(null);
   let loadError: string | null = $state(null);
   let tab: Tab = $state("talk");

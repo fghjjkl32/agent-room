@@ -1,7 +1,7 @@
 //! Data sent to the screens over IPC (spec addendum §3.1). Field names are camelCase on the wire;
 //! the TypeScript types mirror them.
 
-use proto::{AgentId, AnsweredBy, Message, MsgKind, TaskState, TaskView, Target, WorklogEntry, WorklogKind};
+use proto::{AgentId, AnsweredBy, ArtifactInfo, MemberId, Message, MsgKind, TaskState, TaskView, Target, WorklogEntry, WorklogKind};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -160,6 +160,18 @@ pub struct ChangesDto {
     pub patch_artifact_id: Option<String>,
 }
 
+/// A file the task's claimer uploaded for it (result tab).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultArtifact {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    /// `"patch"` (the full diff of [`ChangesDto::patch_artifact_id`]), `"image"` (by file name;
+    /// the preview still checks the bytes) or `"file"`.
+    pub kind: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadDetail {
@@ -169,6 +181,8 @@ pub struct ThreadDetail {
     pub messages: Vec<MessageDto>,
     pub steps: Vec<StepDto>,
     pub changes: Option<ChangesDto>,
+    /// Files the claimer uploaded for the task, oldest first.
+    pub artifacts: Vec<ResultArtifact>,
     pub usage: Option<String>,
     pub elapsed_ms: Option<i64>,
     pub paused: bool,
@@ -300,6 +314,30 @@ pub fn task_row(t: &TaskView, names: &HashMap<AgentId, String>, needs_human: boo
     }
 }
 
+/// The result tab's files: only those the claimer's member uploaded (anyone in the room may tag
+/// an upload with a task) and whose id is well formed.
+pub fn result_artifacts(list: &[ArtifactInfo], claimer: Option<&MemberId>, patch: Option<&str>) -> Vec<ResultArtifact> {
+    let Some(claimer) = claimer else { return Vec::new() };
+    list.iter()
+        .filter(|a| &a.uploaded_by == claimer && proto::is_safe_id(a.id.as_str()))
+        .map(|a| {
+            let kind = if Some(a.id.as_str()) == patch {
+                "patch"
+            } else if is_image_name(&a.name) {
+                "image"
+            } else {
+                "file"
+            };
+            ResultArtifact { id: a.id.to_string(), name: a.name.clone(), size: a.size, kind: kind.into() }
+        })
+        .collect()
+}
+
+fn is_image_name(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+}
+
 /// Splits a work log into the steps shown in order, the code changes block and the last usage
 /// line.
 pub fn steps(worklog: &[WorklogEntry]) -> (Vec<StepDto>, Option<ChangesDto>, Option<String>) {
@@ -397,5 +435,15 @@ mod tests {
         assert_eq!(wrapped.code, "connect_failed");
         let plain: AppError = anyhow::anyhow!("규칙을 읽을 수 없습니다").into();
         assert_eq!((plain.code.as_str(), plain.message.as_str()), ("error", "규칙을 읽을 수 없습니다"));
+    }
+
+    #[test]
+    fn result_artifacts_drop_bad_ids_and_others_files() {
+        let me = MemberId("m1".into());
+        let info = |id: &str, name: &str, by: &str| ArtifactInfo { id: proto::ArtifactId(id.into()), name: name.into(), size: 1, uploaded_by: MemberId(by.into()), created_at: 0 };
+        let list = [info("../x", "a.png", "m1"), info("p1", "t.patch", "m1"), info("i1", "Shot.JPEG", "m1"), info("o1", "b.txt", "m2")];
+        let got: Vec<(String, String)> = result_artifacts(&list, Some(&me), Some("p1")).into_iter().map(|a| (a.id, a.kind)).collect();
+        assert_eq!(got, vec![("p1".to_string(), "patch".to_string()), ("i1".to_string(), "image".to_string())]);
+        assert!(result_artifacts(&list, None, None).is_empty());
     }
 }

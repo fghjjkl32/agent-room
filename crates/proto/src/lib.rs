@@ -148,6 +148,18 @@ pub struct TaskView {
     pub created_at: i64,
 }
 
+/// A file uploaded for a task (`GET /v1/tasks/{id}/artifacts`), oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactInfo {
+    pub id: ArtifactId,
+    /// Sanitized display name the uploader gave.
+    pub name: String,
+    pub size: u64,
+    pub uploaded_by: MemberId,
+    /// Unix milliseconds.
+    pub created_at: i64,
+}
+
 /// Body of `POST /v1/tasks/{id}/claim`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimRequest {

@@ -29,6 +29,7 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/tasks/{id}/finish", post(queue::finish_task))
         .route("/v1/tasks/{id}/messages", post(threads::post_message).get(threads::get_messages))
         .route("/v1/tasks/{id}/worklog", post(threads::post_worklog).get(threads::get_worklog))
+        .route("/v1/tasks/{id}/artifacts", get(artifacts::list_for_task))
         .route("/v1/artifacts", post(artifacts::upload).layer(DefaultBodyLimit::disable()))
         .route("/v1/artifacts/{id}", get(artifacts::download))
         .layer(middleware::from_fn_with_state(state.clone(), require_member));

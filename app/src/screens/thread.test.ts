@@ -116,6 +116,21 @@ describe("Thread", () => {
     const report = screen.getByText("test-report.txt").closest("li")!;
     await fireEvent.click(within(report).getByRole("button", { name: "내려받기" }));
     expect(dl).toHaveBeenCalledWith("r-web", "art-report");
+    expect(within(report).getByText("2 KB")).toBeTruthy();
+    // The full diff is listed too, marked, and never previewed.
+    const patch = screen.getByText("agent-room-t-done.patch").closest("li")!;
+    expect(within(patch).getByText("전체 diff")).toBeTruthy();
+    expect(within(report).queryByText("전체 diff")).toBeNull();
+    expect(screen.queryByRole("img", { name: "agent-room-t-done.patch" })).toBeNull();
+  });
+
+  it("shows no file section when the task uploaded nothing", async () => {
+    const d = await ipc.threadDetail("r-web", "t-done");
+    d.artifacts = [];
+    vi.spyOn(ipc, "threadDetail").mockResolvedValue(d);
+    open("t-done");
+    await fireEvent.click(await tab("결과"));
+    expect(screen.queryByRole("heading", { name: "결과물" })).toBeNull();
   });
 
   it("leaves usage out when the AI did not report it", async () => {

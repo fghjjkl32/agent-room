@@ -9,7 +9,7 @@ use axum::extract::{Multipart, Path, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::{Extension, Json};
-use proto::{ArtifactId, MemberId, RoomId, TaskId};
+use proto::{ArtifactId, ArtifactInfo, MemberId, RoomId, TaskId};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
@@ -81,6 +81,20 @@ impl Store {
         Store::audit(&tx, uploader.as_str(), "artifact_uploaded", id.as_str(), now)?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn task_artifacts(&self, task: &TaskId) -> Result<Vec<ArtifactInfo>> {
+        let mut stmt = self.conn.prepare("SELECT id, name, size, uploaded_by, created_at FROM artifacts WHERE task_id = ?1 ORDER BY created_at, rowid")?;
+        let rows = stmt.query_map([task.as_str()], |r| {
+            Ok(ArtifactInfo {
+                id: ArtifactId(r.get(0)?),
+                name: r.get(1)?,
+                size: r.get::<_, i64>(2)? as u64,
+                uploaded_by: MemberId(r.get(3)?),
+                created_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn artifact(&self, id: &ArtifactId) -> Result<Option<ArtifactRow>> {
@@ -163,6 +177,20 @@ async fn receive(state: &Shared, multipart: &mut Multipart, path: &std::path::Pa
     }
     let (name, size) = file.ok_or(ApiError(StatusCode::BAD_REQUEST, "no_file"))?;
     Ok((name, size, task))
+}
+
+/// The files uploaded for a task, oldest first (`GET /v1/tasks/{id}/artifacts`).
+pub(crate) async fn list_for_task(
+    State(state): State<Shared>,
+    Extension(_caller): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<ArtifactInfo>>, ApiError> {
+    let id = TaskId(id);
+    let store = state.store.lock().unwrap();
+    if store.task(&id).map_err(internal)?.is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "unknown_task"));
+    }
+    store.task_artifacts(&id).map(Json).map_err(internal)
 }
 
 pub(crate) async fn download(

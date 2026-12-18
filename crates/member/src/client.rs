@@ -390,6 +390,11 @@ impl RoomClient {
 
     // ---- artifacts ----
 
+    /// The files uploaded for a task, oldest first.
+    pub async fn task_artifacts(&self, id: &TaskId) -> Result<Vec<ArtifactInfo>> {
+        self.get_json(&format!("/v1/tasks/{id}/artifacts")).await
+    }
+
     async fn upload(&self, task: Option<&TaskId>, part: reqwest::multipart::Part) -> Result<ArtifactId> {
         let mut form = reqwest::multipart::Form::new();
         if let Some(t) = task {

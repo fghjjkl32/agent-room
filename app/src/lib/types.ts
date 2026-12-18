@@ -106,6 +106,15 @@ export interface ChangesDto {
   patchArtifactId: string | null;
 }
 
+/** A file the task's claimer uploaded for it (result tab). */
+export interface ResultArtifact {
+  id: string;
+  name: string;
+  size: number;
+  /** `patch` is the full diff the changes tab names; `image` is judged by file name only. */
+  kind: "patch" | "image" | "file";
+}
+
 export interface ThreadDetail {
   task: TaskRow;
   autonomy: string;
@@ -113,6 +122,8 @@ export interface ThreadDetail {
   messages: MessageDto[];
   steps: StepDto[];
   changes: ChangesDto | null;
+  /** Oldest first. */
+  artifacts: ResultArtifact[];
   usage: string | null;
   elapsedMs: number | null;
   paused: boolean;

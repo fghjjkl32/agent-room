@@ -60,7 +60,7 @@ function msg(id: string, fromName: string, kind: MessageDto["kind"], label: stri
 
 function thread(t: TaskRow, rest: Partial<ThreadDetail> = {}): ThreadDetail {
   const request = msg(`${t.id}-m1`, t.from, "request", "요청", t.bodyFirstLine, t.createdAt);
-  return { task: t, autonomy: "A", result: null, messages: [request], steps: [], changes: null, usage: null, elapsedMs: null, paused: false, waitingHumanQuestionId: null, ...rest };
+  return { task: t, autonomy: "A", result: null, messages: [request], steps: [], changes: null, usage: null, elapsedMs: null, paused: false, waitingHumanQuestionId: null, artifacts: [], ...rest };
 }
 
 /** A long work log for a thread still in progress (thread screen: grouping, filters). */
@@ -132,35 +132,37 @@ function fixture(): State {
         thread(task("t-claimed", "claimed", "검색 페이지 무한 스크롤", min(5)), {
           steps: claimedSteps(),
         }),
-        Object.assign(
-          thread(done, {
-            result: "로그인 버튼 색을 브랜드 색(#2B62C9)으로 바꾸고, 눌렀을 때와 비활성 상태 색도 맞췄습니다. 테스트를 모두 통과했고 PR 을 만들었습니다.\nhttps://github.com/team/web/pull/42",
-            messages: [
-              msg("t-done-m1", "web-claude", "request", "요청", `${done.bodyFirstLine}\n지금 회색인 로그인 버튼을 브랜드 색으로 바꿔 주세요. 다크 모드도 같이 봐 주세요.`, min(10)),
-              msg("t-done-m2", "design-claude", "question", "질문", "비활성 상태 버튼도 브랜드 색 계열로 바꿀까요, 지금처럼 회색으로 둘까요?", min(11)),
-              msg("t-done-m3", "web-claude", "answer", "답변 (AI 자동 답변)", "브랜드 색을 40% 투명도로 써 주세요. 디자인 문서의 버튼 규칙과 같습니다.", min(11) + 20_000, { answeredBy: "ai" }),
-              msg("t-done-m4", "design-claude", "result", "결과", "버튼 색을 바꾸고 PR 을 만들었습니다.\nhttps://github.com/team/web/pull/42", min(14)),
-            ],
-            steps: doneSteps(),
-            changes: {
-              summary: [
-                "변경 내용: 파일 4개, +38 −12, 커밋 2개",
-                "- 수정 src/login/Button.tsx (+14 −6)",
-                "- 수정 src/styles/tokens.css (+9 −2)",
-                "- 추가 src/login/Button.test.tsx (+15 −0)",
-                "- 삭제 src/login/old-button.css (+0 −4)",
-                "커밋:",
-                "- 3f9c2ab 로그인 버튼을 브랜드 색으로",
-                "- 81d04e7 비활성 버튼 색 규칙 추가",
-                "전체 diff: 결과물 art-patch. MCP download_artifact 로 받을 수 있습니다.",
-              ].join("\n"),
-              patchArtifactId: "art-patch",
-            },
-            usage: "토큰 입력 18,240 · 캐시 읽기 52,100 · 출력 3,410",
-            elapsedMs: 252_000,
-          }),
-          { attachments: [{ id: "img-login", name: "login-after.png" }, { id: "art-report", name: "test-report.txt" }] },
-        ),
+        thread(done, {
+          result: "로그인 버튼 색을 브랜드 색(#2B62C9)으로 바꾸고, 눌렀을 때와 비활성 상태 색도 맞췄습니다. 테스트를 모두 통과했고 PR 을 만들었습니다.\nhttps://github.com/team/web/pull/42",
+          messages: [
+            msg("t-done-m1", "web-claude", "request", "요청", `${done.bodyFirstLine}\n지금 회색인 로그인 버튼을 브랜드 색으로 바꿔 주세요. 다크 모드도 같이 봐 주세요.`, min(10)),
+            msg("t-done-m2", "design-claude", "question", "질문", "비활성 상태 버튼도 브랜드 색 계열로 바꿀까요, 지금처럼 회색으로 둘까요?", min(11)),
+            msg("t-done-m3", "web-claude", "answer", "답변 (AI 자동 답변)", "브랜드 색을 40% 투명도로 써 주세요. 디자인 문서의 버튼 규칙과 같습니다.", min(11) + 20_000, { answeredBy: "ai" }),
+            msg("t-done-m4", "design-claude", "result", "결과", "버튼 색을 바꾸고 PR 을 만들었습니다.\nhttps://github.com/team/web/pull/42", min(14)),
+          ],
+          steps: doneSteps(),
+          changes: {
+            summary: [
+              "변경 내용: 파일 4개, +38 −12, 커밋 2개",
+              "- 수정 src/login/Button.tsx (+14 −6)",
+              "- 수정 src/styles/tokens.css (+9 −2)",
+              "- 추가 src/login/Button.test.tsx (+15 −0)",
+              "- 삭제 src/login/old-button.css (+0 −4)",
+              "커밋:",
+              "- 3f9c2ab 로그인 버튼을 브랜드 색으로",
+              "- 81d04e7 비활성 버튼 색 규칙 추가",
+              "전체 diff: 결과물 art-patch. MCP download_artifact 로 받을 수 있습니다.",
+            ].join("\n"),
+            patchArtifactId: "art-patch",
+          },
+          usage: "토큰 입력 18,240 · 캐시 읽기 52,100 · 출력 3,410",
+          elapsedMs: 252_000,
+          artifacts: [
+            { id: "img-login", name: "login-after.png", size: 48_210, kind: "image" },
+            { id: "art-report", name: "test-report.txt", size: 2_140, kind: "file" },
+            { id: "art-patch", name: "agent-room-t-done.patch", size: 6_830, kind: "patch" },
+          ],
+        }),
         thread(paused, {
           messages: [msg("t-paused-m1", "web-claude", "request", "요청", paused.bodyFirstLine, min(20)), question, aiAnswer],
           paused: true,

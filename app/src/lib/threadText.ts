@@ -1,15 +1,6 @@
 // Reading helpers for the thread screen: the changes summary the runner writes (spec §12.4.1),
 // work-log grouping, times and durations.
-import type { StepDto, ThreadDetail } from "./types";
-
-/** A file a task produced, when the thread carries them (not part of the appcore DTO yet). */
-export interface ThreadAttachment {
-  id: string;
-  name?: string;
-}
-
-/** `ThreadDetail` plus the optional attachment list the result tab can show. */
-export type ThreadView = ThreadDetail & { attachments?: ThreadAttachment[] };
+import type { StepDto } from "./types";
 
 export type FileStatus = "추가" | "수정" | "삭제" | "이름 변경";
 
@@ -162,9 +153,9 @@ export function splitPath(path: string): [string, string] {
   return i < 0 ? ["", path] : [path.slice(0, i + 1), path.slice(i + 1)];
 }
 
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
-
-/** Whether an attachment is worth asking a preview for (no name: ask and see). */
-export function mayBeImage(a: ThreadAttachment): boolean {
-  return a.name === undefined || IMAGE_EXT.test(a.name);
+/** `1.2 MB`, `340 KB`, `12 B`. */
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

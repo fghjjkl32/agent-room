@@ -5,16 +5,16 @@
   import Spinner from "./Spinner.svelte";
   import ThreadIcon from "./ThreadIcon.svelte";
   import { ipc, toAppError } from "../lib/ipc";
-  import { elapsedText, mayBeImage, type ThreadAttachment, type ThreadView } from "../lib/threadText";
-  import type { ArtifactPreview } from "../lib/types";
+  import { elapsedText, sizeText } from "../lib/threadText";
+  import type { ArtifactPreview, ResultArtifact, ThreadDetail } from "../lib/types";
 
   // The final answer (or why it failed), time taken, usage when the AI reported it, and the files
-  // it produced: images inline, anything else as a download.
-  let { roomId, detail }: { roomId: string; detail: ThreadView } = $props();
+  // it produced: images inline, anything else (and the full diff, marked) as a download.
+  let { roomId, detail }: { roomId: string; detail: ThreadDetail } = $props();
 
   const finished = $derived(detail.task.state === "done" || detail.task.state === "failed");
   const failed = $derived(detail.task.state === "failed");
-  const attachments = $derived(detail.attachments ?? []);
+  const attachments = $derived(detail.artifacts);
 
   /** Per attachment id: a loaded image, `"file"` (not an image), or still loading. */
   let previews: Record<string, ArtifactPreview | "file" | "loading"> = $state({});
@@ -26,7 +26,7 @@
     untrack(() => {
       for (const a of list) {
         if (previews[a.id] !== undefined) continue;
-        if (!mayBeImage(a)) {
+        if (a.kind !== "image") {
           previews[a.id] = "file";
           continue;
         }
@@ -43,7 +43,7 @@
     });
   });
 
-  async function download(a: ThreadAttachment): Promise<void> {
+  async function download(a: ResultArtifact): Promise<void> {
     delete errors[a.id];
     try {
       saved[a.id] = await ipc.downloadArtifact(roomId, a.id);
@@ -52,7 +52,6 @@
     }
   }
 
-  const name = (a: ThreadAttachment) => a.name ?? `결과물 ${a.id}`;
 </script>
 
 <section aria-labelledby="final-title">
@@ -89,13 +88,15 @@
         {@const p = previews[a.id]}
         <li class="file group">
           {#if p && p !== "file" && p !== "loading"}
-            <div class="shot"><img src="data:{p.mime};base64,{p.dataBase64}" alt={name(a)} /></div>
+            <div class="shot"><img src="data:{p.mime};base64,{p.dataBase64}" alt={a.name} /></div>
           {:else if p === "loading"}
             <div class="shot loading"><Spinner /></div>
           {/if}
           <div class="row f-row">
             <span class="f-icon"><ThreadIcon name={p && p !== "file" ? "image" : "file"} /></span>
-            <span class="f-name">{name(a)}</span>
+            <span class="f-name">{a.name}</span>
+            {#if a.kind === "patch"}<span class="f-tag">전체 diff</span>{/if}
+            <span class="f-size">{sizeText(a.size)}</span>
             <Button variant="plain" icon="download" onclick={() => void download(a)}>내려받기</Button>
           </div>
           {#if saved[a.id]}<p class="row saved" role="status">저장했습니다: <code>{saved[a.id]}</code></p>{/if}
@@ -187,6 +188,20 @@
     font-family: var(--font-mono);
     font-size: 12.5px;
     word-break: break-all;
+  }
+  .f-tag {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: var(--text-small);
+  }
+  .f-size {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: var(--text-small);
+    font-variant-numeric: tabular-nums;
   }
   .saved {
     min-height: 36px;

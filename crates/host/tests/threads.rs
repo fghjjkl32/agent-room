@@ -283,3 +283,22 @@ async fn artifact_over_limit_rejected() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     f.h.shutdown().await;
 }
+
+#[tokio::test]
+async fn task_artifacts_are_listed_oldest_first() {
+    let f = fixture(None).await;
+    let up = |name: &'static str, task: Option<TaskId>| {
+        let f = &f;
+        async move { upload(f, &f.t_work, name, b"abc".to_vec(), task.as_ref()).await.json::<serde_json::Value>().await.unwrap()["artifact_id"].as_str().unwrap().to_string() }
+    };
+    let a = up("a.png", Some(f.task.clone())).await;
+    let b = up("../b.txt", Some(f.task.clone())).await;
+    up("loose.txt", None).await;
+    let list: Vec<proto::ArtifactInfo> =
+        f.c.get(url(&f.h, &format!("/v1/tasks/{}/artifacts", f.task))).bearer_auth(&f.t_req).send().await.unwrap().json().await.unwrap();
+    assert_eq!(list.iter().map(|x| (x.id.to_string(), x.name.as_str(), x.size)).collect::<Vec<_>>(), vec![(a, "a.png", 3), (b, "b.txt", 3)]);
+    assert!(list.iter().all(|x| !x.uploaded_by.as_str().is_empty()));
+    assert_eq!(f.c.get(url(&f.h, "/v1/tasks/nope/artifacts")).bearer_auth(&f.t_req).send().await.unwrap().status(), 404);
+    assert_eq!(f.c.get(url(&f.h, &format!("/v1/tasks/{}/artifacts", f.task))).send().await.unwrap().status(), 401);
+    f.h.shutdown().await;
+}
