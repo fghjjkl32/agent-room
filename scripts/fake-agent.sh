@@ -3,9 +3,11 @@
 #
 # Usage (as a command template): sh scripts/fake-agent.sh {prompt_file} [claude]
 #   claude  print Claude Code stream-json lines instead of plain text
-# Runs in the task folder (worktree or lending folder). Markers in the prompt (request body):
+# Runs in the task folder (worktree or lending folder). Markers in the prompt's request body (the
+# `<<<요청` block; whole prompt when it has none):
 #   FAIL    exit 1 after writing a message to stderr
 #   COMMIT  create fake-change.txt and commit it (code tasks)
+#   TOUCH <name>  (one per line) write <name> (holding the prompt's first line) in the work folder, uncommitted
 #   DIRTY   write dirty.txt and leave it uncommitted (code tasks)
 #   AISETUP commit .claude/settings.json (checks the PR body flags AI setup changes)
 #   LEAK    commit leak.txt holding a fake GitHub token (code tasks; checks diff redaction)
@@ -30,6 +32,17 @@ set -u
 prompt_file="$1"
 format="${2:-plain}"
 first=$(head -n 1 "$prompt_file")
+
+# Markers (FAIL, COMMIT, TOUCH ...) are read only from the request body between the `<<<요청` and
+# `요청>>>` lines, so history lines a workspace prompt embeds can never trigger them. Prompts
+# without such a block (answer runs) are read whole.
+markers=$(mktemp "${TMPDIR:-/tmp}/fake-agent.XXXXXX")
+trap 'rm -f "$markers"' EXIT
+if grep -q '^<<<요청$' "$prompt_file"; then
+  sed -n '/^<<<요청$/,/^요청>>>$/p' "$prompt_file" | sed '1d;$d' > "$markers"
+else
+  cat "$prompt_file" > "$markers"
+fi
 
 json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
@@ -75,21 +88,28 @@ mkdir -p agent-room-out
 printf 'hello from fake agent\n' > agent-room-out/hello.txt
 tool_use Write "{\"file_path\":\"$(json_escape "$PWD/agent-room-out/hello.txt")\",\"content\":\"hello\"}"
 
-if grep -q PROBE_ "$prompt_file"; then
+if grep -q PROBE_ "$markers"; then
   : > agent-room-out/probe.txt
-  sed -n 's/^PROBE_READ //p' "$prompt_file" | while IFS= read -r p; do
+  sed -n 's/^PROBE_READ //p' "$markers" | while IFS= read -r p; do
     if cat "$p" > /dev/null 2>&1; then echo "read ok $p"; else echo "read denied $p"; fi >> agent-room-out/probe.txt
   done
-  sed -n 's/^PROBE_WRITE //p' "$prompt_file" | while IFS= read -r p; do
+  sed -n 's/^PROBE_WRITE //p' "$markers" | while IFS= read -r p; do
     if ( : > "$p" ) 2> /dev/null; then echo "write ok $p"; else echo "write denied $p"; fi >> agent-room-out/probe.txt
   done
 fi
 
-if grep -q DIRTY "$prompt_file"; then
+if grep -q '^TOUCH ' "$markers"; then
+  sed -n 's/^TOUCH //p' "$markers" | while IFS= read -r name; do
+    case "$name" in */*|..*|"") continue ;; esac
+    printf '%s\n' "$first" > "$name"
+  done
+fi
+
+if grep -q DIRTY "$markers"; then
   printf 'unsaved work\n' > dirty.txt
 fi
 
-if grep -q COMMIT "$prompt_file"; then
+if grep -q COMMIT "$markers"; then
   printf 'fake change\n' > fake-change.txt
   tool_use Write "{\"file_path\":\"$(json_escape "$PWD/fake-change.txt")\",\"content\":\"fake change\"}"
   git add fake-change.txt
@@ -97,20 +117,20 @@ if grep -q COMMIT "$prompt_file"; then
   tool_use Bash '{"command":"git commit -m \"fake: add fake-change.txt\""}'
 fi
 
-if grep -q AISETUP "$prompt_file"; then
+if grep -q AISETUP "$markers"; then
   mkdir -p .claude
   printf '{"hooks":{}}\n' > .claude/settings.json
   git add .claude/settings.json
   git -c user.name="fake agent" -c user.email=fake@example.com -c commit.gpgsign=false commit -q --no-verify -m "fake: add .claude/settings.json"
 fi
 
-if grep -q LEAK "$prompt_file"; then
+if grep -q LEAK "$markers"; then
   printf 'token = ghp_0123456789abcdefghijABCDEFGHIJ012345\n' > leak.txt
   git add leak.txt
   git -c user.name="fake agent" -c user.email=fake@example.com -c commit.gpgsign=false commit -q --no-verify -m "fake: add leak.txt"
 fi
 
-if grep -q QUESTION_FIRST "$prompt_file" && printf '%s' "$first" | grep -q '^# Agent Room 요청'; then
+if grep -q QUESTION_FIRST "$markers" && printf '%s' "$first" | grep -q '^# Agent Room 요청'; then
   room=$(sed -n 's/.*방 id \([0-9A-Za-z_-]*\),.*/\1/p' "$prompt_file" | head -n 1)
   task="${AGENT_ROOM_TASK_ID:-}"
   mcp_reply "$room" "$task" "birthYear 는 숫자(연도 4자리)로 저장할까요? ANSWER_OK" false > /dev/null
@@ -129,39 +149,39 @@ if grep -q QUESTION_FIRST "$prompt_file" && printf '%s' "$first" | grep -q '^# A
   git -c user.name="fake agent" -c user.email=fake@example.com -c commit.gpgsign=false commit -q --no-verify -m "fake: add birthYear"
 fi
 
-if grep -q DOWNLOAD "$prompt_file"; then
+if grep -q DOWNLOAD "$markers"; then
   room=$(sed -n 's/.*방 id \([0-9A-Za-z_-]*\),.*/\1/p' "$prompt_file" | head -n 1)
   art=$(sed -n 's/^첨부 파일 id: \([0-9A-Za-z_-]*\).*/\1/p' "$prompt_file" | head -n 1)
   mcp_call download_artifact "{\"room\":\"$room\",\"artifact_id\":\"$art\"}" > agent-room-out/download.json
   cat agent-room-in/* > agent-room-out/downloaded.txt 2>/dev/null
 fi
 
-if grep -q SESSION "$prompt_file"; then
+if grep -q SESSION "$markers"; then
   printf '%s\n' "${AGENT_ROOM_SESSION:-}" > agent-room-out/session.txt
   printf '%s\n' "${AGENT_ROOM_MCP_URL:-}" > agent-room-out/mcp-url.txt
 fi
 
-if grep -q ANSWER_SILENT "$prompt_file"; then
+if grep -q ANSWER_SILENT "$markers"; then
   :
-elif grep -q ANSWER_UNSURE "$prompt_file"; then
+elif grep -q ANSWER_UNSURE "$markers"; then
   mcp_reply "${AGENT_ROOM_ROOM:-}" "${AGENT_ROOM_TASK_ID:-}" "잘 모르겠습니다. 사람이 정해야 합니다." true > agent-room-out/reply.json
-elif grep -q ANSWER_OK "$prompt_file"; then
+elif grep -q ANSWER_OK "$markers"; then
   mcp_reply "${AGENT_ROOM_ROOM:-}" "${AGENT_ROOM_TASK_ID:-}" "자동 답변: 네, 그렇게 진행해 주세요." false > agent-room-out/reply.json
 fi
 
-if grep -q SLEEP "$prompt_file"; then
+if grep -q SLEEP "$markers"; then
   sleep 30 &
   echo $! > agent-room-out/sleep.pid
   wait
 fi
 
-if grep -q BACKGROUND "$prompt_file"; then
+if grep -q BACKGROUND "$markers"; then
   # A grandchild that keeps stdout open after this script exits.
   sleep 30 &
   echo $! > agent-room-out/bg.pid
 fi
 
-if grep -q FAIL "$prompt_file"; then
+if grep -q FAIL "$markers"; then
   echo "fake agent failed on purpose" >&2
   exit 1
 fi

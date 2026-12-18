@@ -3,7 +3,7 @@
 //! checkout. The worktree is kept after the run; Task 10 pushes it and then calls [`remove`].
 
 use anyhow::{bail, Context, Result};
-use proto::TaskId;
+use proto::{TaskId, WorkspaceId};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -88,6 +88,61 @@ pub fn create(source: &Path, home: &Path, task: &TaskId) -> Result<Worktree> {
     let git_dir = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])?);
     let git_dir = git_dir.canonicalize().unwrap_or(git_dir);
     Ok(Worktree { path, branch, base, source: source.to_path_buf(), workdir, git_dir })
+}
+
+/// `agent-room/ws-<id>`: the branch of a shared workspace.
+pub fn workspace_branch(id: &WorkspaceId) -> String {
+    format!("agent-room/ws-{id}")
+}
+
+/// Opens the shared workspace's worktree `<home>/workspaces/<id>/wt` on [`workspace_branch`]:
+/// created from `base` (or `source`'s `HEAD`) when missing, reused as it is when present.
+/// `Worktree.base` is `base`, else the new `HEAD` (a reused worktree: its current `HEAD`).
+pub fn open_workspace(source: &Path, home: &Path, id: &WorkspaceId, base: Option<&str>) -> Result<Worktree> {
+    if !proto::is_safe_id(id.as_str()) {
+        bail!("공동 작업 공간 id '{id}' 가 올바르지 않습니다");
+    }
+    let dir = home.join("workspaces").join(id.as_str());
+    let path = dir.join("wt");
+    let branch = workspace_branch(id);
+    let prefix = git(source, &["rev-parse", "--show-prefix"])?;
+    let path_s = path.to_str().context("작업 복사본 경로가 UTF-8 이 아닙니다")?;
+    let reuse = path.join(".git").is_file();
+    if !reuse {
+        std::fs::create_dir_all(&dir).with_context(|| format!("{} 를 만들지 못했습니다", dir.display()))?;
+        if path.exists() {
+            let _ = git(source, &["worktree", "remove", "--force", path_s]);
+            let _ = std::fs::remove_dir_all(&path);
+        }
+        let _ = git(source, &["worktree", "prune"]);
+        let start = match base {
+            Some(b) => git(source, &["rev-parse", "--verify", &format!("{b}^{{commit}}")])?,
+            None => git(source, &["rev-parse", "--verify", "HEAD^{commit}"])?,
+        };
+        let branch_exists = git(source, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok();
+        if branch_exists {
+            git(source, &["worktree", "add", "--quiet", path_s, &branch])?;
+        } else {
+            git(source, &["worktree", "add", "--quiet", "-b", &branch, path_s, &start])?;
+        }
+    }
+    exclude_run_dirs(&path)?;
+    let head = git(&path, &["rev-parse", "HEAD"])?;
+    let base = base.map(str::to_string).unwrap_or(head);
+    let workdir = if prefix.is_empty() { path.clone() } else { path.join(&prefix) };
+    std::fs::create_dir_all(&workdir).with_context(|| format!("{} 를 만들지 못했습니다", workdir.display()))?;
+    let git_dir = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])?);
+    let git_dir = git_dir.canonicalize().unwrap_or(git_dir);
+    Ok(Worktree { path, branch, base, source: source.to_path_buf(), workdir, git_dir })
+}
+
+/// Puts the worktree on `commit`: tracked files reset, untracked files removed. Folders named
+/// `agent-room-in` and `agent-room-out`, and git-ignored files (build caches such as
+/// `node_modules`; no `-x`), are kept.
+pub fn reset_to(wt: &Worktree, commit: &str) -> Result<()> {
+    wt.git(&["reset", "--hard", "--quiet", commit])?;
+    wt.git(&["clean", "-fd", "-q", "-e", crate::prompt::IN_DIR, "-e", crate::prompt::OUT_DIR])?;
+    Ok(())
 }
 
 /// Adds `agent-room-out/` and `agent-room-in/` (any depth) to the repo's `info/exclude` (shared by
@@ -371,5 +426,48 @@ mod tests {
         for p in ["src/claude.rs", ".claude", "docs/.mcp.json.md", "CLAUDE.md"] {
             assert!(!is_ai_setup(p), "{p}");
         }
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn open_workspace_reuses_and_reset_cleans() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_ok(&repo, &["init", "-q", "-b", "main"]);
+        git_ok(&repo, &["config", "user.name", "t"]);
+        git_ok(&repo, &["config", "user.email", "t@example.com"]);
+        git_ok(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git_ok(&repo, &["add", "-A"]);
+        git_ok(&repo, &["commit", "-q", "-m", "init"]);
+        let id = WorkspaceId("w1".into());
+        let wt = open_workspace(&repo, &home, &id, None).unwrap();
+        assert_eq!(wt.path, home.join("workspaces/w1/wt"));
+        assert_eq!(wt.branch, "agent-room/ws-w1");
+        assert_eq!(wt.base, git(&repo, &["rev-parse", "HEAD"]).unwrap());
+        let base = wt.base.clone();
+        std::fs::write(wt.path.join("junk.txt"), "junk\n").unwrap();
+        std::fs::write(wt.path.join("a.txt"), "changed\n").unwrap();
+        std::fs::create_dir_all(wt.path.join("agent-room-out")).unwrap();
+        std::fs::write(wt.path.join("agent-room-out/x"), "x").unwrap();
+        std::fs::create_dir_all(wt.path.join("node_modules")).unwrap();
+        std::fs::write(wt.path.join("node_modules/a"), "cache").unwrap();
+        reset_to(&wt, &base).unwrap();
+        assert!(!wt.path.join("junk.txt").exists());
+        assert_eq!(std::fs::read_to_string(wt.path.join("a.txt")).unwrap(), "a\n");
+        assert!(wt.path.join("agent-room-out/x").exists());
+        assert!(wt.path.join("node_modules/a").exists());
+        let again = open_workspace(&repo, &home, &id, Some(&base)).unwrap();
+        assert_eq!(again.path, wt.path);
+        assert_eq!(again.branch, wt.branch);
+        assert_eq!(again.base, base);
+        assert!(wt.path.join("node_modules/a").exists());
     }
 }

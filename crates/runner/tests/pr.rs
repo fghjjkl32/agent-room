@@ -33,6 +33,8 @@ struct Recorded {
 struct Mock {
     seen: Arc<Mutex<Vec<Recorded>>>,
     status: Arc<Mutex<u16>>,
+    /// GET list calls (find_open_pr) answer with no PR at all.
+    list_empty: Arc<Mutex<bool>>,
 }
 
 async fn record(State(m): State<Mock>, method: Method, uri: Uri, headers: HeaderMap, body: String) -> impl IntoResponse {
@@ -43,7 +45,17 @@ async fn record(State(m): State<Mock>, method: Method, uri: Uri, headers: Header
         body: serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
     });
     let status = *m.status.lock().unwrap();
-    let json = if status >= 300 {
+    let list_empty = *m.list_empty.lock().unwrap();
+    let json = if method == Method::GET {
+        let one = list_empty.then(Vec::new).unwrap_or_else(|| {
+            if uri.path().starts_with("/2.0/") {
+                vec![serde_json::json!({"links": {"html": {"href": "https://bitbucket.org/ws/repo/pull-requests/9"}}, "source": {"branch": {"name": "agent-room/ws-w1"}}})]
+            } else {
+                vec![serde_json::json!({"html_url": "https://github.com/exampleco/web/pull/9", "head": {"ref": "agent-room/ws-w1"}})]
+            }
+        });
+        if uri.path().starts_with("/2.0/") { serde_json::json!({"values": one}) } else { serde_json::Value::Array(one) }
+    } else if status >= 300 {
         serde_json::json!({"message": "Validation Failed: token ghp_abcdefghijklmnopqrstuvwxyz0123456789 rejected"})
     } else if uri.path().starts_with("/2.0/") {
         serde_json::json!({"links": {"html": {"href": "https://bitbucket.org/ws/repo/pull-requests/7"}}})
@@ -54,12 +66,40 @@ async fn record(State(m): State<Mock>, method: Method, uri: Uri, headers: Header
 }
 
 async fn mock_server() -> (ApiBases, Mock) {
-    let mock = Mock { seen: Arc::default(), status: Arc::new(Mutex::new(201)) };
+    let mock = Mock { seen: Arc::default(), status: Arc::new(Mutex::new(201)), list_empty: Arc::default() };
     let app = Router::new().fallback(record).with_state(mock.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (ApiBases { github: base.clone(), bitbucket: base }, mock)
+}
+
+#[tokio::test]
+async fn find_open_pr_github() {
+    let (api, mock) = mock_server().await;
+    let host = GitHost::GitHub { owner: "exampleco".into(), repo: "web".into() };
+    let creds = HostCreds::GitHub { token: "tok-123".into() };
+    let url = runner::pr::find_open_pr(&api, &host, &creds, "agent-room/ws-w1").await.unwrap();
+    assert_eq!(url.as_deref(), Some("https://github.com/exampleco/web/pull/9"));
+    {
+        let seen = mock.seen.lock().unwrap();
+        assert_eq!((seen[0].method.as_str(), seen[0].path.as_str()), ("GET", "/repos/exampleco/web/pulls"));
+        assert_eq!(seen[0].auth.as_deref(), Some("Bearer tok-123"));
+    }
+    *mock.list_empty.lock().unwrap() = true;
+    assert_eq!(runner::pr::find_open_pr(&api, &host, &creds, "agent-room/ws-w1").await.unwrap(), None);
+    // a PR of another branch is never returned
+    *mock.list_empty.lock().unwrap() = false;
+    assert_eq!(runner::pr::find_open_pr(&api, &host, &creds, "agent-room/ws-other").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn find_open_pr_bitbucket() {
+    let (api, _mock) = mock_server().await;
+    let host = GitHost::Bitbucket { workspace: "ws".into(), repo: "repo".into() };
+    let creds = HostCreds::Bitbucket { username: "u".into(), app_password: "p".into() };
+    let url = runner::pr::find_open_pr(&api, &host, &creds, "agent-room/ws-w1").await.unwrap();
+    assert_eq!(url.as_deref(), Some("https://bitbucket.org/ws/repo/pull-requests/9"));
 }
 
 // ---------- host detection ----------

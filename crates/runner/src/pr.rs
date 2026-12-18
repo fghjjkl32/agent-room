@@ -5,7 +5,7 @@ use crate::git::{self, GitHost};
 use crate::worklog::redact;
 use crate::worktree::{self, Worktree};
 use anyhow::{anyhow, bail, Context, Result};
-use proto::TaskView;
+use proto::{ItemState, TaskView, WorkspaceItem, WorkspaceSnapshot};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -199,6 +199,105 @@ pub fn pr_title(task: &TaskView) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// Name shown for a requester who is no longer in the workspace.
+pub const DEPARTED_NAME: &str = "나간 참여자";
+
+/// The PR title of a shared workspace: its title, cut like [`pr_title`].
+pub fn workspace_pr_title(snap: &WorkspaceSnapshot) -> String {
+    let line = snap.title.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    if line.is_empty() {
+        return format!("Agent Room 공동 작업 {}", snap.id);
+    }
+    redact(&cut_title(line))
+}
+
+fn cut_title(line: &str) -> String {
+    if line.chars().count() <= TITLE_MAX_CHARS {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(TITLE_MAX_CHARS - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// The PR body of a shared workspace (redacted): participants, each finished item with its
+/// requester (or [`DEPARTED_NAME`]), request first line and short commit, and the review-needed
+/// block when `ai_setup` (files that configure AI tools, from `ai_setup_changes`) is not empty.
+pub fn workspace_pr_body(snap: &WorkspaceSnapshot, items: &[WorkspaceItem], ai_setup: &[String]) -> String {
+    let mut names: Vec<&str> = vec![snap.owner.name.as_str()];
+    names.extend(snap.members.iter().filter(|m| m.member_id != snap.owner.member_id).map(|m| m.name.as_str()));
+    let mut body = format!("Agent Room 공동 작업 공간 \"{}\" 의 결과입니다.\n\n참여자: {}\n", snap.title.trim(), names.join(", "));
+    let done: Vec<&WorkspaceItem> = items.iter().filter(|i| i.state == ItemState::Done).collect();
+    body.push_str("\n## 끝난 요청\n");
+    if done.is_empty() {
+        body.push_str("(없음)\n");
+    }
+    for item in done {
+        let who = if item.requested_by == snap.owner.member_id {
+            snap.owner.name.as_str()
+        } else {
+            snap.members.iter().find(|m| m.member_id == item.requested_by).map(|m| m.name.as_str()).unwrap_or(DEPARTED_NAME)
+        };
+        let line = item.body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        let commit = item.commit.as_deref().map(|c| format!(" (`{}`)", c.chars().take(7).collect::<String>())).unwrap_or_default();
+        body.push_str(&format!("- {who}: {line}{commit}\n"));
+    }
+    if !ai_setup.is_empty() {
+        body.push_str(&format!(
+            "\n**검토 필요:** 이 PR 은 AI 도구 설정 파일을 바꿉니다. 합치면 저장소를 여는 사람의 PC 에서 격리 없이 실행될 수 있으니 내용을 꼭 확인해 주세요.\n{}\n",
+            ai_setup.iter().map(|p| format!("- `{p}`")).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    redact(&body)
+}
+
+/// Reads `(url, source branch)` pairs from a PR list response.
+type PrListParser = fn(&serde_json::Value) -> Vec<(String, Option<String>)>;
+
+/// The URL of an open PR whose source branch is `branch`, if there is one (a finish that ran
+/// twice must not open a second PR). GitHub: `GET {api}/repos/{owner}/{repo}/pulls?head=owner:branch&state=open`.
+/// Bitbucket: `GET {api}/2.0/repositories/{ws}/{repo}/pullrequests?state=OPEN&q=source.branch.name="branch"`.
+pub async fn find_open_pr(api: &ApiBases, host: &GitHost, creds: &HostCreds, branch: &str) -> Result<Option<String>> {
+    let http = http_client()?;
+    let (request, urls_of): (reqwest::RequestBuilder, PrListParser) = match (host, creds) {
+        (GitHost::GitHub { owner, repo }, HostCreds::GitHub { token }) => {
+            let url = format!("{}/repos/{owner}/{repo}/pulls", api.github.trim_end_matches('/'));
+            let req = http
+                .get(url)
+                .query(&[("head", format!("{owner}:{branch}")), ("state", "open".to_string())])
+                .bearer_auth(token)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28");
+            (req, |v| {
+                v.as_array()
+                    .map(|a| a.iter().filter_map(|p| Some((p["html_url"].as_str()?.to_string(), p["head"]["ref"].as_str().map(str::to_string)))).collect())
+                    .unwrap_or_default()
+            })
+        }
+        (GitHost::Bitbucket { workspace, repo }, HostCreds::Bitbucket { username, app_password }) => {
+            let url = format!("{}/2.0/repositories/{workspace}/{repo}/pullrequests", api.bitbucket.trim_end_matches('/'));
+            let q = format!("source.branch.name=\"{}\"", branch.replace('\\', "\\\\").replace('"', "\\\""));
+            let req = http.get(url).query(&[("state", "OPEN".to_string()), ("q", q)]).basic_auth(username, Some(app_password));
+            (req, |v| {
+                v["values"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|p| Some((p["links"]["html"]["href"].as_str()?.to_string(), p["source"]["branch"]["name"].as_str().map(str::to_string)))).collect())
+                    .unwrap_or_default()
+            })
+        }
+        _ => bail!("저장소 호스트와 Git 계정 종류가 맞지 않습니다"),
+    };
+    let resp = request.send().await.map_err(|e| anyhow!("PR 목록 요청을 보내지 못했습니다: {}", redact(&e.to_string())))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let shown: String = text.chars().take(ERROR_BODY_MAX).collect();
+        bail!("PR 목록을 읽지 못했습니다 (HTTP {}): {}", status.as_u16(), redact(&shown));
+    }
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| anyhow!("PR 목록 응답을 읽지 못했습니다 (HTTP {})", status.as_u16()))?;
+    // Trust the server's filter, but never report a PR of another branch if it says its branch.
+    Ok(urls_of(&json).into_iter().find(|(_, b)| b.as_deref().is_none_or(|b| b == branch)).map(|(u, _)| u))
+}
+
 /// The post-run step for code tasks: no new commits → done without a PR (worktree removed);
 /// else check credentials, push, open the PR, remove the worktree (R11). On any failure the
 /// worktree and branch stay for inspection and the task fails with the reason.
@@ -267,5 +366,74 @@ fn strip_userinfo(url: &str) -> String {
 impl crate::exec::PostRun for PrPostRun {
     fn after_run<'a>(&'a self, task: &'a TaskView, worktree: &'a Worktree, result: &'a str) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>> {
         Box::pin(self.run(task, worktree, result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto::{AgentId, MemberId, RoomId, TaskId, WorkspaceId, WorkspaceMember, WorkspacePhase, WorkspaceRole, WorkspaceState};
+
+    fn member(id: &str, name: &str, role: WorkspaceRole) -> WorkspaceMember {
+        WorkspaceMember { member_id: MemberId(id.into()), name: name.into(), role, online: true }
+    }
+
+    fn item(id: &str, by: &str, body: &str, state: ItemState, commit: Option<&str>) -> WorkspaceItem {
+        WorkspaceItem { id: TaskId(id.into()), requested_by: MemberId(by.into()), body: body.into(), state, created_at: 1, started_at: None, ended_at: None, result: None, commit: commit.map(String::from) }
+    }
+
+    fn snap() -> WorkspaceSnapshot {
+        let owner = member("m1", "건우", WorkspaceRole::Owner);
+        WorkspaceSnapshot {
+            id: WorkspaceId("w1".into()),
+            room_id: RoomId("r".into()),
+            seq: 1,
+            title: "로그인 화면 만들기".into(),
+            state: WorkspaceState::Finishing,
+            phase: WorkspacePhase::Finishing,
+            owner: owner.clone(),
+            agent_id: AgentId("a".into()),
+            agent_name: "에이전트".into(),
+            capability: "code".into(),
+            repo: None,
+            folder_name: "web".into(),
+            branch: "agent-room/ws-w1".into(),
+            base_commit: None,
+            members: vec![owner, member("m2", "지영", WorkspaceRole::Participant)],
+            current: None,
+            queue: vec![],
+            history: vec![],
+            worklog: vec![],
+            worklog_item: None,
+            worklog_truncated: false,
+            conversation: vec![],
+            conversation_truncated: false,
+            changes: None,
+            pr_url: None,
+            end_note: None,
+            created_at: 0,
+            ended_at: None,
+        }
+    }
+
+    #[test]
+    fn workspace_pr_body_lists_items() {
+        let s = snap();
+        let items = vec![
+            item("t1", "m1", "버튼 추가\n자세한 설명", ItemState::Done, Some("0123456789abcdef")),
+            item("t2", "m2", "색 바꾸기", ItemState::Done, Some("fedcba9876543210")),
+            item("t3", "gone", "나간 사람의 요청 ghp_0123456789abcdefghijABCDEFGHIJ012345", ItemState::Done, None),
+            item("t4", "m1", "취소된 요청", ItemState::Cancelled, None),
+        ];
+        let body = workspace_pr_body(&s, &items, &[]);
+        assert!(body.contains("참여자: 건우, 지영"), "{body}");
+        assert!(body.contains("- 건우: 버튼 추가 (`0123456`)"), "{body}");
+        assert!(body.contains("- 지영: 색 바꾸기 (`fedcba9`)"), "{body}");
+        assert!(body.contains("- 나간 참여자: 나간 사람의 요청"), "{body}");
+        assert!(!body.contains("ghp_0123"), "{body}");
+        assert!(!body.contains("취소된 요청") && !body.contains("검토 필요"), "{body}");
+        let with = workspace_pr_body(&s, &items, &[".claude/settings.json".to_string()]);
+        assert!(with.contains("**검토 필요:**") && with.contains("- `.claude/settings.json`"), "{with}");
+        assert_eq!(workspace_pr_title(&s), "로그인 화면 만들기");
     }
 }

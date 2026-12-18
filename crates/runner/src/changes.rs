@@ -5,7 +5,7 @@
 use crate::worklog::redact;
 use crate::worktree::{self, Worktree};
 use anyhow::{bail, Context, Result};
-use proto::ArtifactId;
+use proto::{ArtifactId, TaskId, WorkspaceChanges, WorkspaceCommit, WorkspaceFileChange, WorkspaceId};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -272,6 +272,59 @@ pub fn patch_bytes(patch: &str) -> (Vec<u8>, bool) {
 /// File name of the uploaded patch.
 pub fn patch_file_name(task: &proto::TaskId) -> String {
     format!("changes-{task}.patch")
+}
+
+/// File name of the uploaded patch of a shared workspace, uploaded against the item task.
+pub fn workspace_patch_file_name(ws: &WorkspaceId, task: &TaskId) -> String {
+    format!("changes-{ws}-{task}.patch")
+}
+
+/// The wire form of a run's changes for the workspace snapshot: at most [`FILE_LINES_MAX`] files
+/// (the rest counted in `files_omitted`), at most [`COMMIT_LINES_MAX`] commits, paths and subjects
+/// redacted. `None` changes give empty lists. `head` is the worktree's HEAD after the item.
+pub fn to_workspace_changes(c: Option<&Changes>, head: &str, patch: &PatchRef, after_item: &TaskId, at: i64) -> WorkspaceChanges {
+    let (files, omitted, commits, added, removed) = match c {
+        Some(c) => {
+            let files: Vec<WorkspaceFileChange> = c
+                .files
+                .iter()
+                .take(FILE_LINES_MAX)
+                .map(|f| WorkspaceFileChange {
+                    path: redact(&escape_path(&f.path)),
+                    status: match f.status {
+                        FileStatus::Added => "added",
+                        FileStatus::Modified => "modified",
+                        FileStatus::Deleted => "deleted",
+                        FileStatus::Renamed => "renamed",
+                    }
+                    .to_string(),
+                    added: f.lines.map(|l| l.0),
+                    removed: f.lines.map(|l| l.1),
+                })
+                .collect();
+            let commits = c.commits.iter().take(COMMIT_LINES_MAX).map(|(h, s)| WorkspaceCommit { sha: h.clone(), subject: redact(s) }).collect();
+            let (a, r) = c.totals();
+            (files, c.files.len().saturating_sub(FILE_LINES_MAX) as u32, commits, a, r)
+        }
+        None => (vec![], 0, vec![], 0, 0),
+    };
+    let (patch_artifact_id, patch_truncated, patch_error) = match patch {
+        PatchRef::Uploaded { id, truncated } => (Some(id.clone()), *truncated, None),
+        PatchRef::Failed(e) => (None, false, Some(redact(e))),
+    };
+    WorkspaceChanges {
+        head: head.to_string(),
+        files,
+        files_omitted: omitted,
+        total_added: added,
+        total_removed: removed,
+        commits,
+        patch_artifact_id,
+        patch_truncated,
+        patch_error,
+        after_item: after_item.clone(),
+        at,
+    }
 }
 
 /// The artifact id of the full diff named in a [`summary_text`] (the `PatchRef::Uploaded` line),
@@ -568,5 +621,35 @@ mod tests {
         assert!(bytes.len() < PATCH_MAX_BYTES + 200);
         let s = String::from_utf8(bytes).expect("cut on a char boundary");
         assert!(s.ends_with("잘랐습니다.]\n"), "{}", &s[s.len() - 80..]);
+    }
+
+    #[test]
+    fn to_workspace_changes_caps_lists() {
+        let files: Vec<FileChange> = (0..60)
+            .map(|i| FileChange {
+                status: FileStatus::Added,
+                path: if i == 0 { "ghp_0123456789abcdefghijABCDEFGHIJ012345.txt".to_string() } else { format!("f{i}.txt") },
+                old_path: None,
+                lines: if i == 1 { None } else { Some((2, 1)) },
+            })
+            .collect();
+        let commits = (0..25).map(|i| (format!("h{i}"), format!("subject {i}"))).collect();
+        let c = Changes { committed: true, uncommitted_too: false, commits, files, patch: String::new(), untracked: vec![] };
+        let patch = PatchRef::Uploaded { id: ArtifactId("art1".into()), truncated: true };
+        let w = to_workspace_changes(Some(&c), "headsha", &patch, &TaskId("t1".into()), 7);
+        assert_eq!(w.files.len(), 50);
+        assert_eq!(w.files_omitted, 10);
+        assert_eq!(w.commits.len(), 20);
+        assert_eq!((w.total_added, w.total_removed), (118, 59));
+        assert!(!w.files[0].path.contains("ghp_0123"), "{}", w.files[0].path);
+        assert_eq!(w.files[1].added, None);
+        assert_eq!(w.files[2].status, "added");
+        assert_eq!(w.patch_artifact_id, Some(ArtifactId("art1".into())));
+        assert!(w.patch_truncated);
+        assert_eq!((w.head.as_str(), w.after_item.as_str(), w.at), ("headsha", "t1", 7));
+        let failed = to_workspace_changes(None, "h", &PatchRef::Failed("boom".into()), &TaskId("t2".into()), 1);
+        assert!(failed.files.is_empty() && failed.commits.is_empty() && failed.patch_artifact_id.is_none());
+        assert_eq!(failed.patch_error.as_deref(), Some("boom"));
+        assert_eq!(workspace_patch_file_name(&WorkspaceId("w".into()), &TaskId("t".into())), "changes-w-t.patch");
     }
 }
