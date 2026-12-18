@@ -34,7 +34,7 @@
     void view.conversation.length;
     const open = view.openQuestionId;
     if (!list) return;
-    const q = open ? list.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(open)}"]`) : null;
+    const q = open ? Array.from(list.children).find((li): li is HTMLElement => li instanceof HTMLElement && li.dataset.messageId === open) : undefined;
     list.scrollTop = q ? q.offsetTop - 8 : list.scrollHeight;
   });
 
