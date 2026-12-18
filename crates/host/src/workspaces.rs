@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use proto::{
     AgentId, AnsweredBy, ArtifactId, Autonomy, Event, ItemState, MemberId, Message, MessageId,
-    MsgKind, NewTask, NewWorkspace, RoomId, Target, TaskId, TaskView, WorklogEntry, WorkspaceBase,
+    MsgKind, NewTask, NewWorkspace, RoomId, Target, TaskId, TaskState, TaskView, WorklogEntry, WorkspaceBase,
     WorkspaceChanges, WorkspaceChangesReport, WorkspaceFinished, WorkspaceId, WorkspaceInvite,
     WorkspaceItem, WorkspaceMember, WorkspaceMessage, WorkspacePhase, WorkspacePost,
     WorkspaceRequest, WorkspaceRole, WorkspaceSnapshot, WorkspaceState, WorkspaceStop,
@@ -564,6 +564,10 @@ pub(crate) fn snapshot(
         .iter()
         .find(|i| i.item.state == ItemState::Running)
         .map(|i| i.item.clone());
+    let paused = match &current {
+        Some(c) => store.task(&c.id)?.is_some_and(|t| t.state == TaskState::Paused),
+        None => false,
+    };
     let queue: Vec<WorkspaceItem> = items
         .iter()
         .filter(|i| i.item.state == ItemState::Queued)
@@ -636,6 +640,7 @@ pub(crate) fn snapshot(
         base_commit: h.base_commit,
         members,
         current,
+        paused,
         queue,
         history,
         worklog,
@@ -1723,6 +1728,31 @@ pub(crate) async fn ws_stop(
     };
     changed(&state, &id)?;
     announce_front(&state, &row, None)?;
+    Ok(empty())
+}
+
+/// The owner resumes the current item paused at the thread cap (spec §5.2 "이어 가기").
+pub(crate) async fn ws_resume(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let id = WorkspaceId(id);
+    let task = {
+        let store = state.store.lock().unwrap();
+        owner_row(&store, &id, &member)?;
+        let running = store.ws_running(&id).map_err(internal)?;
+        let paused = match &running {
+            Some(t) => store.task(t).map_err(internal)?.is_some_and(|t| t.state == TaskState::Paused),
+            None => false,
+        };
+        match running {
+            Some(t) if paused => t,
+            _ => return Err(fail(StatusCode::CONFLICT, "not_paused")),
+        }
+    };
+    // Bumps `seq` and publishes `workspace_changed` (threads::resume).
+    threads::resume(&state, &task).map_err(internal)?;
     Ok(empty())
 }
 

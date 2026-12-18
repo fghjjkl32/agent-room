@@ -369,6 +369,8 @@ pub struct WorkspaceView {
     pub folder_name: String,
     pub branch: String,
     pub current: Option<WsItemDto>,
+    /// The current item's thread reached its message cap; the owner presses 이어 가기.
+    pub paused: bool,
     pub queue: Vec<WsItemDto>,
     pub history: Vec<WsItemDto>,
     pub steps: Vec<StepDto>,

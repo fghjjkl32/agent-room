@@ -570,6 +570,10 @@ pub struct WorkspaceSnapshot {
     /// Owner included, remaining participants only, in join order.
     pub members: Vec<WorkspaceMember>,
     pub current: Option<WorkspaceItem>,
+    /// The current item's thread reached its message cap and waits for the workspace owner's
+    /// `POST /v1/workspaces/{id}/resume` (absent from older hosts: `false`).
+    #[serde(default)]
+    pub paused: bool,
     pub queue: Vec<WorkspaceItem>,
     /// Last 50, oldest first.
     pub history: Vec<WorkspaceItem>,
@@ -825,6 +829,7 @@ mod tests {
             base_commit: Some("base".into()),
             members: vec![member],
             current: Some(item.clone()),
+            paused: false,
             queue: vec![item.clone()],
             history: vec![item],
             worklog: vec![WorklogEntry { at: 1, kind: WorklogKind::Changes, text: "x".into() }],

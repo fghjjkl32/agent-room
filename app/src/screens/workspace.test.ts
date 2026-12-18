@@ -166,6 +166,29 @@ describe("Workspace", () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith(WS_ROOM, WS_ID, "#4C6EF5 로 해 주세요", WS_QUESTION_ID));
   });
 
+  it("paused_item_resume: only the owner sees 이어 가기 and it resumes the item", async () => {
+    const resume = vi.spyOn(ipc, "workspaceResume").mockResolvedValue(undefined);
+    await show("running", "owner", (v) => {
+      v.paused = true;
+    });
+    expect(within(queueArea()).getByText("대화 상한에 닿아 멈췄습니다")).toBeTruthy();
+    await fireEvent.click(button("이어 가기")!);
+    await waitFor(() => expect(resume).toHaveBeenCalledWith(WS_ROOM, WS_ID));
+    cleanup();
+    vi.restoreAllMocks();
+
+    await show("running", "participant", (v) => {
+      v.paused = true;
+    });
+    expect(within(queueArea()).getByText("대화 상한에 닿아 멈췄습니다")).toBeTruthy();
+    expect(button("이어 가기")).toBeNull();
+    cleanup();
+    vi.restoreAllMocks();
+
+    await show("running", "owner");
+    expect(button("이어 가기")).toBeNull();
+  });
+
   it("closed_question_has_no_reply_box: a question whose item ended is shown as closed", async () => {
     await show("idle", "participant", (v) => {
       v.conversation.push({ id: "wq-old", kind: "question", authorName: "코더 (AI)", authorId: null, itemId: "old", replyTo: null, body: "아무도 답하지 않은 질문", answered: true, at: 1 });

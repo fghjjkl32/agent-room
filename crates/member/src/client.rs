@@ -473,6 +473,12 @@ impl RoomClient {
         self.ws_post_unit(reqwest::Method::PUT, &format!("/v1/workspaces/{id}/changes"), &WorkspaceChangesReport { changes: c.clone() }).await
     }
 
+    /// The owner resumes the current item paused at the thread cap.
+    pub async fn workspace_resume(&self, id: &WorkspaceId) -> Result<()> {
+        check_workspace_id(id)?;
+        self.ws_post_unit(reqwest::Method::POST, &format!("/v1/workspaces/{id}/resume"), &serde_json::json!({})).await
+    }
+
     pub async fn workspace_finish(&self, id: &WorkspaceId) -> Result<()> {
         check_workspace_id(id)?;
         self.ws_post_unit(reqwest::Method::POST, &format!("/v1/workspaces/{id}/finish"), &serde_json::json!({})).await

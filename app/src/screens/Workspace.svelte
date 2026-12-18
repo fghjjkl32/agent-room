@@ -129,6 +129,10 @@
     await ipc.workspaceStop(roomId, workspaceId, itemId);
     await load();
   };
+  const resume = async () => {
+    await ipc.workspaceResume(roomId, workspaceId);
+    await load();
+  };
   const post = async (body: string, replyTo?: string) => {
     await ipc.workspacePost(roomId, workspaceId, body, replyTo);
     await load();
@@ -231,7 +235,7 @@
 
     <div class="cols">
       <div class="left">
-        <WorkspaceQueue {view} {viewer} onrequest={request} oncancel={cancel} onstop={stop} />
+        <WorkspaceQueue {view} {viewer} onrequest={request} oncancel={cancel} onstop={stop} onresume={resume} />
         <WorkspaceChat {view} onpost={post} />
       </div>
 

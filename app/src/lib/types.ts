@@ -288,6 +288,8 @@ export interface WorkspaceView {
   prUrl: string | null;
   endNote: string | null;
   openQuestionId: string | null;
+  /** The current item's thread reached its message cap; the owner presses 이어 가기. */
+  paused: boolean;
 }
 
 /** Who is looking: the only values that differ between participants. */

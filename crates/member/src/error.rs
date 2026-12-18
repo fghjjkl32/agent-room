@@ -53,7 +53,8 @@ fn api_message(code: &str) -> String {
         "unknown_message" => "찾을 수 없는 메시지입니다.".into(),
         "not_a_question" => "질문 메시지가 아니어서 답할 수 없습니다.".into(),
         "already_answered" => "다른 참여자가 먼저 답했습니다.".into(),
-        "thread_paused" => "대화가 일시 중지된 상태입니다. 잠시 뒤 다시 시도해 주세요.".into(),
+        "thread_paused" => "대화가 일시 중지된 상태입니다. 다시 시작된 뒤에 답해 주세요.".into(),
+        "not_paused" => "멈춘 작업이 없어 이어 갈 수 없습니다.".into(),
         "owner_only" => "작업 공간 주인만 할 수 있습니다.".into(),
         "not_running" => "지금 실행 중인 요청이 아니어서 중단할 수 없습니다.".into(),
         "cannot_remove_owner" => "작업 공간 주인은 내보낼 수 없습니다.".into(),
@@ -110,7 +111,7 @@ mod tests {
         "cannot_remove_owner", "owner_cannot_leave", "base_already_set", "stale_report",
         "item_running", "not_finishing", "not_workspace_agent", "not_your_turn", "unknown_task",
         "unknown_artifact", "unknown_workspace", "stale_lease", "bad_finished", "bad_changes",
-        "task_finished", "changes_pending", "use_workspace",
+        "task_finished", "changes_pending", "use_workspace", "not_paused",
     ];
 
     #[test]

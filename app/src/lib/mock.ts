@@ -384,6 +384,13 @@ function workspaceCommand(cmd: string, args: Record<string, unknown>): unknown {
       touch(roomId, w);
       return undefined;
     }
+    case "workspace_resume": {
+      if (!mine.isOwner) fail("작업 공간 주인만 할 수 있습니다.");
+      if (!w.current || !w.paused) fail("멈춘 작업이 없어 이어 갈 수 없습니다.");
+      w.paused = false;
+      touch(roomId, w);
+      return undefined;
+    }
     case "workspace_invite": {
       if (!mine.isOwner) fail("주인만 참여자를 초대할 수 있습니다.");
       const ids = Array.isArray(args.memberIds) ? args.memberIds.filter((x): x is string => typeof x === "string") : [];

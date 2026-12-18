@@ -73,6 +73,7 @@ fn snapshot() -> WorkspaceSnapshot {
         base_commit: None,
         members: vec![owner, member("p", "민수", WorkspaceRole::Participant)],
         current: Some(item("i2", "p", ItemState::Running)),
+        paused: false,
         queue: vec![item("i3", "o", ItemState::Queued)],
         history: vec![item("i1", "p", ItemState::Done)],
         worklog: vec![proto::WorklogEntry {
@@ -576,4 +577,51 @@ async fn workspace_patch_reads_text() {
     // Never saved in the download folder.
     assert!(!r.p.download_dir.exists());
     r.owner.hosted.shutdown_all().await;
+}
+
+/// The current item paused at the thread cap: the view says so, the owner (only) gets a notice
+/// once, and the owner's `workspace_resume` lets it go on.
+#[test]
+fn paused_item_view_and_owner_notice() {
+    let mut snap = snapshot();
+    snap.paused = true;
+    let mut notice = msg("s9", WsMsgKind::System, None, false);
+    notice.item_id = Some(TaskId("i2".into()));
+    snap.conversation = vec![notice];
+    assert!(workspace_view(&snap).paused);
+    let owner = snap.owner.member_id.clone();
+    let mut prev = snap.clone();
+    prev.paused = false;
+    prev.conversation.clear();
+    let n = workspace_notices(Some(&prev), &snap, &owner);
+    assert_eq!(n.iter().filter(|n| n.kind == "workspace_paused").count(), 1, "{n:?}");
+    assert!(workspace_notices(Some(&prev), &snap, &MemberId("p".into())).iter().all(|n| n.kind != "workspace_paused"));
+    assert!(workspace_notices(Some(&snap), &snap, &owner).iter().all(|n| n.kind != "workspace_paused"));
+}
+
+#[tokio::test]
+async fn owner_resumes_a_paused_item() {
+    let r = room().await;
+    let id = r.owner.create_workspace(&r.room, &r.agent, "web", "결제", &[r.p_client.member_id().clone()]).await.unwrap();
+    let ws = WorkspaceId(id);
+    let it = r.p_client.workspace_request(&ws, "질문 많은 일").await.unwrap();
+    r.owner_client.claim(&it.id, &r.agent).await.unwrap();
+    // Questions and answers until the thread reaches its cap.
+    for i in 0..40 {
+        let v = r.p.workspace_detail(&r.room, &ws).await.unwrap().view;
+        if v.paused {
+            break;
+        }
+        assert!(i < 39, "never paused");
+        if let Some(q) = v.open_question_id {
+            r.p.workspace_post(&r.room, &ws, "네", Some(&MessageId(q))).await.unwrap();
+        } else {
+            let q = PostMessage { from: r.agent.clone(), kind: MsgKind::Question, body: format!("질문 {i}"), needs_human: false, answered_by: None };
+            r.owner_client.post_message(&it.id, &q).await.unwrap();
+        }
+    }
+    let e = r.p.workspace_resume(&r.room, &ws).await.unwrap_err();
+    assert_eq!(e.message, "작업 공간 주인만 할 수 있습니다.");
+    r.owner.workspace_resume(&r.room, &ws).await.unwrap();
+    assert!(!r.p.workspace_detail(&r.room, &ws).await.unwrap().view.paused);
 }

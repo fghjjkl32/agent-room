@@ -120,6 +120,7 @@ export const ipc = {
   workspaceCancel: (roomId: string, workspaceId: string, itemId: string) => call<void>("workspace_cancel", { roomId, workspaceId, itemId }),
   workspacePost: (roomId: string, workspaceId: string, body: string, replyTo?: string) => call<void>("workspace_post", { roomId, workspaceId, body, replyTo }),
   workspaceStop: (roomId: string, workspaceId: string, itemId: string) => call<void>("workspace_stop", { roomId, workspaceId, itemId }),
+  workspaceResume: (roomId: string, workspaceId: string) => call<void>("workspace_resume", { roomId, workspaceId }),
   workspaceInvite: (roomId: string, workspaceId: string, memberIds: string[]) => call<void>("workspace_invite", { roomId, workspaceId, memberIds }),
   workspaceRemoveMember: (roomId: string, workspaceId: string, memberId: string) => call<void>("workspace_remove_member", { roomId, workspaceId, memberId }),
   workspaceLeave: (roomId: string, workspaceId: string) => call<void>("workspace_leave", { roomId, workspaceId }),

@@ -234,6 +234,11 @@ pub async fn workspace_post(sh: Sh<'_>, room_id: String, workspace_id: String, b
 }
 
 #[tauri::command]
+pub async fn workspace_resume(sh: Sh<'_>, room_id: String, workspace_id: String) -> Res<()> {
+    sh.app.workspace_resume(&room(room_id), &ws(workspace_id)).await
+}
+
+#[tauri::command]
 pub async fn workspace_stop(sh: Sh<'_>, room_id: String, workspace_id: String, item_id: String) -> Res<()> {
     sh.app.workspace_stop(&room(room_id), &ws(workspace_id), &TaskId(item_id)).await
 }

@@ -414,7 +414,7 @@ async fn answer_at_thread_cap_is_paused() {
     let s = snap(&fx, &a.token, &id).await;
     assert!(s.conversation.iter().any(|m| m.kind == WsMsgKind::System
         && m.body
-            == "스레드 메시지 상한에 도달해 작업이 멈췄습니다. 방장이 이어 가기를 눌러야 합니다."));
+            == "스레드 메시지 상한에 도달해 작업이 멈췄습니다. 주인이 이어 가기를 누르면 다시 시작합니다."));
     fx.host.resume_thread(&item.id).unwrap();
     let q2 = ask(&fx, &id, &item.id, "둘째 질문").await;
     ok(ws_post(&fx, a, &id, json!({"body": "둘째 답", "reply_to": q2})).await).await;
@@ -1571,4 +1571,33 @@ async fn thread_answer_on_workspace_item_refused() {
     ok(ws_post(&fx, a, &id, json!({"body": "파랑", "reply_to": q})).await).await;
     // The AI's own posts in its thread still work.
     assert_eq!(post(MsgKind::Question).await.unwrap().status(), 200);
+}
+
+/// An item paused at the thread cap is shown as paused, and the workspace owner (only) resumes
+/// it from the workspace (`POST …/resume`): `403 owner_only`, `409 not_paused`, `seq` bump.
+#[tokio::test]
+async fn owner_resumes_paused_item() {
+    let mut fx = ws_setup(1).await;
+    fx.host.shutdown().await;
+    fx.host = start_configured(fx.dir.path(), |cfg| cfg.thread_cap = 2).await;
+    fx.c = pinned_client(fx.host.fingerprint);
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let owner = &fx.owner.token;
+    let resume = format!("/v1/workspaces/{id}/resume");
+    let item = request(&fx, a, &id, "질문 많은 일").await;
+    start_item(&fx, &item.id).await;
+    assert_eq!(err(post(&fx, owner, &resume, json!({})).await).await, (409, "not_paused".into()));
+    let q1 = ask(&fx, &id, &item.id, "첫 질문").await;
+    ok(ws_post(&fx, a, &id, json!({"body": "첫 답", "reply_to": q1})).await).await;
+    let s = snap(&fx, &a.token, &id).await;
+    assert!(s.paused, "{s:#?}");
+    let notice = s.conversation.iter().rev().find(|m| m.kind == WsMsgKind::System).unwrap();
+    assert!(notice.body.contains("주인이 이어 가기"), "{}", notice.body);
+    assert_eq!(err(post(&fx, &a.token, &resume, json!({})).await).await, (403, "owner_only".into()));
+    ok(post(&fx, owner, &resume, json!({})).await).await;
+    let after = snap(&fx, &a.token, &id).await;
+    assert!(!after.paused && after.seq > s.seq, "{after:#?}");
+    assert_eq!(after.current.as_ref().map(|c| &c.id), Some(&item.id));
+    assert_eq!(err(post(&fx, owner, &resume, json!({})).await).await, (409, "not_paused".into()));
 }

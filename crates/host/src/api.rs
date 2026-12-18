@@ -38,6 +38,7 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/workspaces/{id}/requests/{task_id}/cancel", post(ws::ws_cancel))
         .route("/v1/workspaces/{id}/messages", post(ws::ws_post))
         .route("/v1/workspaces/{id}/stop", post(ws::ws_stop))
+        .route("/v1/workspaces/{id}/resume", post(ws::ws_resume))
         .route("/v1/workspaces/{id}/members", post(ws::ws_invite))
         .route("/v1/workspaces/{id}/members/{member_id}/remove", post(ws::ws_remove))
         .route("/v1/workspaces/{id}/leave", post(ws::ws_leave))

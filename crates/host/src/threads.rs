@@ -108,7 +108,7 @@ pub(crate) fn insert_message(
 }
 
 /// Shared-conversation notice when an item's thread reaches the message cap (plan R9).
-pub(crate) const PAUSED_NOTICE: &str = "스레드 메시지 상한에 도달해 작업이 멈췄습니다. 방장이 이어 가기를 눌러야 합니다.";
+pub(crate) const PAUSED_NOTICE: &str = "스레드 메시지 상한에 도달해 작업이 멈췄습니다. 주인이 이어 가기를 누르면 다시 시작합니다.";
 
 /// Stores a client message inside the caller's transaction, counts it, and pauses the task when
 /// the count reaches `cap`. `workspace` of the outcome is left `None` for the caller to fill.

@@ -310,6 +310,9 @@ pub struct WorkspaceSnapshot {
     pub base_commit: Option<String>,
     pub members: Vec<WorkspaceMember>,     // 주인 포함, 남아 있는 참여자만, 참여 순서
     pub current: Option<WorkspaceItem>,
+    /// 현재 항목의 스레드가 메시지 상한에 닿아 멈췄는지. 주인이 `POST …/resume` 으로 풉니다.
+    #[serde(default)]
+    pub paused: bool,
     pub queue: Vec<WorkspaceItem>,         // 대기 순서
     pub history: Vec<WorkspaceItem>,       // 최근 50 개, 오래된 것부터
     pub worklog: Vec<WorklogEntry>,        // current 가 있으면 그 항목, 없으면 마지막으로 끝난 항목
@@ -358,6 +361,7 @@ pub struct WorkspaceFinished { pub pr_url: Option<String>, pub error: Option<Str
 | `POST /v1/workspaces/{id}/requests/{task_id}/cancel` | 요청자, 주인 | → `{}` | `403 not_your_item`, `409 not_queued` |
 | `POST /v1/workspaces/{id}/messages` | 참여자 | `WorkspacePost` → `WorkspaceMessage` | `404 unknown_message`, `422 not_a_question`, `409 already_answered`, `423 thread_paused`, `409 workspace_not_open` |
 | `POST /v1/workspaces/{id}/stop` | 주인 | `WorkspaceStop` → `{}` | `403 owner_only`, `409 not_running` |
+| `POST /v1/workspaces/{id}/resume` | 주인 | `{}` → `{}` (현재 항목의 멈춘 스레드를 기존 `resume_thread` 로 풀고 `seq` 를 올립니다) | `403 owner_only`, `409 not_paused` |
 | `POST /v1/workspaces/{id}/members` | 주인 | `WorkspaceInvite` → `{}` | `422 too_many_members`, `404 unknown_member` |
 | `POST /v1/workspaces/{id}/members/{member_id}/remove` | 주인 | → `{}` | `403 owner_only`, `422 cannot_remove_owner` |
 | `POST /v1/workspaces/{id}/leave` | 참여자(주인 제외) | → `{}` | `422 owner_cannot_leave` |
@@ -373,7 +377,7 @@ pub struct WorkspaceFinished { pub pr_url: Option<String>, pub error: Option<Str
 - **가져가기 제한**: `queue.rs` 의 `claim_task` 는 `workspace_id` 가 있으면 두 가지를 더 확인합니다. 가져가는 에이전트가 `workspaces.agent_id` 인지(`403 not_workspace_agent`), 그 항목이 실행 중인 항목 없이 대기열 맨 앞인지(`409 not_your_turn`)입니다. 마지막으로 끝난(`done`) 항목의 변경 보고가 아직 오지 않았으면 `409 changes_pending` 으로 거절합니다. 다음 항목은 보고된 `head` 로 되돌린 뒤 시작하므로, 보고 전에 시작하면 그 항목의 커밋이 사라지기 때문입니다. 러너의 `serve` 도 한 공동 작업 공간의 항목을 변경 보고가 끝날 때까지 하나만 실행합니다(`max_concurrent` 가 2 이상이어도 같습니다).
 - **다음 항목 알림**: 항목이 끝나거나 취소되어 맨 앞이 바뀌면 새 맨 앞 항목에 `TaskAvailable` 을 보냅니다. `available_for_member`(재연결 시 다시 알리기)도 공동 작업 공간마다 맨 앞 항목 하나만 돌려줍니다.
 - **질문 미러링**: `threads.rs` 의 `post_message` 는 요청 행에 `workspace_id` 가 있고 종류가 `question` 이면 공동 대화에 `question` 글을 추가하고 `thread_msg` 에 원본 id 를 적습니다. 질문의 `needs_human` 은 항상 참으로 저장합니다. 공동 작업 공간 항목 스레드에 스레드 API(`POST /v1/tasks/{id}/messages`, MCP `reply` 포함)로 `answer` 를 올리면 `409 use_workspace`("공동 작업 공간 화면에서 답해 주세요.")로 거절합니다. 답은 공동 대화의 `reply_to` 로만 받아야 첫 답이 질문을 모두에게 닫기 때문입니다. 실행 중인 AI 의 질문과 다른 글은 그대로 받습니다.
-- **답하기**: `POST .../messages` 에 `reply_to` 가 있으면 그 글이 열린 질문인지 확인한 뒤, 같은 트랜잭션에서 (1) 질문의 `answered` 를 1 로 바꾸고, (2) 항목 스레드에 `kind = answer`, `from = 주인 에이전트`, `answered_by = human` 인 메시지를 넣고(기존 `insert_message`, 스레드 상한 검사 포함), (3) 공동 대화에 `answer` 글을 추가합니다. AI 쪽은 기존 `wait_for_update` 로 이 답을 받습니다. 스레드 상한에 걸리면 `423 thread_paused` 를 돌려주고, 방장이 기존 `resume_thread` 로 풀 수 있습니다.
+- **답하기**: `POST .../messages` 에 `reply_to` 가 있으면 그 글이 열린 질문인지 확인한 뒤, 같은 트랜잭션에서 (1) 질문의 `answered` 를 1 로 바꾸고, (2) 항목 스레드에 `kind = answer`, `from = 주인 에이전트`, `answered_by = human` 인 메시지를 넣고(기존 `insert_message`, 스레드 상한 검사 포함), (3) 공동 대화에 `answer` 글을 추가합니다. AI 쪽은 기존 `wait_for_update` 로 이 답을 받습니다. 스레드 상한에 걸리면 `423 thread_paused` 를 돌려주고, 공동 작업 공간 주인이 `POST …/resume`(화면의 "이어 가기")으로 풉니다.
 - **결과 미러링**: `finish_task` 는 공동 작업 공간 항목이 끝나면 공동 대화에 `result` 또는 `failure` 글을 추가하고 `workspace_items.end_reason` 을 채웁니다.
 - **중단**: 대상 항목의 `lease_id` 를 NULL 로 바꾸고, 요청 상태를 `failed`, 결과를 `"주인이 작업을 중단했습니다."`, `end_reason = stopped` 로 바꿉니다. 러너가 이후 보내는 작업 중 신호와 완료는 `409 stale_lease` 를 받습니다.
 - **취소**: 대기 항목을 `failed`(결과 `"취소되었습니다."`), `end_reason = cancelled` 로 바꾸고 공동 대화에 `system` 글을 남깁니다.
@@ -469,6 +473,7 @@ pub async fn workspace_request(&self, id: &WorkspaceId, body: &str) -> Result<Wo
 pub async fn workspace_cancel(&self, id: &WorkspaceId, item: &TaskId) -> Result<()>;
 pub async fn workspace_post(&self, id: &WorkspaceId, post: &WorkspacePost) -> Result<WorkspaceMessage>;
 pub async fn workspace_stop(&self, id: &WorkspaceId, item: &TaskId) -> Result<()>;
+pub async fn workspace_resume(&self, id: &WorkspaceId) -> Result<()>;
 pub async fn workspace_invite(&self, id: &WorkspaceId, members: &[MemberId]) -> Result<()>;
 pub async fn workspace_remove(&self, id: &WorkspaceId, member: &MemberId) -> Result<()>;
 pub async fn workspace_leave(&self, id: &WorkspaceId) -> Result<()>;
@@ -485,7 +490,7 @@ pub async fn workspace_close(&self, id: &WorkspaceId) -> Result<()>;
 
 - 새 모듈 `src/workspaces.rs`: 위 클라이언트 메서드를 감싸는 앱 기능입니다. `create_workspace` 는 이 PC 의 `runner.toml` 에서 kind 가 code 인 "할 줄 아는 일"만 고를 수 있게 하고, `agent_id` 는 방에 등록된 내 에이전트 id 로 채웁니다.
 - `src/dto.rs`: 아래 DTO 를 추가합니다(기존처럼 `#[serde(rename_all = "camelCase")]`).
-  - `WorkspaceView { seq, title, phase, state, owner: WsMemberDto, members: WsMemberDto[], agentName, capability, repo?, folderName, branch, current?: WsItemDto, queue: WsItemDto[], history: WsItemDto[], steps: StepDto[], stepsTruncated, conversation: WsMessageDto[], conversationTruncated, changes?: WsChangesDto, prUrl?, endNote?, openQuestionId? }`
+  - `WorkspaceView { seq, title, phase, state, owner: WsMemberDto, members: WsMemberDto[], agentName, capability, repo?, folderName, branch, current?: WsItemDto, queue: WsItemDto[], history: WsItemDto[], steps: StepDto[], stepsTruncated, conversation: WsMessageDto[], conversationTruncated, changes?: WsChangesDto, prUrl?, endNote?, openQuestionId?, paused }`
   - `WorkspaceViewer { memberId, isOwner }`: 보는 사람에 따라 다른 값은 이 구조체에만 둡니다. IPC 는 `{ view, viewer }` 로 돌려줍니다.
   - `WsItemDto { id, requesterName, requesterId, body, state, createdAt, startedAt?, endedAt?, result? }`
   - `WsMessageDto { id, kind, authorName, authorId?, itemId?, replyTo?, body, answered, at }` (`authorName` 은 사람이면 멤버 이름, AI 질문이면 `"<에이전트 이름> (AI)"`, 방 서버 글이면 `"Agent Room"`)
@@ -510,6 +515,7 @@ pub async fn workspace_close(&self, id: &WorkspaceId) -> Result<()>;
 | `workspace_cancel` | `room_id, workspace_id, item_id` | `()` |
 | `workspace_post` | `room_id, workspace_id, body, reply_to?` | `()` |
 | `workspace_stop` | `room_id, workspace_id, item_id` | `()` |
+| `workspace_resume` | `room_id, workspace_id` | `()` (주인만 가능, 멈춘 현재 항목을 이어 갑니다) |
 | `workspace_invite` | `room_id, workspace_id, member_ids` | `()` |
 | `workspace_remove_member` | `room_id, workspace_id, member_id` | `()` |
 | `workspace_leave` | `room_id, workspace_id` | `()` |
@@ -635,7 +641,7 @@ pub async fn workspace_close(&self, id: &WorkspaceId) -> Result<()>;
 | 러너가 변경 보고에 실패 | 6.1절 8번과 같이 다음 항목을 가져가지 않고 재시도합니다. 화면의 변경 내용은 이전 보고를 유지하므로 네 사람의 화면은 여전히 같습니다. |
 | 참여자 연결 끊김 | 방 서버 상태는 바뀌지 않습니다(온라인 표시만 바뀜). 다시 연결되면 `Resync` 를 받아 상태 사본을 새로 받습니다. 그 사이의 대화와 작업 기록은 모두 상태 사본에 들어 있습니다. |
 | AI 질문에 아무도 답하지 않음 | AI 는 기존 시간 제한(`max_run`) 안에서 기다리다 끝납니다. 항목은 실패로 기록되고 변경은 되돌립니다. |
-| 스레드 메시지 상한 도달 | 기존처럼 항목 스레드가 멈춥니다(`thread_paused`). 공동 대화에 `system` 글로 알리고, 방장이 기존 "이어 가기"로 풉니다. |
+| 스레드 메시지 상한 도달 | 기존처럼 항목 스레드가 멈춥니다(`thread_paused`). 공동 대화에 `system` 글로 알리고(`스레드 메시지 상한에 도달해 작업이 멈췄습니다. 주인이 이어 가기를 누르면 다시 시작합니다.`), 스냅샷의 `paused` 가 참이 됩니다. 주인에게 "작업 멈춤" 알림이 한 번 가고, 주인 화면의 현재 항목 카드에 "이어 가기" 버튼이 나옵니다(`POST …/resume`). |
 | 마무리 실패 (push·PR 오류, 비밀 값 파일) | `finished { error }` 로 `state` 가 `open` 으로 돌아가고 `end_note` 와 공동 대화에 사유가 남습니다. 주인은 원인을 고친 뒤 다시 마무리할 수 있습니다. |
 | 마무리 중 주인 앱 재시작 | 다시 시작한 `serve` 가 `finishing` 상태를 발견하고 마무리를 다시 실행합니다. 같은 브랜치의 PR 이 이미 있으면 `open_pr` 이 돌려주는 오류를 보고 기존 PR 주소를 찾아 `finished { pr_url }` 로 보냅니다. |
 | 방장이 방을 닫음 | 방 전체가 멈추므로 공동 작업 공간도 멈춥니다. 다시 열면 위 "방 서버 재시작"과 같습니다. |

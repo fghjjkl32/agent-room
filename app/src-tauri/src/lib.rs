@@ -122,6 +122,7 @@ pub fn run() {
             commands::workspace_cancel,
             commands::workspace_post,
             commands::workspace_stop,
+            commands::workspace_resume,
             commands::workspace_invite,
             commands::workspace_remove_member,
             commands::workspace_leave,

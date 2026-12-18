@@ -14,12 +14,14 @@
     onrequest,
     oncancel,
     onstop,
+    onresume,
   }: {
     view: WorkspaceView;
     viewer: WorkspaceViewer;
     onrequest: (body: string) => Promise<void>;
     oncancel: (itemId: string) => Promise<void>;
     onstop: (itemId: string) => Promise<void>;
+    onresume: () => Promise<void>;
   } = $props();
 
   const REQUEST_PHASES = ["idle", "queued", "running", "waiting_answer"];
@@ -94,11 +96,16 @@
           <span class="elapsed">{cur.startedAt ? elapsedText(now - cur.startedAt) : "시작 전"}</span>
         </div>
         <p class="body">{firstLine(cur.body)}</p>
-        {#if view.phase === "waiting_answer"}
+        {#if view.paused}
+          <p class="paused-note">대화 상한에 닿아 멈췄습니다</p>
+        {:else if view.phase === "waiting_answer"}
           <p class="asking-note"><span class="pulse" aria-hidden="true"></span>AI 가 답을 기다립니다</p>
         {/if}
         {#if viewer.isOwner}
           <div class="card-actions" data-owner-controls>
+            {#if view.paused}
+              <Button disabled={busy} onclick={() => void run(onresume)}>이어 가기</Button>
+            {/if}
             <Button variant="danger" disabled={busy} onclick={() => void run(() => onstop(cur.id))}>중단</Button>
           </div>
         {/if}
@@ -269,6 +276,10 @@
   }
   .result {
     color: var(--text-secondary);
+  }
+  .paused-note {
+    color: var(--warn);
+    font-weight: 600;
   }
   .asking-note {
     display: flex;

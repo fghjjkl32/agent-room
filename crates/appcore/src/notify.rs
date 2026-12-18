@@ -224,6 +224,13 @@ fn workspace_notices_keyed(prev: Option<&WorkspaceSnapshot>, next: &WorkspaceSna
     for q in next.conversation.iter().filter(|m| crate::workspaces::is_open_question(next, m) && !asked_before(&m.id)) {
         out.push((format!("{ws}/{}", q.id), ws_notice("workspace_question", "AI 질문", format!("'{title}' 공동 작업 공간에서 AI 가 답을 기다립니다."), next)));
     }
+    // The current item stopped at the thread cap: only the owner can let it go on.
+    if let (true, Some(cur)) = (next.paused && &next.owner.member_id == me, &next.current) {
+        if !prev.is_some_and(|p| p.paused && p.current.as_ref().map(|c| &c.id) == Some(&cur.id)) {
+            let at = next.conversation.iter().rev().find(|m| m.kind == proto::WsMsgKind::System && m.item_id.as_ref() == Some(&cur.id)).map(|m| m.id.to_string()).unwrap_or_default();
+            out.push((format!("{ws}/{}/paused/{at}", cur.id), ws_notice("workspace_paused", "작업 멈춤", format!("'{title}' 공동 작업 공간의 작업이 대화 상한에 닿아 멈췄습니다. 이어 가기를 눌러 주세요."), next)));
+        }
+    }
     // My request ended, and the previous snapshot still had it open (or had not seen it yet).
     if let Some(prev) = prev {
         for item in all_items(next).filter(|i| &i.requested_by == me && is_terminal(i.state)) {

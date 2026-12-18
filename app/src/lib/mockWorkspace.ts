@@ -117,6 +117,7 @@ function base(phase: WorkspacePhase): WorkspaceView {
     prUrl: null,
     endNote: null,
     openQuestionId: null,
+    paused: false,
   };
 }
 

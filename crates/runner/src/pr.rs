@@ -401,6 +401,7 @@ mod tests {
             base_commit: None,
             members: vec![owner, member("m2", "지영", WorkspaceRole::Participant)],
             current: None,
+            paused: false,
             queue: vec![],
             history: vec![],
             worklog: vec![],

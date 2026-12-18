@@ -90,6 +90,7 @@ Tauri 가 만드는 tokio 런타임(`tauri::async_runtime`) 위에서 다음 작
 | `workspace_cancel` | `room_id, workspace_id, item_id` | `()` (본인 대기 항목, 주인은 모든 항목) |
 | `workspace_post` | `room_id, workspace_id, body, reply_to?` | `()` (`reply_to` 가 있으면 AI 질문에 대한 답) |
 | `workspace_stop` | `room_id, workspace_id, item_id` | `()` (주인만 가능) |
+| `workspace_resume` | `room_id, workspace_id` | `()` (주인만 가능, 대화 상한에 닿아 멈춘 현재 항목을 이어 갑니다) |
 | `workspace_invite` | `room_id, workspace_id, member_ids` | `()` (주인만 가능) |
 | `workspace_remove_member` | `room_id, workspace_id, member_id` | `()` (주인만 가능) |
 | `workspace_leave` | `room_id, workspace_id` | `()` (주인은 나갈 수 없음) |

@@ -151,6 +151,7 @@ pub fn workspace_view(snap: &WorkspaceSnapshot) -> WorkspaceView {
         folder_name: snap.folder_name.clone(),
         branch: snap.branch.clone(),
         current: snap.current.as_ref().map(|i| item_dto(snap, i)),
+        paused: snap.paused,
         queue: items(&snap.queue),
         history: items(&snap.history),
         steps: steps(&snap.worklog).0,
@@ -373,6 +374,10 @@ impl App {
         };
         self.client(room).await?.workspace_post(ws, &post).await?;
         Ok(())
+    }
+
+    pub async fn workspace_resume(&self, room: &RoomId, ws: &WorkspaceId) -> Result<(), AppError> {
+        Ok(self.client(room).await?.workspace_resume(ws).await?)
     }
 
     pub async fn workspace_stop(
