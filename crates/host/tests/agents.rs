@@ -148,7 +148,7 @@ async fn ws_requires_bearer_token() {
 
 #[tokio::test]
 async fn agent_busy_while_claim_held() {
-    use common::{claim, create_task, new_task, register_agent};
+    use common::{claim_lease, finish, create_task, new_task, register_agent};
     let dir = tempfile::tempdir().unwrap();
     let h = start(dir.path()).await;
     let c = pinned_client(h.fingerprint);
@@ -163,10 +163,9 @@ async fn agent_busy_while_claim_held() {
     };
     assert_eq!(status(w.clone()).await, AgentStatus::Online);
     let id = create_task(&h, &c, &t1, &new_task(&req, proto::Target::Agent(w.clone()))).await;
-    assert_eq!(claim(&h, &c, &t2, &id, &w).await.status(), 200);
+    let lease = claim_lease(&h, &c, &t2, &id, &w).await;
     assert_eq!(status(w.clone()).await, AgentStatus::Busy);
-    let fin = proto::FinishRequest { state: proto::TaskState::Done, body: "ok".into() };
-    let r = c.post(url(&h, &format!("/v1/tasks/{id}/finish"))).bearer_auth(&t2).json(&fin).send().await.unwrap();
+    let r = finish(&h, &c, &t2, &id, proto::TaskState::Done, "ok", &lease).await;
     assert_eq!(r.status(), 200);
     assert_eq!(status(w).await, AgentStatus::Online);
     h.shutdown().await;

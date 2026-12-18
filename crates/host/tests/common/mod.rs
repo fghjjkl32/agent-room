@@ -167,3 +167,26 @@ pub async fn get_task(h: &HostHandle, c: &reqwest::Client, token: &str, id: &pro
 pub async fn claim(h: &HostHandle, c: &reqwest::Client, token: &str, id: &proto::TaskId, agent: &proto::AgentId) -> reqwest::Response {
     c.post(url(h, &format!("/v1/tasks/{id}/claim"))).bearer_auth(token).json(&proto::ClaimRequest { agent_id: agent.clone() }).send().await.unwrap()
 }
+
+/// Claims the task and returns the lease id (asserts 200).
+pub async fn claim_lease(h: &HostHandle, c: &reqwest::Client, token: &str, id: &proto::TaskId, agent: &proto::AgentId) -> String {
+    let r = claim(h, c, token, id, agent).await;
+    assert_eq!(r.status(), 200);
+    r.json::<proto::ClaimResponse>().await.unwrap().lease_id
+}
+
+pub async fn heartbeat(h: &HostHandle, c: &reqwest::Client, token: &str, id: &proto::TaskId, lease: &str) -> reqwest::Response {
+    c.post(url(h, &format!("/v1/tasks/{id}/heartbeat"))).bearer_auth(token).json(&proto::HeartbeatRequest { lease_id: lease.into() }).send().await.unwrap()
+}
+
+pub async fn finish(h: &HostHandle, c: &reqwest::Client, token: &str, id: &proto::TaskId, state: proto::TaskState, body: &str, lease: &str) -> reqwest::Response {
+    let f = proto::FinishRequest { state, body: body.into(), lease_id: lease.into() };
+    c.post(url(h, &format!("/v1/tasks/{id}/finish"))).bearer_auth(token).json(&f).send().await.unwrap()
+}
+
+/// Starts a host whose config the caller may adjust first.
+pub async fn start_configured(dir: &std::path::Path, f: impl FnOnce(&mut HostConfig)) -> HostHandle {
+    let mut cfg = HostConfig::new(dir.to_path_buf(), "127.0.0.1:0".parse().unwrap(), "테스트방".into());
+    f(&mut cfg);
+    start_host(cfg).await.unwrap()
+}

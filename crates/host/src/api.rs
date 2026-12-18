@@ -1,10 +1,10 @@
 //! HTTP surface of the room server. Everything except the join routes needs a bearer token.
 
-use crate::queue;
+use crate::{artifacts, queue, threads};
 use crate::store::{JoinOutcome, JoinRequest};
 use crate::{random_secret, sha256_hex, Audience, Envelope, HostState};
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -22,11 +22,15 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/room", get(room))
         .route("/v1/agents", put(put_agents).get(list_agents))
         .route("/v1/events", get(events))
-        .route("/v1/tasks", post(queue::create_task))
+        .route("/v1/tasks", post(queue::create_task).get(queue::list_tasks))
         .route("/v1/tasks/{id}", get(queue::get_task))
         .route("/v1/tasks/{id}/claim", post(queue::claim_task))
         .route("/v1/tasks/{id}/heartbeat", post(queue::heartbeat_task))
         .route("/v1/tasks/{id}/finish", post(queue::finish_task))
+        .route("/v1/tasks/{id}/messages", post(threads::post_message).get(threads::get_messages))
+        .route("/v1/tasks/{id}/worklog", post(threads::post_worklog).get(threads::get_worklog))
+        .route("/v1/artifacts", post(artifacts::upload).layer(DefaultBodyLimit::disable()))
+        .route("/v1/artifacts/{id}", get(artifacts::download))
         .layer(middleware::from_fn_with_state(state.clone(), require_member));
     Router::new()
         .route("/v1/join", post(join))

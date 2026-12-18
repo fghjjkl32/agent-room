@@ -12,6 +12,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("../migrations/002_join.sql")),
     (3, include_str!("../migrations/003_agents.sql")),
     (4, include_str!("../migrations/004_tasks.sql")),
+    (5, include_str!("../migrations/005_threads.sql")),
 ];
 
 pub struct Store {
@@ -269,7 +270,7 @@ impl Store {
     /// `Busy`; Task 5 defines claiming and may refine the query.
     pub fn agent_has_claim(&self, agent: &AgentId) -> Result<bool> {
         let n: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM tasks WHERE claimed_by = ?1 AND state = 'claimed'",
+            "SELECT COUNT(*) FROM tasks WHERE claimed_by = ?1 AND state IN ('claimed', 'paused')",
             [agent.as_str()],
             |r| r.get(0),
         )?;
@@ -361,7 +362,7 @@ mod tests {
     fn migrations_create_all_tables() {
         let store = Store::open_in_memory().unwrap();
         let names = store.table_names().unwrap();
-        for t in ["rooms", "invites", "members", "agents", "tasks", "messages", "artifacts", "audit"] {
+        for t in ["rooms", "invites", "members", "agents", "tasks", "messages", "artifacts", "audit", "worklog"] {
             assert!(names.iter().any(|n| n == t), "missing table {t}");
         }
     }
@@ -377,6 +378,6 @@ mod tests {
         let s = Store::open(&p).unwrap();
         let v: i64 = s.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         let n: i64 = s.conn.query_row("SELECT COUNT(*) FROM audit", [], |r| r.get(0)).unwrap();
-        assert_eq!((v, n), (4, 1));
+        assert_eq!((v, n), (5, 1));
     }
 }

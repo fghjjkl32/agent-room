@@ -1,6 +1,8 @@
 pub mod api;
+pub mod artifacts;
 pub mod queue;
 pub mod store;
+pub mod threads;
 pub mod tls;
 
 use anyhow::{Context, Result};
@@ -88,13 +90,15 @@ pub struct HostConfig {
     pub room_name: String,
     pub room_max: Autonomy,
     pub thread_cap: u32,
+    /// Largest accepted artifact upload, in bytes.
+    pub artifact_max_bytes: u64,
     pub clock: Arc<dyn Clock>,
 }
 
 impl HostConfig {
-    /// Defaults: room max `A`, thread cap 20.
+    /// Defaults: room max `A`, thread cap 20, artifact limit 200 MB.
     pub fn new(data_dir: PathBuf, bind: SocketAddr, room_name: String) -> Self {
-        Self { data_dir, bind, room_name, room_max: Autonomy::A, thread_cap: 20, clock: Arc::new(SystemClock) }
+        Self { data_dir, bind, room_name, room_max: Autonomy::A, thread_cap: 20, artifact_max_bytes: 200 * 1024 * 1024, clock: Arc::new(SystemClock) }
     }
 }
 
@@ -104,6 +108,9 @@ pub struct HostState {
     pub(crate) room_id: RoomId,
     pub(crate) room_name: String,
     pub(crate) room_max: Autonomy,
+    pub(crate) thread_cap: u32,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) artifact_max_bytes: u64,
     pub(crate) events: broadcast::Sender<Envelope>,
     pub(crate) clock: Arc<dyn Clock>,
     /// Freshly issued tokens, held in memory until the member's next poll collects them.
@@ -171,7 +178,7 @@ pub(crate) fn random_secret() -> String {
 }
 
 pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
-    std::fs::create_dir_all(&cfg.data_dir)?;
+    std::fs::create_dir_all(cfg.data_dir.join("artifacts"))?;
     let (tls_cfg, fingerprint) = tls::load_or_create_cert(&cfg.data_dir)?;
     let mut store = Store::open(&cfg.data_dir.join("host.db"))?;
     let room = store.ensure_room(&cfg.room_name, cfg.room_max, cfg.thread_cap, cfg.clock.now_ms())?;
@@ -186,6 +193,9 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
         room_id: room.id,
         room_name: room.name,
         room_max: room.room_max,
+        thread_cap: room.thread_cap,
+        data_dir: cfg.data_dir.clone(),
+        artifact_max_bytes: cfg.artifact_max_bytes,
         events,
         clock: cfg.clock.clone(),
         undelivered: Mutex::new(HashMap::new()),
@@ -194,6 +204,9 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
         fingerprint,
     });
 
+    // Claims left over from a previous run are requeued before anyone can see them as held.
+    queue::sweep(&state)?;
+
     let control = Handle::new();
     let server = axum_server::from_tcp_rustls(listener, RustlsConfig::from_config(Arc::new(tls_cfg)))?
         .handle(control.clone());
@@ -201,8 +214,6 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
     let task = tokio::spawn(async move { server.serve(app.into_make_service()).await });
     control.listening().await.context("server failed to start listening")?;
 
-    // Claims left over from a previous run are requeued before anyone can see them as held.
-    queue::sweep(&state)?;
     let sweeper = tokio::spawn(queue::sweeper(state.clone()));
 
     Ok(HostHandle { addr, fingerprint, state, control, task, sweeper })
@@ -260,6 +271,12 @@ impl HostHandle {
     /// Runs one lease sweep now; returns how many tasks were requeued.
     pub fn sweep_now(&self) -> Result<usize> {
         queue::sweep(&self.state)
+    }
+
+    /// Lets a thread that hit the message cap continue: resets the counter window and puts the
+    /// task back in the state it had before pausing. Errors if the task is not paused.
+    pub fn resume_thread(&self, task_id: &proto::TaskId) -> Result<()> {
+        threads::resume(&self.state, task_id)
     }
 
     /// Stops the server and waits for it to finish.

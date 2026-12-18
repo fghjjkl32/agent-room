@@ -47,12 +47,12 @@ async fn expired_lease_requeues() {
     let mut ws = ws_connect(&h, &t2).await.unwrap();
     let id = create_task(&h, &c, &t1, &new_task(&req, Target::Capability("web".into()))).await;
     assert_eq!(next_event(&mut ws).await, Event::TaskAvailable { task_id: id.clone() });
-    assert_eq!(claim(&h, &c, &t2, &id, &w).await.status(), 200);
+    let lease = claim_lease(&h, &c, &t2, &id, &w).await;
     assert_eq!(next_event(&mut ws).await, Event::TaskStateChanged { task_id: id.clone(), state: TaskState::Claimed });
 
     // A heartbeat extends the lease: 100 s + 100 s later it is still held.
     clock.advance(100_000);
-    let r = c.post(url(&h, &format!("/v1/tasks/{id}/heartbeat"))).bearer_auth(&t2).send().await.unwrap();
+    let r = heartbeat(&h, &c, &t2, &id, &lease).await;
     assert_eq!(r.status(), 200);
     clock.advance(100_000);
     assert_eq!(h.sweep_now().unwrap(), 0);
@@ -66,8 +66,35 @@ async fn expired_lease_requeues() {
     assert_eq!(next_event(&mut ws).await, Event::TaskStateChanged { task_id: id.clone(), state: TaskState::Queued });
     assert_eq!(next_event(&mut ws).await, Event::TaskAvailable { task_id: id.clone() });
     // The worker no longer owns it: heartbeat/finish are refused.
-    let r = c.post(url(&h, &format!("/v1/tasks/{id}/heartbeat"))).bearer_auth(&t2).send().await.unwrap();
+    let r = heartbeat(&h, &c, &t2, &id, &lease).await;
     assert_eq!(r.status(), 409);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn stale_lease_cannot_finish_reclaimed_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::starting_now());
+    let h = start_with_clock(dir.path(), clock.clone()).await;
+    let c = pinned_client(h.fingerprint);
+    let (_, t1) = join_member(&h, &c, "요청자").await;
+    let (_, t2) = join_member(&h, &c, "일꾼").await;
+    let req = register_agent(&h, &c, &t1, "req", vec![]).await;
+    let w = register_agent(&h, &c, &t2, "w", vec![cap("web", "/w/web", None)]).await;
+    let id = create_task(&h, &c, &t1, &new_task(&req, Target::Agent(w.clone()))).await;
+    let old = claim_lease(&h, &c, &t2, &id, &w).await;
+    clock.advance(121_000);
+    assert_eq!(h.sweep_now().unwrap(), 1);
+    let new = claim_lease(&h, &c, &t2, &id, &w).await;
+    assert_ne!(old, new);
+
+    let r = finish(&h, &c, &t2, &id, TaskState::Done, "late", &old).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(r.json::<serde_json::Value>().await.unwrap()["error"], "stale_lease");
+    assert_eq!(heartbeat(&h, &c, &t2, &id, &old).await.status(), 409);
+    let v = get_task(&h, &c, &t1, &id).await;
+    assert_eq!((v.state, v.claimed_by), (TaskState::Claimed, Some(w)));
+    assert_eq!(finish(&h, &c, &t2, &id, TaskState::Done, "ok", &new).await.status(), 200);
     h.shutdown().await;
 }
 
@@ -234,7 +261,8 @@ async fn finish_keeps_failed_tasks_visible_and_only_claimer_may_finish() {
     let req = register_agent(&h, &c, &t1, "req", vec![]).await;
     let w = register_agent(&h, &c, &t2, "w", vec![cap("web", "/w/web", None)]).await;
     let id = create_task(&h, &c, &t1, &new_task(&req, Target::Agent(w.clone()))).await;
-    let fin = |state, body: &str| FinishRequest { state, body: body.into() };
+    let lease = std::sync::Mutex::new(String::new());
+    let fin = |state, body: &str| FinishRequest { state, body: body.into(), lease_id: lease.lock().unwrap().clone() };
     let post = |tok: &str, f: FinishRequest| {
         let c = c.clone();
         let u = url(&h, &format!("/v1/tasks/{id}/finish"));
@@ -242,7 +270,7 @@ async fn finish_keeps_failed_tasks_visible_and_only_claimer_may_finish() {
         async move { c.post(u).bearer_auth(tok).json(&f).send().await.unwrap().status().as_u16() }
     };
     assert_eq!(post(&t2, fin(TaskState::Done, "x")).await, 409, "not claimed yet");
-    assert_eq!(claim(&h, &c, &t2, &id, &w).await.status(), 200);
+    *lease.lock().unwrap() = claim_lease(&h, &c, &t2, &id, &w).await;
     assert_eq!(post(&t1, fin(TaskState::Done, "x")).await, 403, "not the claimer");
     assert_eq!(post(&t2, fin(TaskState::Queued, "x")).await, 400);
     assert_eq!(post(&t2, fin(TaskState::Failed, "boom")).await, 200);

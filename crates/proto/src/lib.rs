@@ -148,11 +148,68 @@ pub struct ClaimRequest {
     pub agent_id: AgentId,
 }
 
+/// Response of `POST /v1/tasks/{id}/claim`. `lease_id` fences later heartbeat/finish calls: a
+/// stale lease (the task was requeued and claimed again) gets `409 {"error":"stale_lease"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimResponse {
+    pub task_id: TaskId,
+    pub lease_id: String,
+    pub lease_ms: i64,
+}
+
+/// Body of `POST /v1/tasks/{id}/heartbeat`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeartbeatRequest {
+    pub lease_id: String,
+}
+
 /// Body of `POST /v1/tasks/{id}/finish`; `state` must be `Done` or `Failed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinishRequest {
     pub state: TaskState,
     pub body: String,
+    pub lease_id: String,
+}
+
+/// Who wrote an answer: the requester's AI runner or a human.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnsweredBy {
+    Ai,
+    Human,
+}
+
+/// Body of `POST /v1/tasks/{id}/messages`. `from` must be one of the caller's agents and be the
+/// task's requester or its claimer. `kind` may not be `system`, `result` or `failure` (host-owned).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostMessage {
+    pub from: AgentId,
+    pub kind: MsgKind,
+    pub body: String,
+    #[serde(default)]
+    pub needs_human: bool,
+    #[serde(default)]
+    pub answered_by: Option<AnsweredBy>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorklogKind {
+    Read,
+    Edit,
+    Command,
+    Note,
+    Usage,
+}
+
+/// One line of what the claimer's AI did (spec §12.4). `POST /v1/tasks/{id}/worklog` takes a JSON
+/// array of these; `GET` returns them all in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorklogEntry {
+    /// Unix milliseconds.
+    pub at: i64,
+    pub kind: WorklogKind,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +220,8 @@ pub struct Message {
     pub kind: MsgKind,
     pub body: String,
     pub needs_human: bool,
+    #[serde(default)]
+    pub answered_by: Option<AnsweredBy>,
     /// Unix milliseconds.
     pub at: i64,
 }

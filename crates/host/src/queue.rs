@@ -12,8 +12,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use proto::{
-    effective_autonomy, AgentId, ArtifactId, Autonomy, CapabilityInfo, ClaimRequest, Event, FinishRequest, MemberId, NewTask, RoomId,
-    Target, TaskId, TaskState, TaskView,
+    effective_autonomy, AgentId, ArtifactId, Autonomy, CapabilityInfo, ClaimRequest, ClaimResponse, Event, FinishRequest, HeartbeatRequest,
+    MemberId, Message, MsgKind, NewTask, RoomId, Target, TaskId, TaskState, TaskView,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -138,11 +138,12 @@ impl Store {
     }
 
     /// Atomic claim: a single `UPDATE ... WHERE state = 'queued'`; `false` means someone else won.
-    pub fn claim_task(&mut self, id: &TaskId, agent: &AgentId, now: i64) -> Result<bool> {
+    /// `lease_id` fences later heartbeat/finish calls.
+    pub fn claim_task(&mut self, id: &TaskId, agent: &AgentId, lease_id: &str, now: i64) -> Result<bool> {
         let tx = self.conn.transaction()?;
         let n = tx.execute(
-            "UPDATE tasks SET state = 'claimed', claimed_by = ?1, lease_until = ?2 WHERE id = ?3 AND state = 'queued'",
-            (agent.as_str(), now + LEASE_MS, id.as_str()),
+            "UPDATE tasks SET state = 'claimed', claimed_by = ?1, lease_until = ?2, lease_id = ?3 WHERE id = ?4 AND state = 'queued'",
+            (agent.as_str(), now + LEASE_MS, lease_id, id.as_str()),
         )?;
         if n == 1 {
             Store::audit(&tx, agent.as_str(), "task_claimed", id.as_str(), now)?;
@@ -151,12 +152,13 @@ impl Store {
         Ok(n == 1)
     }
 
-    /// Extends the lease; `false` if the agent does not hold the claim.
-    pub fn heartbeat_task(&mut self, id: &TaskId, agent: &AgentId, now: i64) -> Result<bool> {
+    /// Extends the lease; `false` if the agent/lease does not hold the claim. A claim whose thread
+    /// is paused still counts, so the runner is not told it lost the task.
+    pub fn heartbeat_task(&mut self, id: &TaskId, agent: &AgentId, lease_id: &str, now: i64) -> Result<bool> {
         let tx = self.conn.transaction()?;
         let n = tx.execute(
-            "UPDATE tasks SET lease_until = ?1 WHERE id = ?2 AND state = 'claimed' AND claimed_by = ?3",
-            (now + LEASE_MS, id.as_str(), agent.as_str()),
+            "UPDATE tasks SET lease_until = ?1 WHERE id = ?2 AND state IN ('claimed', 'paused') AND claimed_by = ?3 AND lease_id = ?4",
+            (now + LEASE_MS, id.as_str(), agent.as_str(), lease_id),
         )?;
         if n == 1 {
             Store::audit(&tx, agent.as_str(), "task_heartbeat", id.as_str(), now)?;
@@ -165,18 +167,36 @@ impl Store {
         Ok(n == 1)
     }
 
-    /// Ends a claim as `Done` or `Failed`, keeping the final text. `false` if not held by `agent`.
-    pub fn finish_task(&mut self, id: &TaskId, agent: &AgentId, state: TaskState, result: &str, now: i64) -> Result<bool> {
+    /// Ends a claim as `Done` or `Failed`, keeping the final text and posting it to the thread as
+    /// a `Result`/`Failure` message in the same transaction. `None` if not held by `agent` with `lease_id`.
+    pub fn finish_task(&mut self, id: &TaskId, agent: &AgentId, lease_id: &str, state: TaskState, result: &str, now: i64) -> Result<Option<Message>> {
         let tx = self.conn.transaction()?;
         let n = tx.execute(
-            "UPDATE tasks SET state = ?1, result = ?2, lease_until = NULL WHERE id = ?3 AND state = 'claimed' AND claimed_by = ?4",
-            (state_str(state), result, id.as_str(), agent.as_str()),
+            "UPDATE tasks SET state = ?1, result = ?2, lease_until = NULL, paused_from = NULL
+             WHERE id = ?3 AND state IN ('claimed', 'paused') AND claimed_by = ?4 AND lease_id = ?5",
+            (state_str(state), result, id.as_str(), agent.as_str(), lease_id),
         )?;
-        if n == 1 {
-            Store::audit(&tx, agent.as_str(), &format!("task_{}", state_str(state)), id.as_str(), now)?;
+        if n != 1 {
+            return Ok(None);
         }
+        Store::audit(&tx, agent.as_str(), &format!("task_{}", state_str(state)), id.as_str(), now)?;
+        let kind = if state == TaskState::Done { MsgKind::Result } else { MsgKind::Failure };
+        let msg = crate::threads::insert_message(&tx, id, agent, kind, result, false, None, now)?;
         tx.commit()?;
-        Ok(n == 1)
+        Ok(Some(msg))
+    }
+
+    /// Newest first; `limit` is applied after the optional state filter.
+    pub fn list_tasks(&self, state: Option<TaskState>, limit: u32) -> Result<Vec<TaskView>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {TASK_COLS} FROM tasks WHERE (?1 IS NULL OR state = ?1) ORDER BY created_at DESC, rowid DESC LIMIT ?2"
+        ))?;
+        let mut rows = stmt.query((state.map(state_str), limit))?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(task_from_row(r)?);
+        }
+        Ok(out)
     }
 
     /// Puts every claim whose lease ran out back in the queue and returns those tasks.
@@ -188,7 +208,7 @@ impl Store {
             rows.collect::<std::result::Result<_, _>>()?
         };
         for id in &ids {
-            tx.execute("UPDATE tasks SET state = 'queued', claimed_by = NULL, lease_until = NULL WHERE id = ?1", [id])?;
+            tx.execute("UPDATE tasks SET state = 'queued', claimed_by = NULL, lease_until = NULL, lease_id = NULL WHERE id = ?1", [id])?;
             Store::audit(&tx, "host", "lease_expired", id, now)?;
         }
         tx.commit()?;
@@ -302,6 +322,26 @@ pub(crate) async fn create_task(
     Ok(Json(json!({ "task_id": id })))
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct ListQuery {
+    state: Option<String>,
+    limit: Option<u32>,
+}
+
+/// Every task in the room, newest first (any member may look).
+pub(crate) async fn list_tasks(
+    State(state): State<Shared>,
+    Extension(_caller): Extension<Caller>,
+    axum::extract::Query(q): axum::extract::Query<ListQuery>,
+) -> Result<Json<Vec<TaskView>>, ApiError> {
+    let filter = match q.state.as_deref() {
+        None => None,
+        Some(s) => Some(parse_state(s).map_err(|_| ApiError(StatusCode::BAD_REQUEST, "bad_state"))?),
+    };
+    let limit = q.limit.unwrap_or(50).clamp(1, 500);
+    state.store.lock().unwrap().list_tasks(filter, limit).map(Json).map_err(internal)
+}
+
 pub(crate) async fn get_task(
     State(state): State<Shared>,
     Extension(_caller): Extension<Caller>,
@@ -316,8 +356,9 @@ pub(crate) async fn claim_task(
     Extension(Caller(member)): Extension<Caller>,
     Path(id): Path<String>,
     Json(req): Json<ClaimRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ClaimResponse>, ApiError> {
     let id = TaskId(id);
+    let lease_id = crate::random_secret();
     {
         let mut store = state.store.lock().unwrap();
         let task = store.task(&id).map_err(internal)?.ok_or(ApiError(StatusCode::NOT_FOUND, "unknown_task"))?;
@@ -336,18 +377,19 @@ pub(crate) async fn claim_task(
                 }
             }
         }
-        if !store.claim_task(&id, &req.agent_id, state.now()).map_err(internal)? {
+        if !store.claim_task(&id, &req.agent_id, &lease_id, state.now()).map_err(internal)? {
             return Err(ApiError(StatusCode::CONFLICT, "not_queued"));
         }
     }
     state.publish(Audience::All, Event::TaskStateChanged { task_id: id.clone(), state: TaskState::Claimed });
-    Ok(Json(json!({ "task_id": id, "lease_ms": LEASE_MS })))
+    Ok(Json(ClaimResponse { task_id: id, lease_id, lease_ms: LEASE_MS }))
 }
 
 /// The agent holding the claim, if it belongs to the caller's member.
 fn require_claimer(store: &Store, id: &TaskId, member: &MemberId) -> Result<AgentId, ApiError> {
     let task = store.task(id).map_err(internal)?.ok_or(ApiError(StatusCode::NOT_FOUND, "unknown_task"))?;
-    let (TaskState::Claimed, Some(agent)) = (task.state, task.claimed_by) else {
+    // A paused thread keeps its claim: `claimed_by` is only set while someone holds the task.
+    let (TaskState::Claimed | TaskState::Paused, Some(agent)) = (task.state, task.claimed_by) else {
         return Err(ApiError(StatusCode::CONFLICT, "not_claimed"));
     };
     match store.agent_row(&agent).map_err(internal)? {
@@ -360,12 +402,13 @@ pub(crate) async fn heartbeat_task(
     State(state): State<Shared>,
     Extension(Caller(member)): Extension<Caller>,
     Path(id): Path<String>,
+    Json(req): Json<HeartbeatRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let id = TaskId(id);
     let mut store = state.store.lock().unwrap();
     let agent = require_claimer(&store, &id, &member)?;
-    if !store.heartbeat_task(&id, &agent, state.now()).map_err(internal)? {
-        return Err(ApiError(StatusCode::CONFLICT, "not_claimed"));
+    if !store.heartbeat_task(&id, &agent, &req.lease_id, state.now()).map_err(internal)? {
+        return Err(ApiError(StatusCode::CONFLICT, "stale_lease"));
     }
     Ok(Json(json!({ "lease_ms": LEASE_MS })))
 }
@@ -380,13 +423,15 @@ pub(crate) async fn finish_task(
         return Err(ApiError(StatusCode::BAD_REQUEST, "bad_state"));
     }
     let id = TaskId(id);
-    {
+    let message = {
         let mut store = state.store.lock().unwrap();
         let agent = require_claimer(&store, &id, &member)?;
-        if !store.finish_task(&id, &agent, req.state, &req.body, state.now()).map_err(internal)? {
-            return Err(ApiError(StatusCode::CONFLICT, "not_claimed"));
-        }
-    }
+        store
+            .finish_task(&id, &agent, &req.lease_id, req.state, &req.body, state.now())
+            .map_err(internal)?
+            .ok_or(ApiError(StatusCode::CONFLICT, "stale_lease"))?
+    };
+    crate::threads::announce_message(&state, &message);
     state.publish(Audience::All, Event::TaskStateChanged { task_id: id, state: req.state });
     Ok(Json(json!({ "ok": true })))
 }
