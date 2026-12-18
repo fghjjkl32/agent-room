@@ -13,10 +13,12 @@ pub mod queries;
 pub mod rooms;
 pub mod serve_sup;
 pub mod settings;
+pub mod workspaces;
 
 pub use dto::*;
 pub use error::AppError;
-pub use proto::{MemberId, RoomId, TaskId};
+pub use proto::{MemberId, RoomId, TaskId, WorkspaceId};
+pub use workspaces::workspace_view;
 
 use hosted::{HostedRooms, NetCfg};
 use join::Joins;
@@ -50,6 +52,8 @@ pub struct App {
     clients: Mutex<HashMap<RoomId, RoomClient>>,
     /// Shared by successive event bridges so a notice is never shown twice.
     decider: Arc<Mutex<notify::Decider>>,
+    /// The last snapshot of each shared workspace, for working out its notices.
+    ws_last: notify::WsLast,
     human_needed: Option<notify::HumanRx>,
 }
 
@@ -65,6 +69,7 @@ impl App {
             download_dir: cfg.download_dir,
             clients: Mutex::new(HashMap::new()),
             decider: Arc::default(),
+            ws_last: Arc::default(),
             human_needed: cfg.human_needed.map(|rx| Arc::new(tokio::sync::Mutex::new(rx))),
         }
     }

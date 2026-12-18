@@ -26,6 +26,8 @@ const PREVIEW_POLL: Duration = Duration::from_millis(5);
 
 pub const NOT_MY_TASK: &str = "이 PC 의 에이전트가 보낸 작업에만 답할 수 있습니다.";
 pub const PREVIEW_ONLY_IMAGES: &str = "미리보기는 10MB 이하 이미지에만 됩니다.";
+/// Workspace items are answered on the workspace screen, by any participant.
+pub const WORKSPACE_ITEM_REPLY: &str = "공동 작업 공간 화면에서 답해 주세요.";
 const NOT_PAUSED: &str = "대화 상한에 닿아 멈춘 작업만 이어갈 수 있습니다.";
 const BAD_ARTIFACT_ID: &str = "결과물 id 가 올바르지 않습니다.";
 const EMPTY_REPLY: &str = "답장 내용을 적어 주세요.";
@@ -75,7 +77,16 @@ pub struct ActivityReport {
 }
 
 /// A scratch folder removed when dropped, also when the future using it is cancelled.
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(pub(crate) PathBuf);
+
+impl TempDir {
+    /// A new empty folder `<tmp>/<prefix>-<random>`.
+    pub(crate) fn new(prefix: &str) -> Result<TempDir, AppError> {
+        let dir = TempDir(std::env::temp_dir().join(format!("{prefix}-{}", proto::MessageId::new())));
+        std::fs::create_dir_all(&dir.0).map_err(|e| AppError::msg(format!("임시 폴더를 만들지 못했습니다: {e}")))?;
+        Ok(dir)
+    }
+}
 
 impl Drop for TempDir {
     fn drop(&mut self) {
@@ -171,6 +182,9 @@ impl App {
         }
         let client = self.client(room).await?;
         let t = client.task(task).await?;
+        if t.workspace_id.is_some() {
+            return Err(AppError::msg(WORKSPACE_ITEM_REPLY));
+        }
         let agents = client.agents().await?;
         if !mine(&agents, client.member_id()).contains(&t.from_agent) {
             return Err(AppError::msg(NOT_MY_TASK));

@@ -271,6 +271,192 @@ pub struct AppStatus {
     pub autostart: bool,
 }
 
+/// A member of a shared workspace.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WsMemberDto {
+    pub member_id: String,
+    pub name: String,
+    /// `"owner"` or `"participant"`.
+    pub role: String,
+    pub online: bool,
+}
+
+/// One request item of a shared workspace.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WsItemDto {
+    pub id: String,
+    /// The requester's name, or [`DEPARTED_NAME`] when they are no longer in the workspace.
+    pub requester_name: String,
+    pub requester_id: String,
+    pub body: String,
+    /// `"queued"`, `"running"`, `"done"`, `"failed"`, `"cancelled"` or `"stopped"`.
+    pub state: String,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
+    pub result: Option<String>,
+}
+
+/// One message of the shared conversation.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WsMessageDto {
+    pub id: String,
+    /// `"chat"`, `"request"`, `"question"`, `"answer"`, `"result"`, `"failure"` or `"system"`.
+    pub kind: String,
+    /// A person's name, `"<agent> (AI)"` or [`HOST_AUTHOR`].
+    pub author_name: String,
+    pub author_id: Option<String>,
+    pub item_id: Option<String>,
+    pub reply_to: Option<String>,
+    pub body: String,
+    pub answered: bool,
+    pub at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WsFileDto {
+    pub path: String,
+    /// `"added"`, `"modified"`, `"deleted"` or `"renamed"`.
+    pub status: String,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WsCommitDto {
+    pub sha: String,
+    pub subject: String,
+}
+
+/// The cumulative changes of a shared workspace.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WsChangesDto {
+    pub files: Vec<WsFileDto>,
+    pub files_omitted: u32,
+    pub total_added: u64,
+    pub total_removed: u64,
+    pub commits: Vec<WsCommitDto>,
+    pub patch_artifact_id: Option<String>,
+    pub patch_truncated: bool,
+    pub patch_error: Option<String>,
+    pub after_item: String,
+    pub at: i64,
+}
+
+/// What every participant sees of a shared workspace: the same snapshot gives the same view.
+/// Values that depend on who looks are in [`WorkspaceViewer`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceView {
+    pub id: String,
+    pub seq: u64,
+    pub title: String,
+    /// `"idle"`, `"queued"`, `"running"`, `"waiting_answer"`, `"finishing"`, `"finished"` or `"closed"`.
+    pub phase: String,
+    /// `"open"`, `"finishing"`, `"finished"` or `"closed"`.
+    pub state: String,
+    pub owner: WsMemberDto,
+    pub members: Vec<WsMemberDto>,
+    pub agent_name: String,
+    pub capability: String,
+    pub repo: Option<String>,
+    pub folder_name: String,
+    pub branch: String,
+    pub current: Option<WsItemDto>,
+    pub queue: Vec<WsItemDto>,
+    pub history: Vec<WsItemDto>,
+    pub steps: Vec<StepDto>,
+    pub steps_truncated: bool,
+    pub conversation: Vec<WsMessageDto>,
+    pub conversation_truncated: bool,
+    pub changes: Option<WsChangesDto>,
+    pub pr_url: Option<String>,
+    pub end_note: Option<String>,
+    /// The last AI question nobody answered yet.
+    pub open_question_id: Option<String>,
+}
+
+/// Who is looking at a workspace.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceViewer {
+    pub member_id: String,
+    pub is_owner: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDetail {
+    pub view: WorkspaceView,
+    pub viewer: WorkspaceViewer,
+}
+
+/// One line of the workspace list.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSummaryDto {
+    pub id: String,
+    pub title: String,
+    pub owner_name: String,
+    pub phase: String,
+    pub seq: u64,
+    pub member_count: u32,
+    pub queue_len: u32,
+    pub created_at: i64,
+}
+
+/// A code capability of one of this PC's agents a workspace can be made on.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WsCapabilityChoice {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub capability: String,
+    /// The last part of the work folder only.
+    pub folder_name: String,
+}
+
+/// An approved room member who can be invited.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WsMemberChoice {
+    pub member_id: String,
+    pub name: String,
+}
+
+/// What the "new shared workspace" dialog offers.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceChoices {
+    pub capabilities: Vec<WsCapabilityChoice>,
+    pub members: Vec<WsMemberChoice>,
+}
+
+/// The cumulative patch as text.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchText {
+    pub text: String,
+    /// The patch was longer than [`crate::workspaces::PATCH_MAX_BYTES`] and was cut.
+    pub truncated: bool,
+}
+
+/// Author name of a host-written workspace message.
+pub const HOST_AUTHOR: &str = "Agent Room";
+/// Name shown for a requester or author who left the workspace (R10).
+pub const DEPARTED_NAME: &str = "나간 참여자";
+
+/// A value's wire (snake_case) name, e.g. `"waiting_answer"`.
+pub fn wire_name<T: Serialize>(v: &T) -> String {
+    snake(v)
+}
+
 fn snake<T: Serialize>(v: &T) -> String {
     match serde_json::to_value(v) {
         Ok(serde_json::Value::String(s)) => s,

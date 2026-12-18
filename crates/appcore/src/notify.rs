@@ -5,7 +5,7 @@ use crate::rooms::{mine, saved_rooms};
 use crate::{first_line, App};
 use futures_util::StreamExt;
 use member::{EventItem, EventOptions, RoomClient};
-use proto::{AgentId, Event, MemberId, RoomId, TaskId, TaskState, TaskView};
+use proto::{AgentId, Event, ItemState, MemberId, RoomId, TaskId, TaskState, TaskView, WorkspaceId, WorkspaceItem, WorkspaceSnapshot, WsMsgKind};
 use runner::HumanNeeded;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -38,12 +38,15 @@ pub struct NotifyCtx {
 /// One notification to show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
-    /// `member_pending`, `human_needed`, `task_done`, `task_failed` or `thread_paused`.
+    /// `member_pending`, `human_needed`, `task_done`, `task_failed`, `thread_paused`,
+    /// `workspace_question`, `workspace_done` or `workspace_finished`.
     pub kind: &'static str,
     pub title: String,
     pub body: String,
     pub room: Option<RoomId>,
     pub task: Option<TaskId>,
+    /// The shared workspace the notice is about (its screen is where to go).
+    pub workspace: Option<WorkspaceId>,
 }
 
 /// Screen refresh hints (`rooms-changed`, `member-pending`, `thread-updated`).
@@ -52,6 +55,8 @@ pub enum UiEvent {
     RoomsChanged,
     MemberPending { room: RoomId, member_id: MemberId, name: String },
     ThreadUpdated { room: RoomId, task: TaskId },
+    /// A shared workspace's snapshot reached `seq` (the shell's `workspace-updated`).
+    WorkspaceUpdated { room: RoomId, workspace: WorkspaceId, seq: u64 },
 }
 
 /// The task's first line, cut at 40 characters.
@@ -129,8 +134,12 @@ impl Decider {
 /// Events that would have announced the current state of `tasks` (finished, failed, paused at
 /// the message cap), plus `waiting`: the AI answers flagged `needs_human` that still wait for a
 /// person.
-pub fn replay_events(room: &RoomId, tasks: &[TaskView], waiting: Vec<proto::Message>) -> Vec<AppEvent> {
-    let state = tasks.iter().filter_map(|t| {
+///
+/// `workspaces` (id, seq) are the shared workspaces this member takes part in: each gets one
+/// `WorkspaceChanged`, so its screen reloads and its notices are worked out again.
+pub fn replay_events(room: &RoomId, tasks: &[TaskView], waiting: Vec<proto::Message>, workspaces: &[(WorkspaceId, u64)]) -> Vec<AppEvent> {
+    // Workspace items are announced from the workspace snapshot instead.
+    let state = tasks.iter().filter(|t| t.workspace_id.is_none()).filter_map(|t| {
         let event = match t.state {
             TaskState::Done | TaskState::Failed => Event::TaskStateChanged { task_id: t.id.clone(), state: t.state },
             TaskState::Paused => Event::ThreadPaused { task_id: t.id.clone() },
@@ -139,16 +148,18 @@ pub fn replay_events(room: &RoomId, tasks: &[TaskView], waiting: Vec<proto::Mess
         Some(AppEvent::MemberEvent { room: room.clone(), event })
     });
     let human = waiting.into_iter().map(|m| AppEvent::MemberEvent { room: room.clone(), event: Event::NewMessage(m) });
-    state.chain(human).collect()
+    let ws = workspaces.iter().map(|(id, seq)| AppEvent::MemberEvent { room: room.clone(), event: Event::WorkspaceChanged { workspace_id: id.clone(), seq: *seq } });
+    state.chain(human).chain(ws).collect()
 }
 
 fn task_notice(kind: &'static str, title: &str, body: String, room: Option<&RoomId>, task: &TaskId) -> Option<Notice> {
-    Some(Notice { kind, title: title.into(), body, room: room.cloned(), task: Some(task.clone()) })
+    Some(Notice { kind, title: title.into(), body, room: room.cloned(), task: Some(task.clone()), workspace: None })
 }
 
 fn decide(ev: &AppEvent, ctx: &NotifyCtx) -> Option<Notice> {
-    let sent_by_me = |t: &TaskView| ctx.my_agents.contains(&t.from_agent);
-    let involves_me = |t: &TaskView| sent_by_me(t) || t.claimed_by.as_ref().is_some_and(|c| ctx.my_agents.contains(c));
+    // Workspace items are announced from the workspace snapshot (see [`workspace_notices`]).
+    let sent_by_me = |t: &TaskView| t.workspace_id.is_none() && ctx.my_agents.contains(&t.from_agent);
+    let involves_me = |t: &TaskView| sent_by_me(t) || t.workspace_id.is_none() && t.claimed_by.as_ref().is_some_and(|c| ctx.my_agents.contains(c));
     let human = |t: &TaskView, room: Option<&RoomId>| {
         task_notice("human_needed", "사람 확인 필요", format!("'{}' 작업에 AI 가 확실히 답하지 못한 질문이 있습니다.", short_title(&t.body)), room, &t.id)
     };
@@ -164,6 +175,7 @@ fn decide(ev: &AppEvent, ctx: &NotifyCtx) -> Option<Notice> {
                 body: format!("{name} 님이 '{room_name}' 방에 참여하려고 합니다."),
                 room: Some(room.clone()),
                 task: None,
+                workspace: None,
             });
         }
         AppEvent::HostEvent { room, event, .. } | AppEvent::MemberEvent { room, event } => (room, event),
@@ -188,6 +200,59 @@ fn decide(ev: &AppEvent, ctx: &NotifyCtx) -> Option<Notice> {
         _ => None,
     }
 }
+
+fn ws_notice(kind: &'static str, title: &str, body: String, snap: &WorkspaceSnapshot) -> Notice {
+    Notice { kind, title: title.into(), body, room: Some(snap.room_id.clone()), task: None, workspace: Some(snap.id.clone()) }
+}
+
+fn all_items(s: &WorkspaceSnapshot) -> impl Iterator<Item = &WorkspaceItem> {
+    s.current.iter().chain(&s.queue).chain(&s.history)
+}
+
+fn is_terminal(s: ItemState) -> bool {
+    !matches!(s, ItemState::Queued | ItemState::Running)
+}
+
+/// [`workspace_notices`] with the key each notice is shown once under.
+fn workspace_notices_keyed(prev: Option<&WorkspaceSnapshot>, next: &WorkspaceSnapshot, me: &MemberId) -> Vec<(String, Notice)> {
+    let mut out = Vec::new();
+    let ws = &next.id;
+    let title = short_title(&next.title);
+    // A new AI question: anyone in the workspace may answer it. Also on the first look at a
+    // workspace, as a question still waits for someone.
+    let asked_before = |id: &proto::MessageId| prev.is_some_and(|p| p.conversation.iter().any(|m| &m.id == id));
+    for q in next.conversation.iter().filter(|m| m.kind == WsMsgKind::Question && !m.answered && !asked_before(&m.id)) {
+        out.push((format!("{ws}/{}", q.id), ws_notice("workspace_question", "AI 질문", format!("'{title}' 공동 작업 공간에서 AI 가 답을 기다립니다."), next)));
+    }
+    // My request ended, and the previous snapshot still had it open (or had not seen it yet).
+    if let Some(prev) = prev {
+        for item in all_items(next).filter(|i| &i.requested_by == me && is_terminal(i.state)) {
+            if all_items(prev).any(|p| p.id == item.id && is_terminal(p.state)) {
+                continue;
+            }
+            let (head, tail) = match item.state {
+                ItemState::Done => ("요청 완료", "끝났습니다"),
+                ItemState::Failed => ("요청 실패", "실패했습니다"),
+                ItemState::Cancelled => ("요청 취소", "취소되었습니다"),
+                _ => ("요청 중단", "중단되었습니다"),
+            };
+            out.push((format!("{ws}/{}", item.id), ws_notice("workspace_done", head, format!("'{}' 요청이 {tail}.", short_title(&item.body)), next)));
+        }
+        if prev.pr_url.is_none() && next.pr_url.is_some() {
+            out.push((ws.to_string(), ws_notice("workspace_finished", "PR 생성", format!("'{title}' 공동 작업 공간의 PR 을 만들었습니다."), next)));
+        }
+    }
+    out
+}
+
+/// The notices a workspace's new snapshot gives `me`, compared with the previous one kept
+/// (`None` on the first look: only open questions, nothing that ended before).
+pub fn workspace_notices(prev: Option<&WorkspaceSnapshot>, next: &WorkspaceSnapshot, me: &MemberId) -> Vec<Notice> {
+    workspace_notices_keyed(prev, next, me).into_iter().map(|(_, n)| n).collect()
+}
+
+/// The last snapshot seen per (room, workspace), shared by successive bridges.
+pub(crate) type WsLast = Arc<Mutex<HashMap<(RoomId, WorkspaceId), WorkspaceSnapshot>>>;
 
 /// The task an event is about, if any.
 fn event_task(e: &Event) -> Option<&TaskId> {
@@ -230,6 +295,7 @@ struct Shared {
     decider: Arc<Mutex<Decider>>,
     self_members: HashSet<MemberId>,
     clients: Vec<RoomClient>,
+    ws_last: WsLast,
     on_notice: NoticeSink,
     on_ui: UiSink,
 }
@@ -249,8 +315,44 @@ impl Shared {
         Some(NotifyCtx { self_member_ids: self.self_members.clone(), my_agents: mine(&agents, client.member_id()), tasks: HashMap::from([(t.id.clone(), t)]) })
     }
 
+    /// A workspace changed: tell the screens, then compare its snapshot with the last one kept.
+    async fn workspace_changed(&self, client: &RoomClient, ws: WorkspaceId, seq: u64) {
+        let room = client.room_id().clone();
+        (self.on_ui)(UiEvent::WorkspaceUpdated { room: room.clone(), workspace: ws.clone(), seq });
+        let key = (room, ws.clone());
+        let next = match client.workspace(&ws).await {
+            Ok(s) => s,
+            Err(e) => {
+                // No longer a participant (removed, left): forget it.
+                if e.code() == Some("unknown_workspace") {
+                    self.ws_last.lock().unwrap().remove(&key);
+                }
+                return;
+            }
+        };
+        let notices = {
+            let mut last = self.ws_last.lock().unwrap();
+            let prev = last.get(&key);
+            if prev.is_some_and(|p| p.seq > next.seq) {
+                return;
+            }
+            let found = workspace_notices_keyed(prev, &next, client.member_id());
+            last.insert(key, next);
+            found
+        };
+        for (k, n) in notices {
+            let shown = self.decider.lock().unwrap().remember((n.kind, k));
+            if shown {
+                (self.on_notice)(n);
+            }
+        }
+    }
+
     async fn member_event(&self, client: &RoomClient, event: Event) {
         let room = client.room_id().clone();
+        if let Event::WorkspaceChanged { workspace_id, seq } = event {
+            return self.workspace_changed(client, workspace_id, seq).await;
+        }
         let Some(task) = event_task(&event).cloned() else {
             if event == Event::ScopeChanged {
                 (self.on_ui)(UiEvent::RoomsChanged);
@@ -270,8 +372,10 @@ impl Shared {
     /// Re-reads the room's recent tasks and notifies what the event connection missed (see
     /// [`Decider::catch_up`]).
     async fn catch_up(&self, client: &RoomClient) {
-        let (tasks, agents) = tokio::join!(client.list_tasks(None, Some(CATCH_UP_SCAN)), client.agents());
+        let (tasks, agents, workspaces) = tokio::join!(client.list_tasks(None, Some(CATCH_UP_SCAN)), client.agents(), client.workspaces());
         let (Ok(tasks), Ok(agents)) = (tasks, agents) else { return };
+        // A host from before shared workspaces answers 404: no workspaces.
+        let workspaces: Vec<(WorkspaceId, u64)> = workspaces.unwrap_or_default().into_iter().map(|w| (w.id, w.seq)).collect();
         let my_agents = mine(&agents, client.member_id());
         // A question my open task's sender could not answer for sure.
         let open_sent: Vec<TaskId> =
@@ -289,11 +393,16 @@ impl Shared {
         .collect()
         .await;
         let room = client.room_id().clone();
-        let events = replay_events(&room, &tasks, waiting);
+        let events = replay_events(&room, &tasks, waiting, &workspaces);
         let ctx = NotifyCtx { self_member_ids: self.self_members.clone(), my_agents, tasks: tasks.into_iter().map(|t| (t.id.clone(), t)).collect() };
         let notices = self.decider.lock().unwrap().catch_up(&room, &events, &ctx);
         for n in notices {
             (self.on_notice)(n);
+        }
+        for ev in events {
+            if let AppEvent::MemberEvent { event: Event::WorkspaceChanged { workspace_id, seq }, .. } = ev {
+                self.workspace_changed(client, workspace_id, seq).await;
+            }
         }
     }
 
@@ -346,6 +455,7 @@ impl App {
             decider: self.decider.clone(),
             self_members: load_self_members(self),
             clients: clients.clone(),
+            ws_last: self.ws_last.clone(),
             on_notice,
             on_ui,
         };
@@ -573,7 +683,7 @@ mod tests {
         let mut d = Decider::new();
         // First read of the room: history, no notices.
         let first = vec![old.clone(), task("open", "mine", Some("other"), "진행 중")];
-        assert!(d.catch_up(&room, &replay_events(&room, &first, vec![]), &ctx(first.clone())).is_empty());
+        assert!(d.catch_up(&room, &replay_events(&room, &first, vec![], &[]), &ctx(first.clone())).is_empty());
         // Later (a reconnect or a restarted bridge): only what changed meanwhile.
         let mut done = task("open", "mine", Some("other"), "진행 중");
         done.state = TaskState::Failed;
@@ -585,16 +695,16 @@ mod tests {
             _ => unreachable!(),
         };
         let now = vec![old, done, paused, asked];
-        let shown = d.catch_up(&room, &replay_events(&room, &now, vec![answer.clone()]), &ctx(now.clone()));
+        let shown = d.catch_up(&room, &replay_events(&room, &now, vec![answer.clone()], &[]), &ctx(now.clone()));
         let kinds: Vec<(&str, &str)> = shown.iter().map(|n| (n.kind, n.task.as_ref().unwrap().as_str())).collect();
         assert_eq!(kinds, vec![("task_failed", "open"), ("thread_paused", "p"), ("human_needed", "q")]);
         // Nothing twice.
-        assert!(d.catch_up(&room, &replay_events(&room, &now, vec![answer]), &ctx(now)).is_empty());
+        assert!(d.catch_up(&room, &replay_events(&room, &now, vec![answer], &[]), &ctx(now)).is_empty());
         // Another room's first read is history too.
         let mut other = task("x", "mine", None, "다른 방 일");
         other.state = TaskState::Done;
         let r2 = RoomId("r2".into());
-        assert!(d.catch_up(&r2, &replay_events(&r2, &[other.clone()], vec![]), &ctx(vec![other])).is_empty());
+        assert!(d.catch_up(&r2, &replay_events(&r2, &[other.clone()], vec![], &[]), &ctx(vec![other])).is_empty());
     }
 
     #[test]
