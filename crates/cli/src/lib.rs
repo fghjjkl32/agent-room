@@ -213,6 +213,9 @@ pub struct ServeOptions {
     pub api: ApiBases,
     pub output: Output,
     pub timing: ServeTiming,
+    /// Also receives each "a person must look at this" signal (desktop app notifications), in
+    /// addition to the `[사람 확인 필요]` output line.
+    pub human_needed: Option<tokio::sync::mpsc::UnboundedSender<HumanNeeded>>,
 }
 
 /// How often `serve` looks again on its own, and how it retries. Production values by default.
@@ -257,6 +260,7 @@ impl ServeOptions {
             api: ApiBases::default(),
             output: stdout_output(),
             timing: ServeTiming::default(),
+            human_needed: None,
         }
     }
 }
@@ -343,9 +347,13 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
     let (human_tx, mut human_rx) = tokio::sync::mpsc::unbounded_channel::<HumanNeeded>();
     {
         let out = out.clone();
+        let forward = opts.human_needed.clone();
         let h = tokio::spawn(async move {
             while let Some(HumanNeeded { task_id }) = human_rx.recv().await {
                 out(&format!("[사람 확인 필요] 작업 {task_id}: 상대 에이전트의 질문에 AI 가 확실히 답하지 못했습니다. `agent-room log {task_id}` 로 확인해 주세요."));
+                if let Some(tx) = &forward {
+                    let _ = tx.send(HumanNeeded { task_id });
+                }
             }
         });
         tasks.lock().unwrap().push(h.abort_handle());

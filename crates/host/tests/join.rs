@@ -196,3 +196,42 @@ async fn reopening_reports_the_stored_room() {
     assert_eq!(h.fingerprint, fp);
     h.shutdown().await;
 }
+
+#[tokio::test]
+async fn members_lists_pending_and_approved_with_online_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let c = pinned_client(h.fingerprint);
+    let (approved, token) = common::join_member(&h, &c, "지수").await;
+    let r = join(&c, &h, &h.create_invite().secret).await;
+    let body: Value = r.json().await.unwrap();
+    let pending = MemberId(body["member_id"].as_str().unwrap().to_string());
+    // A rejected member is not listed.
+    let r = join(&c, &h, &h.create_invite().secret).await;
+    let body: Value = r.json().await.unwrap();
+    h.reject(&MemberId(body["member_id"].as_str().unwrap().to_string())).unwrap();
+
+    let list = h.members().unwrap();
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!((&list[0].id, list[0].name.as_str(), list[0].status.as_str(), list[0].online), (&approved, "지수", "approved", false));
+    assert_eq!((&list[1].id, list[1].name.as_str(), list[1].status.as_str(), list[1].online), (&pending, "민수", "pending", false));
+
+    let _ws = common::ws_connect(&h, &token).await.unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !h.members().unwrap()[0].online {
+        assert!(std::time::Instant::now() < deadline, "member never showed online");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let list = h.members().unwrap();
+    assert!(list[0].online && !list[1].online, "{list:?}");
+}
+
+#[tokio::test]
+async fn room_id_matches_room_info() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let c = pinned_client(h.fingerprint);
+    let (_, token) = common::join_member(&h, &c, "지수").await;
+    let room: Value = c.get(url(&h, "/v1/room")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    assert_eq!(room["id"].as_str().unwrap(), h.room_id().as_str());
+}

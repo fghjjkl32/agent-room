@@ -183,6 +183,17 @@ impl HostState {
     }
 }
 
+/// A member as the owner sees it (desktop app member list).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberSummary {
+    pub id: MemberId,
+    pub name: String,
+    /// `"pending"` or `"approved"`.
+    pub status: String,
+    /// True while the member has an open `/v1/events` connection.
+    pub online: bool,
+}
+
 pub struct HostHandle {
     pub addr: SocketAddr,
     pub fingerprint: [u8; 32],
@@ -302,6 +313,24 @@ impl HostHandle {
     /// The room's name (the stored one when the room was reopened).
     pub fn room_name(&self) -> &str {
         &self.state.room_name
+    }
+
+    /// The room's id (the stored one when the room was reopened).
+    pub fn room_id(&self) -> &RoomId {
+        &self.state.room_id
+    }
+
+    /// Pending and approved members in join order, with whether each is connected now.
+    pub fn members(&self) -> Result<Vec<MemberSummary>> {
+        let rows = self.state.store.lock().unwrap().members()?;
+        let connections = self.state.connections.lock().unwrap();
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, status)| {
+                let online = connections.get(&id).is_some_and(|n| *n > 0);
+                MemberSummary { id, name, status, online }
+            })
+            .collect())
     }
 
     /// The room's maximum autonomy as in effect now.

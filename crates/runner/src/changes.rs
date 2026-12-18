@@ -275,6 +275,16 @@ pub fn patch_file_name(task: &proto::TaskId) -> String {
 }
 
 /// The readable Korean summary posted as the `changes` worklog entry (redacted).
+/// The artifact id of the full diff named in a [`summary_text`] (the `PatchRef::Uploaded` line),
+/// or `None` when the diff was not uploaded.
+pub fn patch_artifact_id(summary: &str) -> Option<ArtifactId> {
+    summary.lines().find_map(|l| {
+        let rest = l.strip_prefix("전체 diff: 결과물 ")?;
+        let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        (!id.is_empty()).then_some(ArtifactId(id))
+    })
+}
+
 pub fn summary_text(c: &Changes, patch: &PatchRef) -> String {
     let (added, removed) = c.totals();
     let mut head = format!("변경 내용: 파일 {}개, +{added} −{removed}", c.files.len());
@@ -452,6 +462,20 @@ mod tests {
         let c = collect(&wt).unwrap().unwrap();
         assert_eq!(c.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["keep.txt"], "{:?}", c.files);
         assert!(!c.patch.contains("tracked.log"), "{}", c.patch);
+    }
+
+    #[test]
+    fn patch_artifact_id_roundtrips() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = repo(d.path());
+        std::fs::write(d.path().join("keep.txt"), "changed\n").unwrap();
+        let c = collect(&wt).unwrap().unwrap();
+        for truncated in [false, true] {
+            let text = summary_text(&c, &PatchRef::Uploaded { id: ArtifactId("art1".into()), truncated });
+            assert_eq!(patch_artifact_id(&text), Some(ArtifactId("art1".into())), "{text}");
+        }
+        assert_eq!(patch_artifact_id(&summary_text(&c, &PatchRef::Failed("network".into()))), None);
+        assert_eq!(patch_artifact_id("결과물 이야기"), None);
     }
 
     #[test]

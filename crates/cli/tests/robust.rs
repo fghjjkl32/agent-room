@@ -268,3 +268,65 @@ async fn a_changed_host_certificate_stops_the_room_once_with_a_message() {
     other.shutdown().await;
     h.shutdown().await;
 }
+
+/// A question on our own request that the AI could not settle reaches the app as a structured
+/// signal as well as the `[사람 확인 필요]` line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_forwards_human_needed() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let app_home = tempfile::tempdir().unwrap();
+    let web_home = tempfile::tempdir().unwrap();
+    let user_home = tempfile::tempdir().unwrap();
+    let h = start(host_dir.path(), 0).await;
+    let app_tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let app = join(&h, app_home.path(), "app", app_tokens.clone()).await;
+    let web = join(&h, web_home.path(), "web", Arc::new(MemoryTokenStore::default())).await;
+    web.register_agents(&[AgentRegistration { name: "web-agent".into(), runtime: "claude".into(), capabilities: vec![] }]).await.unwrap();
+
+    // app's agent answers questions on its own requests with the fake agent, which does not
+    // reply for a plain question: the default answer then asks for a person.
+    std::fs::write(
+        app_home.path().join("runner.toml"),
+        format!("[[agent]]\nname = \"app-agent\"\nruntime = \"custom\"\ncommand_template = {:?}\n", format!("sh '{}' {{prompt_file}}", fake_agent().display())),
+    )
+    .unwrap();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let mut o = ServeOptions::new(app_home.path().to_path_buf(), app_tokens, Arc::new(StaticCreds { github: None, bitbucket: None }));
+    o.user_home = user_home.path().canonicalize().unwrap();
+    o.mcp_port = 0;
+    o.download_dir = Some(app_home.path().join("downloads"));
+    let l = lines.clone();
+    o.output = Arc::new(move |s: &str| l.lock().unwrap().push(s.to_string()));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    o.human_needed = Some(tx);
+    let served = serve(o).await.unwrap();
+    // The question must arrive over app's event connection, so wait until it is open.
+    let me = app.member_id().clone();
+    wait_until("app online", &lines, || {
+        let online = h.members().unwrap().iter().any(|m| m.id == me && m.online);
+        async move { online }
+    })
+    .await;
+
+    let agents = app.agents().await.unwrap();
+    let find = |n: &str| agents.iter().find(|a| a.name == n).map(|a| a.id.clone()).unwrap();
+    let (mine, worker) = (find("app-agent"), find("web-agent"));
+    let task = app
+        .create_task(&NewTask { from_agent: mine, target: Target::Agent(worker.clone()), kind: "code".into(), body: "원래 요청".into(), autonomy: None, attachments: vec![] })
+        .await
+        .unwrap();
+    web.claim(&task, &worker).await.unwrap();
+    let q = PostMessage { from: worker, kind: MsgKind::Question, body: "배포까지 해도 될까요?".into(), needs_human: false, answered_by: None };
+    web.post_message(&task, &q).await.unwrap();
+
+    let got = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await.unwrap_or_else(|_| panic!("no signal\nserve: {:#?}", lines.lock().unwrap()));
+    assert_eq!(got.map(|n| n.task_id), Some(task.clone()));
+    wait_until("human-needed line", &lines, || {
+        let lines = lines.clone();
+        let task = task.clone();
+        async move { lines.lock().unwrap().iter().any(|l| l.starts_with("[사람 확인 필요]") && l.contains(task.as_str())) }
+    })
+    .await;
+    served.shutdown().await;
+    h.shutdown().await;
+}

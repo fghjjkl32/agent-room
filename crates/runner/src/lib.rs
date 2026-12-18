@@ -14,6 +14,7 @@ pub mod secrets;
 pub mod worklog;
 pub mod worktree;
 
+pub use changes::patch_artifact_id;
 pub use answer::{answer_question, builtin_answer_template, handle_event, AnswerCfg, AnswerOutcome, AnswerTracker, HumanNeeded, DEFAULT_ANSWER};
 pub use config::{capability_info, expand_tilde, parse_rules, repo_of, AccessCfg, AgentCfg, CapabilityCfg, CapabilityKind, PrivacyCfg, RunnerConfig};
 pub use exec::{

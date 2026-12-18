@@ -76,6 +76,13 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Pending and approved members: (id, name, status), in join order.
+    pub fn members(&self) -> Result<Vec<(MemberId, String, String)>> {
+        let mut stmt = self.conn.prepare("SELECT id, name, status FROM members WHERE status IN ('pending','approved') ORDER BY created_at, id")?;
+        let rows = stmt.query_map([], |r| Ok((MemberId(r.get(0)?), r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn room(&self) -> Result<Option<RoomRow>> {
         let mut stmt = self.conn.prepare("SELECT id, name, room_max, thread_cap FROM rooms LIMIT 1")?;
         let mut rows = stmt.query([])?;
