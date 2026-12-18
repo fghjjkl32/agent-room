@@ -100,3 +100,13 @@ fn claude_token_is_trimmed_before_saving() {
     assert_eq!(std::fs::read_to_string(home.path().join(runner::CLAUDE_TOKEN_FILE)).unwrap(), "sk-ant-oat-abc\n");
     assert!(save_claude_token(home.path(), "   ").is_err());
 }
+
+#[test]
+fn detected_ai_commands_match_the_runners_lookup() {
+    let found = appcore::settings::detect_ai_commands();
+    assert_eq!(found.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["claude", "codex"]);
+    for d in &found {
+        assert_eq!(d.path, runner::resolve_ai_command(&d.name).map(|p| p.display().to_string()));
+        assert!(d.path.as_deref().is_none_or(|p| p.starts_with('/')), "{:?}", d.path);
+    }
+}

@@ -109,6 +109,7 @@ pub fn run() {
             commands::agent_settings,
             commands::save_agent_settings,
             commands::claude_token_status,
+            commands::detect_ai_commands,
             commands::save_claude_token,
             commands::mcp_config_text,
             commands::app_status,

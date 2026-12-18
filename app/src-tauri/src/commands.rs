@@ -4,7 +4,7 @@
 
 use crate::shell::Shell;
 use appcore::{
-    AgentSettings, AppError, AppStatus, ArtifactPreview, CreatedRoom, DiscoveredRoomDto, JoinTicket, MemberId, MessageDto, RoomDetail, RoomId, RoomSummary, SaveResult,
+    AgentSettings, AppError, AppStatus, ArtifactPreview, CreatedRoom, DetectedCommand, DiscoveredRoomDto, JoinTicket, MemberId, MessageDto, RoomDetail, RoomId, RoomSummary, SaveResult,
     TaskId, TaskRow, ThreadDetail,
 };
 use appcore::queries::ActivityReport;
@@ -147,6 +147,12 @@ pub async fn save_agent_settings(app: AppHandle, sh: Sh<'_>, settings: AgentSett
     // The runner reads runner.toml when `serve` starts.
     sh.inner().clone().memberships_changed(app);
     Ok(res)
+}
+
+/// Where `claude` / `codex` resolve for runs (runs `sh`, so off the async threads).
+#[tauri::command]
+pub async fn detect_ai_commands() -> Res<Vec<DetectedCommand>> {
+    tauri::async_runtime::spawn_blocking(appcore::settings::detect_ai_commands).await.map_err(|e| AppError::msg(format!("AI 명령을 찾지 못했습니다: {e}")))
 }
 
 #[tauri::command]

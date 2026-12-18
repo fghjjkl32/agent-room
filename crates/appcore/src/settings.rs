@@ -194,3 +194,12 @@ pub fn mcp_text(home: &Path) -> Result<String, AppError> {
     let token = mcp::load_or_create_mcp_token(home).map_err(|e| AppError::msg(format!("로컬 MCP 토큰을 만들지 못했습니다: {e}")))?;
     Ok(cli::mcp_config_text(cli::DEFAULT_MCP_PORT, &token))
 }
+
+/// Where `claude` and `codex` resolve for runs ([`runner::resolve_ai_command`]: the runner's own
+/// shell and `PATH`). Runs `sh` once per command; call off the async threads.
+pub fn detect_ai_commands() -> Vec<crate::DetectedCommand> {
+    ["claude", "codex"]
+        .into_iter()
+        .map(|name| crate::DetectedCommand { name: name.into(), path: runner::resolve_ai_command(name).map(|p| p.display().to_string()) })
+        .collect()
+}

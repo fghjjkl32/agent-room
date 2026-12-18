@@ -246,6 +246,16 @@ pub struct AgentSettings {
     pub agents: Vec<AgentSettingsAgent>,
 }
 
+/// Whether a built-in AI command is found, and where (settings screen).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedCommand {
+    /// `"claude"` or `"codex"`.
+    pub name: String,
+    /// Absolute path the runner's shell would run; none when not found.
+    pub path: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveResult {

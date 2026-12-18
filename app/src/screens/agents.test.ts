@@ -31,7 +31,21 @@ describe("Agents settings", () => {
       ["Codex", "codex"],
     ]);
     expect(select.value).toBe("claude");
-    expect(screen.getByText(/러너의 PATH 에서 찾습니다/).textContent).toContain("기본 claude 명령");
+    expect((await screen.findByText("/Users/me/.local/bin/claude")).parentElement?.textContent).toContain("기본 claude 명령");
+  });
+
+  it("says when the chosen AI command is not found on this PC", async () => {
+    render(Agents);
+    await loaded();
+    await fireEvent.change(screen.getByLabelText("AI"), { target: { value: "codex" } });
+    expect((await screen.findByRole("alert")).textContent).toContain("codex 명령을 찾지 못했습니다");
+  });
+
+  it("falls back to the PATH hint when the lookup fails", async () => {
+    vi.spyOn(ipc, "detectAiCommands").mockRejectedValue(new Error("x"));
+    render(Agents);
+    await loaded();
+    expect(screen.getByText(/러너의 PATH 에서 찾습니다/)).toBeTruthy();
   });
 
   it("shows the runner's warning after saving Codex with a lending capability", async () => {

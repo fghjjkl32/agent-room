@@ -389,6 +389,15 @@ pub(crate) fn ai_command(command: &str, sandbox_exec: Option<&Path>, profile: &s
     Ok(cmd)
 }
 
+/// Where `sh` finds the command `name`: `command -v` in the same shell and environment (this
+/// process's `PATH`) that [`ai_command`] starts the AI with, so the answer matches what a run
+/// will execute. `None` when it is not found or is not a file (a shell builtin or function).
+pub fn resolve_ai_command(name: &str) -> Option<PathBuf> {
+    let out = std::process::Command::new("sh").arg("-c").arg(r#"command -v -- "$1""#).arg("sh").arg(name).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let path = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim_end_matches('\n'));
+    (out.status.success() && path.is_absolute() && path.is_file()).then_some(path)
+}
+
 /// Where a runner-launched Claude gets its login (spec §12.6): never from the owner's keychain or
 /// `~/.claude` (they also hold MCP tokens and a login that reaches claude.ai connectors), but from
 /// a token made with `claude setup-token` (inference only), saved by `agent-room claude-token`.
@@ -1066,6 +1075,18 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn resolve_ai_command_uses_the_shells_path() {
+        let sh = resolve_ai_command("sh").expect("sh is on PATH");
+        assert!(sh.is_absolute() && sh.is_file(), "{}", sh.display());
+        assert_eq!(resolve_ai_command("agent-room-no-such-command-xyz"), None);
+        // Builtins are not files a run could start.
+        assert_eq!(resolve_ai_command("cd"), None);
+        // The name is an argument, never shell text.
+        assert_eq!(resolve_ai_command("sh; echo hi"), None);
+    }
+
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

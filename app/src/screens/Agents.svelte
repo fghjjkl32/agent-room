@@ -8,7 +8,7 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Spinner from "../components/Spinner.svelte";
   import { ipc, onEvent, toAppError } from "../lib/ipc";
-  import type { AgentSettings, AppStatus, CapabilitySettings } from "../lib/types";
+  import type { AgentSettings, AppStatus, CapabilitySettings, DetectedCommand } from "../lib/types";
 
   // 내 에이전트 설정: runner.toml (AI, 할 줄 아는 일, 허용 범위), Claude 실행 토큰, MCP 연결,
   // 자동 실행, 안전 안내, 러너의 실행 기록.
@@ -22,6 +22,8 @@
   let status: AppStatus | null = $state(null);
   let lines: string[] = $state([]);
   let autostartError: string | null = $state(null);
+  /** Where `claude` / `codex` resolve for runs; null until known (or if the lookup failed). */
+  let detected: DetectedCommand[] | null = $state(null);
 
   const MAX_LINES = 200;
   const runtimes = [
@@ -53,9 +55,20 @@
     }
   }
 
+  async function loadDetected(): Promise<void> {
+    try {
+      detected = await ipc.detectAiCommands();
+    } catch {
+      detected = null;
+    }
+  }
+
+  const found = (runtime: string) => detected?.find((d) => d.name === runtime);
+
   onMount(() => {
     void load();
     void loadStatus();
+    void loadDetected();
     return onEvent("serve-line", (line) => {
       lines = [...lines, line].slice(-MAX_LINES);
     });
@@ -174,7 +187,15 @@
                 {#if agent.commandTemplate?.trim()}
                   실행 명령: <span class="mono">{agent.commandTemplate}</span>
                 {:else if agent.runtime === "claude" || agent.runtime === "codex"}
-                  실행 명령: 기본 <span class="mono">{agent.runtime}</span> 명령 (러너의 PATH 에서 찾습니다)
+                  {@const d = found(agent.runtime)}
+                  실행 명령: 기본 <span class="mono">{agent.runtime}</span> 명령
+                  {#if d?.path}
+                    <br />찾은 위치: <span class="mono">{d.path}</span>
+                  {:else if d}
+                    <br /><span class="missing" role="alert">이 PC 에서 <span class="mono">{agent.runtime}</span> 명령을 찾지 못했습니다. 설치한 뒤 앱을 다시 열어 주세요.</span>
+                  {:else}
+                    (러너의 PATH 에서 찾습니다)
+                  {/if}
                 {:else}
                   실행 명령이 없습니다. runner.toml 에 command_template 을 적어 주세요.
                 {/if}
@@ -315,6 +336,9 @@
 </section>
 
 <style>
+  .missing {
+    color: var(--danger);
+  }
   section {
     margin-top: var(--space-4);
   }

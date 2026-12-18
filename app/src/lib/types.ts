@@ -187,6 +187,12 @@ export interface AppStatus {
   autostart: boolean;
 }
 
+/** Where a built-in AI command resolves for runs; `path` null when not found. */
+export interface DetectedCommand {
+  name: "claude" | "codex";
+  path: string | null;
+}
+
 export interface ClaudeTokenStatus {
   saved: boolean;
 }

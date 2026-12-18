@@ -377,6 +377,11 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
       state.settings = { ...structuredClone(s), privacy: state.settings.privacy };
       return { warnings: settingsWarnings(state.settings) };
     }
+    case "detect_ai_commands":
+      return [
+        { name: "claude", path: "/Users/me/.local/bin/claude" },
+        { name: "codex", path: null },
+      ];
     case "claude_token_status":
       return { saved: state.tokenSaved };
     case "save_claude_token":
