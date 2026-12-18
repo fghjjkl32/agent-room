@@ -304,20 +304,89 @@ fn redact_masks_secret_shapes() {
     assert_eq!(redact("평범한 문장 sk- 짧음"), "평범한 문장 sk- 짧음");
 }
 
+fn changes_entries(log: &[WorklogEntry]) -> Vec<&WorklogEntry> {
+    log.iter().filter(|w| w.kind == WorklogKind::Changes).collect()
+}
+
+/// The artifact id named in a `changes` entry ("결과물 <id>").
+fn patch_id(text: &str) -> ArtifactId {
+    let rest = text.split("결과물 ").nth(1).unwrap_or_else(|| panic!("no artifact id in {text}"));
+    ArtifactId(rest.split(|c: char| c == '.' || c.is_whitespace()).next().unwrap().to_string())
+}
+
+async fn download_text(e: &Env, id: &ArtifactId) -> String {
+    let dest = e.user_home.join(format!("{}.patch", id.as_str()));
+    e.client.download_artifact(id, &dest).await.unwrap();
+    std::fs::read_to_string(dest).unwrap()
+}
+
 #[tokio::test]
-async fn worklog_contains_diff_stat_after_commit() {
+async fn worklog_has_changes_entry_and_patch_after_commit() {
     let e = env("claude").await;
-    let (task, _report) = e.run(CAP, "COMMIT please").await;
+    let (task, report) = e.run(CAP, "COMMIT please").await;
     assert_eq!(task.state, TaskState::Done);
     let log = e.client.worklog(&task.id).await.unwrap();
     assert!(log.iter().any(|w| w.kind == WorklogKind::Edit && w.text.ends_with("fake-change.txt")), "{log:?}");
-    let note = log.iter().find(|w| w.kind == WorklogKind::Note).unwrap_or_else(|| panic!("no note in {log:?}"));
-    assert!(note.text.contains("fake: add fake-change.txt"), "{}", note.text);
-    assert!(note.text.contains("fake-change.txt | 1 +"), "{}", note.text);
-    assert!(note.text.contains("1 file changed"), "{}", note.text);
+    let changes = changes_entries(&log);
+    assert_eq!(changes.len(), 1, "{log:?}");
+    let text = &changes[0].text;
+    assert!(text.starts_with("변경 내용: 파일 1개, +1 −0, 커밋 1개"), "{text}");
+    assert!(text.contains("- 추가 fake-change.txt (+1 −0)"), "{text}");
+    assert!(text.contains("fake: add fake-change.txt"), "{text}");
+    assert!(!log.iter().any(|w| w.kind == WorklogKind::Note), "no extra note: {log:?}");
+    // The full diff is an artifact of the task, named in the entry.
+    let id = patch_id(text);
+    assert!(report.artifacts.contains(&id), "{:?}", report.artifacts);
+    let patch = download_text(&e, &id).await;
+    assert!(patch.contains("+++ b/fake-change.txt") && patch.contains("+fake change"), "{patch}");
     // Claude runtime: the final result comes from the stream-json `result` event.
     let wt = e.home.join("worktrees").join(task.id.as_str());
     assert_eq!(task.result.as_deref(), Some(first_line(&task, &e.cap(CAP), &wt).as_str()));
+}
+
+#[tokio::test]
+async fn changes_patch_and_summary_are_redacted() {
+    let e = env("custom").await;
+    let (task, _) = e.run(CAP, "LEAK a token").await;
+    let log = e.client.worklog(&task.id).await.unwrap();
+    let text = &changes_entries(&log)[0].text;
+    assert!(text.contains("- 추가 leak.txt (+1 −0)"), "{text}");
+    let patch = download_text(&e, &patch_id(text)).await;
+    assert!(patch.contains("+token = [가림]"), "{patch}");
+    assert!(!patch.contains("ghp_0123"), "{patch}");
+}
+
+#[tokio::test]
+async fn uncommitted_changes_are_reported_as_not_committed() {
+    let e = env("custom").await;
+    let (task, report) = e.run(CAP, "DIRTY leave it").await;
+    assert_eq!(task.state, TaskState::Done);
+    let log = e.client.worklog(&task.id).await.unwrap();
+    let changes = changes_entries(&log);
+    assert_eq!(changes.len(), 1, "{log:?}");
+    let text = &changes[0].text;
+    assert!(text.starts_with("변경 내용: 파일 1개, +1 −0 (커밋되지 않음)"), "{text}");
+    assert!(text.contains("- 추가 dirty.txt (+1 −0)"), "{text}");
+    assert!(text.contains("커밋되지 않아 PR 에 들어가지 않습니다"), "{text}");
+    let patch = download_text(&e, &patch_id(text)).await;
+    assert!(patch.contains("+unsaved work"), "{patch}");
+    // Summarising did not stage anything: the file is still untracked in the worktree.
+    let wt = report.worktree.unwrap();
+    assert_eq!(git(&wt.path, &["status", "--porcelain"]).trim(), "?? dirty.txt");
+}
+
+#[tokio::test]
+async fn no_changes_and_lending_post_no_changes_entry() {
+    let e = env("custom").await;
+    let (task, report) = e.run(CAP, "just read the code").await;
+    assert_eq!(task.state, TaskState::Done);
+    let log = e.client.worklog(&task.id).await.unwrap();
+    assert!(changes_entries(&log).is_empty() && !log.iter().any(|w| w.kind == WorklogKind::Note), "{log:?}");
+    assert_eq!(report.artifacts.len(), 1, "only hello.txt");
+
+    let (task, _) = e.run("이미지 생성", "draw a cat").await;
+    let log = e.client.worklog(&task.id).await.unwrap();
+    assert!(changes_entries(&log).is_empty(), "{log:?}");
 }
 
 #[tokio::test]

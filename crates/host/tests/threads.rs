@@ -180,6 +180,19 @@ async fn worklog_append_and_read_by_any_member() {
 }
 
 #[tokio::test]
+async fn changes_worklog_entry_round_trips_through_the_store() {
+    let f = fixture(None).await;
+    let u = url(&f.h, &format!("/v1/tasks/{}/worklog", f.task));
+    let batch = vec![entry(WorklogKind::Changes, "변경 내용: 파일 1개, +1 −0\n- 추가 a.rs (+1 −0)")];
+    assert_eq!(f.c.post(&u).bearer_auth(&f.t_work).json(&batch).send().await.unwrap().status(), 200);
+    let got: Vec<WorklogEntry> = f.c.get(&u).bearer_auth(&f.t_req).send().await.unwrap().json().await.unwrap();
+    assert_eq!(got, batch);
+    let raw: serde_json::Value = f.c.get(&u).bearer_auth(&f.t_req).send().await.unwrap().json().await.unwrap();
+    assert_eq!(raw[0]["kind"], "changes");
+    f.h.shutdown().await;
+}
+
+#[tokio::test]
 async fn only_claimer_can_append_worklog() {
     let f = fixture(None).await;
     let u = url(&f.h, &format!("/v1/tasks/{}/worklog", f.task));

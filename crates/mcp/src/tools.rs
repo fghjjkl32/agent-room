@@ -233,7 +233,7 @@ impl McpServer {
         ok_json(serde_json::json!({"task_id": id, "target": target}))
     }
 
-    #[tool(description = "Show a task with its state, result, messages (the request first) and worklog (작업과 대화 보기).")]
+    #[tool(description = "Show a task with its state, result, messages (the request first) and worklog (작업과 대화 보기). For code tasks a worklog entry of kind `changes` lists the commits and changed files with +/- line counts, and names the artifact id of the full diff (fetch it with download_artifact).")]
     async fn get_thread(&self, Extension(parts): Parts, Parameters(a): Parameters<TaskArgs>) -> ToolResult {
         let session = session_of(&parts)?;
         if let Err(m) = Self::check_task(&session, &a.task_id) {

@@ -107,6 +107,7 @@ fn worklog_label(k: WorklogKind) -> &'static str {
         WorklogKind::Command => "명령",
         WorklogKind::Note => "메모",
         WorklogKind::Usage => "사용량",
+        WorklogKind::Changes => "변경 내용",
     }
 }
 
@@ -140,7 +141,16 @@ pub fn format_log(task: &TaskView, thread: &[Message], worklog: &[WorklogEntry],
         lines.push((m.at, 0, format!("[{}]{flag} {}: {}", kind_label(m), name(&m.from), m.body.trim())));
     }
     for w in worklog {
-        lines.push((w.at, 1, format!("  · 작업 기록 ({}): {}", worklog_label(w.kind), w.text.trim())));
+        let text = w.text.trim();
+        let line = if w.kind == WorklogKind::Changes {
+            // A multi-line block (files, commits, diff artifact id), shown under its own heading.
+            let label = worklog_label(w.kind);
+            let body = text.strip_prefix(label).map(|t| t.trim_start_matches(':').trim_start()).unwrap_or(text);
+            format!("  · {label}: {}", body.replace('\n', "\n      "))
+        } else {
+            format!("  · 작업 기록 ({}): {text}", worklog_label(w.kind))
+        };
+        lines.push((w.at, 1, line));
     }
     lines.sort_by_key(|(at, o, _)| (*at, *o));
     for (at, _, text) in lines {
@@ -559,5 +569,16 @@ mod tests {
         assert!(lines[3].contains("작업 기록 (수정): src/a.rs"), "{s}");
         assert!(lines[4].contains("[답변 (AI 자동 답변)] app: b5"), "{s}");
         assert!(lines[5].contains("[답변 (사람)] app: b7"), "{s}");
+
+        let changes = vec![WorklogEntry {
+            at: 8,
+            kind: WorklogKind::Changes,
+            text: "변경 내용: 파일 1개, +1 −0, 커밋 1개\n- 추가 src/b.rs (+1 −0)\n커밋:\n- abc1234 add b\n전체 diff: 결과물 art9. MCP download_artifact 로 받을 수 있습니다.".into(),
+        }];
+        let s = format_log(&task, &[], &changes, &names, &|at| format!("t{at}"));
+        let lines: Vec<&str> = s.lines().collect();
+        assert_eq!(lines[2], "t8   · 변경 내용: 파일 1개, +1 −0, 커밋 1개", "{s}");
+        assert_eq!(lines[3], "      - 추가 src/b.rs (+1 −0)", "{s}");
+        assert!(lines[6].contains("결과물 art9"), "{s}");
     }
 }

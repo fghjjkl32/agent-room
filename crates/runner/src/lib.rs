@@ -1,6 +1,7 @@
 //! Runner: takes tasks for this PC's agents and runs a local AI on them (spec §7.4, §7.6, §12).
 
 pub mod answer;
+pub mod changes;
 pub mod config;
 pub mod exec;
 pub mod git;

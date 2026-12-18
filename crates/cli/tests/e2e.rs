@@ -181,7 +181,23 @@ async fn api_field_request_round_trip() {
 
     let worklog = app.worklog(&task_id).await.unwrap();
     assert!(worklog.iter().any(|e| e.kind == WorklogKind::Edit), "{worklog:#?}");
-    assert!(worklog.iter().any(|e| e.kind == WorklogKind::Note && e.text.contains("file changed")), "{worklog:#?}");
+    let changes = worklog.iter().find(|e| e.kind == WorklogKind::Changes).unwrap_or_else(|| panic!("no changes entry: {worklog:#?}"));
+    assert!(changes.text.contains("- 추가 birth-year.txt (+1 −0)") && changes.text.contains("fake: add birthYear"), "{}", changes.text);
+
+    // The requester's AI sees the same entry through MCP get_thread and can fetch the full diff.
+    let args = serde_json::json!({"room": ROOM, "task_id": task_id.as_str()});
+    let res = mcp_client.call_tool(CallToolRequestParams::new("get_thread").with_arguments(args.as_object().unwrap().clone())).await.unwrap();
+    let text: String = res.content.iter().filter_map(|c| c.as_text().map(|t| t.text.clone())).collect();
+    let got: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entry = got["worklog"].as_array().unwrap().iter().find(|w| w["kind"] == "changes").unwrap_or_else(|| panic!("{got:#}"));
+    let entry_text = entry["text"].as_str().unwrap();
+    let art = entry_text.split("결과물 ").nth(1).unwrap().split(['.', ' ']).next().unwrap();
+    let args = serde_json::json!({"room": ROOM, "artifact_id": art});
+    let res = mcp_client.call_tool(CallToolRequestParams::new("download_artifact").with_arguments(args.as_object().unwrap().clone())).await.unwrap();
+    assert_ne!(res.is_error, Some(true), "{res:?}");
+    let path: String = res.content.iter().filter_map(|c| c.as_text().map(|t| t.text.clone())).collect();
+    let patch = std::fs::read_to_string(path.trim()).unwrap();
+    assert!(patch.contains("+birthYear: number"), "{patch}");
 
     // The requester side printed the request's progress.
     assert!(app_lines.lock().unwrap().iter().any(|l| l.contains(task_id.as_str())), "{:?}", app_lines.lock().unwrap());

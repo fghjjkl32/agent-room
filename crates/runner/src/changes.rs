@@ -1,0 +1,396 @@
+//! What the claimer's AI changed in a code task (spec §12.4.1): commits on the run branch, changed
+//! files with line counts, and the full patch. The runner posts the summary as a `changes` worklog
+//! entry and uploads the redacted patch as an artifact of the task.
+
+use crate::worklog::redact;
+use crate::worktree::{self, Worktree};
+use anyhow::{bail, Context, Result};
+use proto::ArtifactId;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// At most this many file lines in the summary text; the rest are counted ("외 N개").
+pub const FILE_LINES_MAX: usize = 50;
+/// At most this many commit lines in the summary text.
+pub const COMMIT_LINES_MAX: usize = 20;
+/// The uploaded patch is cut at this size (after redaction).
+pub const PATCH_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+impl FileStatus {
+    fn label(self) -> &'static str {
+        match self {
+            FileStatus::Added => "추가",
+            FileStatus::Modified => "수정",
+            FileStatus::Deleted => "삭제",
+            FileStatus::Renamed => "이름 변경",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    pub status: FileStatus,
+    pub path: String,
+    /// The old path of a renamed file.
+    pub old_path: Option<String>,
+    /// `(added, removed)` lines; `None` for a binary file.
+    pub lines: Option<(u64, u64)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changes {
+    /// `true`: the changes are commits on the run branch (`base..HEAD`). `false`: nothing was
+    /// committed and these are the worktree's uncommitted edits (kept for inspection, R27).
+    pub committed: bool,
+    /// Committed case only: the worktree also has edits that were not committed.
+    pub uncommitted_too: bool,
+    /// `(short sha, subject)`, oldest first.
+    pub commits: Vec<(String, String)>,
+    pub files: Vec<FileChange>,
+    /// `git diff` of the same changes (not yet redacted or capped).
+    pub patch: String,
+}
+
+impl Changes {
+    pub fn totals(&self) -> (u64, u64) {
+        self.files.iter().filter_map(|f| f.lines).fold((0, 0), |(a, r), (fa, fr)| (a + fa, r + fr))
+    }
+}
+
+/// What happened to the patch upload, for the summary text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchRef {
+    Uploaded { id: ArtifactId, truncated: bool },
+    Failed(String),
+}
+
+/// The run's changes against `wt.base`: commits if there are any, else uncommitted edits
+/// (tracked and untracked, ignoring git-ignored and excluded files), else `None`.
+pub fn collect(wt: &Worktree) -> Result<Option<Changes>> {
+    let dir = &wt.path;
+    let range = format!("{}..HEAD", wt.base);
+    let log = worktree::git(dir, &["log", "--reverse", "--format=%h%x09%s", &range])?;
+    let dirty = !worktree::git(dir, &["status", "--porcelain"])?.trim().is_empty();
+    if !log.trim().is_empty() {
+        let commits = log.lines().filter_map(|l| l.split_once('\t')).map(|(h, s)| (h.to_string(), s.to_string())).collect();
+        let files = file_changes(dir, &[&range], &[])?;
+        let patch = git_raw(dir, &["diff", "-M", &range], &[])?;
+        return Ok(Some(Changes { committed: true, uncommitted_too: dirty, commits, files, patch }));
+    }
+    if !dirty {
+        return Ok(None);
+    }
+    // Stage everything into a throwaway index so untracked files show up, without touching the
+    // worktree's own index.
+    let index = TempIndex::new(dir)?;
+    let env = [("GIT_INDEX_FILE", index.0.as_os_str())];
+    git_raw(dir, &["add", "-A"], &env)?;
+    let files = file_changes(dir, &["--cached", &wt.base], &env)?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let patch = git_raw(dir, &["diff", "-M", "--cached", &wt.base], &env)?;
+    Ok(Some(Changes { committed: false, uncommitted_too: false, commits: vec![], files, patch }))
+}
+
+/// A private index file under the worktree's git dir, removed on drop.
+struct TempIndex(PathBuf);
+
+impl TempIndex {
+    fn new(worktree: &Path) -> Result<TempIndex> {
+        let rel = worktree::git(worktree, &["rev-parse", "--git-dir"])?;
+        let git_dir = if Path::new(&rel).is_absolute() { PathBuf::from(rel) } else { worktree.join(rel) };
+        let path = git_dir.join("agent-room-changes.index");
+        let _ = std::fs::remove_file(&path);
+        Ok(TempIndex(path))
+    }
+}
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Runs git with extra environment and returns stdout untrimmed.
+fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir).args(args);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().context("git 을 실행하지 못했습니다")?;
+    if !out.status.success() {
+        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// `git diff --name-status -z -M` and `--numstat -z -M` over the same range, zipped.
+fn file_changes(dir: &Path, range: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<Vec<FileChange>> {
+    let with = |extra: &[&str]| {
+        let mut a = vec!["diff", "-z", "-M"];
+        a.extend_from_slice(extra);
+        a.extend_from_slice(range);
+        git_raw(dir, &a, env)
+    };
+    let names = with(&["--name-status"])?;
+    let nums = with(&["--numstat"])?;
+    let mut files = parse_name_status(&names);
+    let counts = parse_numstat(&nums);
+    if counts.len() != files.len() {
+        bail!("git diff 결과를 맞추지 못했습니다 (파일 {}개, 줄 수 {}개)", files.len(), counts.len());
+    }
+    for (f, c) in files.iter_mut().zip(counts) {
+        f.lines = c;
+    }
+    Ok(files)
+}
+
+fn parse_name_status(out: &str) -> Vec<FileChange> {
+    let mut it = out.split('\0').filter(|s| !s.is_empty());
+    let mut files = Vec::new();
+    while let Some(code) = it.next() {
+        let Some(path) = it.next() else { break };
+        let (status, old_path, path) = match code.chars().next() {
+            Some('R') => (FileStatus::Renamed, Some(path.to_string()), it.next().unwrap_or("").to_string()),
+            // A copy: the new file is an addition.
+            Some('C') => (FileStatus::Added, None, it.next().unwrap_or("").to_string()),
+            Some('A') => (FileStatus::Added, None, path.to_string()),
+            Some('D') => (FileStatus::Deleted, None, path.to_string()),
+            _ => (FileStatus::Modified, None, path.to_string()),
+        };
+        files.push(FileChange { status, path, old_path, lines: None });
+    }
+    files
+}
+
+/// One entry per file: `Some((added, removed))`, or `None` for binary (`-\t-`).
+fn parse_numstat(out: &str) -> Vec<Option<(u64, u64)>> {
+    let mut it = out.split('\0');
+    let mut counts = Vec::new();
+    while let Some(rec) = it.next() {
+        if rec.is_empty() {
+            continue;
+        }
+        let mut parts = rec.splitn(3, '\t');
+        let (a, r, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        if path.is_empty() {
+            // Rename/copy: the old and new paths follow as their own fields.
+            it.next();
+            it.next();
+        }
+        counts.push(a.parse().ok().zip(r.parse().ok()));
+    }
+    counts
+}
+
+/// The patch as uploaded: redacted, then cut at [`PATCH_MAX_BYTES`] (on a char boundary) with a
+/// note. Returns the bytes and whether it was cut.
+pub fn patch_bytes(patch: &str) -> (Vec<u8>, bool) {
+    let red = redact(patch);
+    if red.len() <= PATCH_MAX_BYTES {
+        return (red.into_bytes(), false);
+    }
+    let mut end = PATCH_MAX_BYTES;
+    while !red.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = red[..end].to_string();
+    out.push_str(&format!("\n\n[Agent Room: 전체 diff 가 {}바이트를 넘어 여기서 잘랐습니다.]\n", PATCH_MAX_BYTES));
+    (out.into_bytes(), true)
+}
+
+/// File name of the uploaded patch.
+pub fn patch_file_name(task: &proto::TaskId) -> String {
+    format!("changes-{task}.patch")
+}
+
+/// The readable Korean summary posted as the `changes` worklog entry (redacted).
+pub fn summary_text(c: &Changes, patch: &PatchRef) -> String {
+    let (added, removed) = c.totals();
+    let mut head = format!("변경 내용: 파일 {}개, +{added} −{removed}", c.files.len());
+    if c.committed {
+        head.push_str(&format!(", 커밋 {}개", c.commits.len()));
+    } else {
+        head.push_str(" (커밋되지 않음)");
+    }
+    let mut lines = vec![head];
+    for f in c.files.iter().take(FILE_LINES_MAX) {
+        let path = match &f.old_path {
+            Some(old) => format!("{old} → {}", f.path),
+            None => f.path.clone(),
+        };
+        let counts = match f.lines {
+            Some((a, r)) => format!("+{a} −{r}"),
+            None => "바이너리".to_string(),
+        };
+        lines.push(format!("- {} {path} ({counts})", f.status.label()));
+    }
+    if c.files.len() > FILE_LINES_MAX {
+        lines.push(format!("- 외 {}개", c.files.len() - FILE_LINES_MAX));
+    }
+    if c.committed {
+        lines.push("커밋:".to_string());
+        for (h, s) in c.commits.iter().take(COMMIT_LINES_MAX) {
+            lines.push(format!("- {h} {s}"));
+        }
+        if c.commits.len() > COMMIT_LINES_MAX {
+            lines.push(format!("- 외 {}개", c.commits.len() - COMMIT_LINES_MAX));
+        }
+        if c.uncommitted_too {
+            lines.push("커밋되지 않은 변경도 남아 있습니다 (PR 에는 들어가지 않습니다).".to_string());
+        }
+    } else {
+        lines.push("이 변경은 커밋되지 않아 PR 에 들어가지 않습니다. 받는 쪽 PC 의 작업 복사본에 남아 있습니다.".to_string());
+    }
+    lines.push(match patch {
+        PatchRef::Uploaded { id, truncated } => {
+            let cut = if *truncated { " (크기 제한으로 뒷부분을 잘랐습니다)" } else { "" };
+            format!("전체 diff: 결과물 {id}{cut}. MCP download_artifact 로 받을 수 있습니다.")
+        }
+        PatchRef::Failed(e) => format!("전체 diff 를 올리지 못했습니다: {e}"),
+    });
+    redact(&lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// A repo with `keep.txt`, `gone.txt`, `old.txt` committed; returns a Worktree view of it
+    /// (the repo itself stands in for the worktree).
+    fn repo(dir: &Path) -> Worktree {
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.name", "t"]);
+        git(dir, &["config", "user.email", "t@example.com"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("keep.txt"), "a\nb\nc\n").unwrap();
+        std::fs::write(dir.join("gone.txt"), "x\ny\n").unwrap();
+        std::fs::write(dir.join("old.txt"), "same content for rename detection\nline 2\nline 3\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "init"]);
+        let base = worktree::git(dir, &["rev-parse", "HEAD"]).unwrap();
+        Worktree { path: dir.to_path_buf(), branch: "main".into(), base, source: dir.to_path_buf(), workdir: dir.to_path_buf() }
+    }
+
+    fn edit_all(dir: &Path) {
+        std::fs::write(dir.join("keep.txt"), "a\nB\nc\nd\n").unwrap();
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        std::fs::rename(dir.join("old.txt"), dir.join("new.txt")).unwrap();
+        std::fs::write(dir.join("added.txt"), "1\n2\n3\n").unwrap();
+        std::fs::write(dir.join("img.bin"), [0u8, 1, 2, 0, 255]).unwrap();
+    }
+
+    fn by_path<'a>(c: &'a Changes, p: &str) -> &'a FileChange {
+        c.files.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p} not in {:?}", c.files))
+    }
+
+    #[test]
+    fn committed_changes_list_files_counts_and_commits() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = repo(d.path());
+        edit_all(d.path());
+        git(d.path(), &["add", "-A"]);
+        git(d.path(), &["commit", "-q", "-m", "first change"]);
+        std::fs::write(d.path().join("added.txt"), "1\n2\n3\n4\n").unwrap();
+        git(d.path(), &["commit", "-q", "-am", "second change"]);
+
+        let c = collect(&wt).unwrap().unwrap();
+        assert!(c.committed && !c.uncommitted_too);
+        assert_eq!(c.commits.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(), ["first change", "second change"]);
+        assert_eq!(by_path(&c, "keep.txt").status, FileStatus::Modified);
+        assert_eq!(by_path(&c, "keep.txt").lines, Some((2, 1)));
+        assert_eq!(by_path(&c, "gone.txt").status, FileStatus::Deleted);
+        assert_eq!(by_path(&c, "gone.txt").lines, Some((0, 2)));
+        assert_eq!(by_path(&c, "added.txt").lines, Some((4, 0)));
+        let r = by_path(&c, "new.txt");
+        assert_eq!((r.status, r.old_path.as_deref(), r.lines), (FileStatus::Renamed, Some("old.txt"), Some((0, 0))));
+        assert_eq!(by_path(&c, "img.bin").lines, None);
+        assert_eq!(c.totals(), (6, 3));
+        assert!(c.patch.contains("+B") && c.patch.contains("rename from old.txt"), "{}", c.patch);
+
+        let text = summary_text(&c, &PatchRef::Uploaded { id: ArtifactId("art1".into()), truncated: false });
+        assert!(text.starts_with("변경 내용: 파일 5개, +6 −3, 커밋 2개"), "{text}");
+        assert!(text.contains("- 수정 keep.txt (+2 −1)"), "{text}");
+        assert!(text.contains("- 이름 변경 old.txt → new.txt (+0 −0)"), "{text}");
+        assert!(text.contains("- 추가 img.bin (바이너리)"), "{text}");
+        assert!(text.contains("- 삭제 gone.txt (+0 −2)"), "{text}");
+        assert!(text.contains("second change"), "{text}");
+        assert!(text.contains("결과물 art1"), "{text}");
+    }
+
+    #[test]
+    fn uncommitted_changes_are_summarised_without_touching_the_index() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = repo(d.path());
+        edit_all(d.path());
+        let status_before = worktree::git(d.path(), &["status", "--porcelain"]).unwrap();
+
+        let c = collect(&wt).unwrap().unwrap();
+        assert!(!c.committed);
+        assert!(c.commits.is_empty());
+        assert_eq!(by_path(&c, "added.txt").status, FileStatus::Added, "untracked files count");
+        assert_eq!(by_path(&c, "new.txt").old_path.as_deref(), Some("old.txt"));
+        assert_eq!(worktree::git(d.path(), &["status", "--porcelain"]).unwrap(), status_before, "real index untouched");
+        assert!(!d.path().join(".git/agent-room-changes.index").exists());
+
+        let text = summary_text(&c, &PatchRef::Failed("network".into()));
+        assert!(text.starts_with("변경 내용: 파일 5개, +5 −3 (커밋되지 않음)"), "{text}");
+        assert!(text.contains("커밋되지 않아 PR 에 들어가지 않습니다"), "{text}");
+        assert!(text.contains("전체 diff 를 올리지 못했습니다: network"), "{text}");
+    }
+
+    #[test]
+    fn no_changes_gives_none() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = repo(d.path());
+        assert_eq!(collect(&wt).unwrap(), None);
+        // Ignored files are not changes.
+        std::fs::write(d.path().join(".git/info/exclude"), "agent-room-out/\n").unwrap();
+        std::fs::create_dir_all(d.path().join("agent-room-out")).unwrap();
+        std::fs::write(d.path().join("agent-room-out/hello.txt"), "x").unwrap();
+        assert_eq!(collect(&wt).unwrap(), None);
+    }
+
+    #[test]
+    fn many_files_are_cut_and_patch_is_capped_and_redacted() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = repo(d.path());
+        for i in 0..55 {
+            std::fs::write(d.path().join(format!("f{i:02}.txt")), "x\n").unwrap();
+        }
+        git(d.path(), &["add", "-A"]);
+        git(d.path(), &["commit", "-q", "-m", "many"]);
+        let c = collect(&wt).unwrap().unwrap();
+        let text = summary_text(&c, &PatchRef::Uploaded { id: ArtifactId("a".into()), truncated: true });
+        assert_eq!(text.lines().filter(|l| l.starts_with("- 추가 ")).count(), FILE_LINES_MAX);
+        assert!(text.contains("- 외 5개"), "{text}");
+        assert!(text.contains("잘랐습니다"), "{text}");
+
+        let (small, cut) = patch_bytes("+token = ghp_0123456789abcdefghijABCDEFGHIJ012345\n");
+        assert!(!cut);
+        let small = String::from_utf8(small).unwrap();
+        assert!(small.contains("[가림]") && !small.contains("ghp_0123"), "{small}");
+
+        let big = "가".repeat(PATCH_MAX_BYTES); // 3 bytes each: well over the cap
+        let (bytes, cut) = patch_bytes(&big);
+        assert!(cut);
+        assert!(bytes.len() < PATCH_MAX_BYTES + 200);
+        let s = String::from_utf8(bytes).expect("cut on a char boundary");
+        assert!(s.ends_with("잘랐습니다.]\n"), "{}", &s[s.len() - 80..]);
+    }
+}

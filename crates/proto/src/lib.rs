@@ -206,6 +206,9 @@ pub enum WorklogKind {
     Command,
     Note,
     Usage,
+    /// What the claimer's AI changed in a code task: files with line counts, commits and the id
+    /// of the full-diff artifact (spec §12.4.1). Serialized as `"changes"`.
+    Changes,
 }
 
 /// One line of what the claimer's AI did (spec §12.4). `POST /v1/tasks/{id}/worklog` takes a JSON

@@ -2,6 +2,7 @@
 //! worktree or lending folder, prompt, AI process with a runner-only MCP session, live worklog,
 //! artifacts, finish. A task that was claimed always ends `Done` or `Failed` on the host.
 
+use crate::changes;
 use crate::config::{repo_of, AgentCfg, CapabilityCfg, CapabilityKind};
 use crate::lending::LendingUsage;
 use crate::prompt::{build_prompt, IN_DIR, OUT_DIR};
@@ -604,16 +605,24 @@ async fn execute(
     let _ = stop_flush.send(true);
     let _ = (&mut flusher.0).await;
 
+    // The AI's own entries go first, in their own batch, so the `changes` entry below cannot make
+    // a host that does not know it yet reject them too.
+    flush(&pending, client, &task.id).await;
+    let mut patch_artifact = None;
     if let Some(wt) = worktree_out.as_ref() {
-        match worktree::change_summary(wt) {
-            Ok(Some(summary)) => pending.lock().unwrap().push(WorklogEntry { at: now_ms(), kind: WorklogKind::Note, text: redact(&summary) }),
-            Ok(None) => {}
-            Err(e) => pending.lock().unwrap().push(WorklogEntry { at: now_ms(), kind: WorklogKind::Note, text: format!("변경 요약을 만들지 못했습니다: {e:#}") }),
+        let (entry, patch) = changes_entry(client, &task.id, wt).await;
+        patch_artifact = patch;
+        if let Some(entry) = entry {
+            if client.post_worklog(&task.id, std::slice::from_ref(&entry)).await.is_err() {
+                // An older host rejects the new kind: keep the text as a note.
+                pending.lock().unwrap().push(WorklogEntry { kind: WorklogKind::Note, ..entry });
+            }
         }
     }
     flush(&pending, client, &task.id).await;
 
-    let (artifacts, upload_errors) = upload_outputs(client, &task.id, &out_dir).await;
+    let (mut artifacts, upload_errors) = upload_outputs(client, &task.id, &out_dir).await;
+    artifacts.extend(patch_artifact);
 
     let exit_code = status.code();
     let (state, mut body) = if timed_out {
@@ -635,6 +644,27 @@ async fn execute(
         body.push_str(&format!("\n\n결과물을 올리지 못했습니다:\n{}", upload_errors.join("\n")));
     }
     Ok(Executed { state, body, artifacts, exit_code })
+}
+
+/// The `changes` worklog entry for a code run (spec §12.4.1) and the id of the uploaded patch.
+/// `None` entry when the run changed nothing.
+async fn changes_entry(client: &RoomClient, task: &TaskId, wt: &Worktree) -> (Option<WorklogEntry>, Option<ArtifactId>) {
+    let wt_owned = wt.clone();
+    let collected = tokio::task::spawn_blocking(move || changes::collect(&wt_owned)).await.unwrap_or_else(|e| Err(anyhow!("{e}")));
+    let c = match collected {
+        Ok(Some(c)) => c,
+        Ok(None) => return (None, None),
+        Err(e) => {
+            let text = redact(&format!("변경 내용을 확인하지 못했습니다: {e:#}"));
+            return (Some(WorklogEntry { at: now_ms(), kind: WorklogKind::Note, text }), None);
+        }
+    };
+    let (bytes, truncated) = changes::patch_bytes(&c.patch);
+    let (patch, id) = match client.upload_artifact(Some(task), &changes::patch_file_name(task), bytes).await {
+        Ok(id) => (changes::PatchRef::Uploaded { id: id.clone(), truncated }, Some(id)),
+        Err(e) => (changes::PatchRef::Failed(redact(&e.to_string())), None),
+    };
+    (Some(WorklogEntry { at: now_ms(), kind: WorklogKind::Changes, text: changes::summary_text(&c, &patch) }), id)
 }
 
 fn now_ms() -> i64 {

@@ -7,6 +7,7 @@
 #   FAIL    exit 1 after writing a message to stderr
 #   COMMIT  create fake-change.txt and commit it (code tasks)
 #   DIRTY   write dirty.txt and leave it uncommitted (code tasks)
+#   LEAK    commit leak.txt holding a fake GitHub token (code tasks; checks diff redaction)
 #   SESSION write $AGENT_ROOM_SESSION / $AGENT_ROOM_MCP_URL into agent-room-out/
 #   SLEEP   sleep 30 s in a child (pid in agent-room-out/sleep.pid) until the runner kills it
 #   BACKGROUND leave `sleep 30` running in the background holding stdout (pid in bg.pid)
@@ -80,6 +81,12 @@ if grep -q COMMIT "$prompt_file"; then
   git add fake-change.txt
   git -c user.name="fake agent" -c user.email=fake@example.com -c commit.gpgsign=false commit -q --no-verify -m "fake: add fake-change.txt"
   tool_use Bash '{"command":"git commit -m \"fake: add fake-change.txt\""}'
+fi
+
+if grep -q LEAK "$prompt_file"; then
+  printf 'token = ghp_0123456789abcdefghijABCDEFGHIJ012345\n' > leak.txt
+  git add leak.txt
+  git -c user.name="fake agent" -c user.email=fake@example.com -c commit.gpgsign=false commit -q --no-verify -m "fake: add leak.txt"
 fi
 
 if grep -q QUESTION_FIRST "$prompt_file" && printf '%s' "$first" | grep -q '^# Agent Room 요청'; then
