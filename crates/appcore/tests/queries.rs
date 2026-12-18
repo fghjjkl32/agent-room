@@ -16,7 +16,7 @@ fn app(home: &Path) -> App {
     let (h, t) = (home.to_path_buf(), tokens.clone());
     // Never started in these tests.
     let serve = ServeSupervisor::new(Box::new(move || ServeOptions::new(h.clone(), t.clone(), Arc::new(StaticCreds { github: None, bitbucket: None }))));
-    App::new(AppConfig { home: home.to_path_buf(), tokens, net: NetCfg { allow_loopback: true, mdns: false, first_port: 0, ifaces: None }, download_dir: home.join("받은 파일") }, serve)
+    App::new(AppConfig { home: home.to_path_buf(), tokens, net: NetCfg { allow_loopback: true, mdns: false, first_port: 0, ifaces: None }, download_dir: home.join("받은 파일"), human_needed: None }, serve)
 }
 
 async fn register(c: &RoomClient, name: &str) -> AgentId {

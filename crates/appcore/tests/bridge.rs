@@ -1,0 +1,84 @@
+//! The event bridge on a loopback room (Task 9).
+
+use appcore::hosted::NetCfg;
+use appcore::join::self_join;
+use appcore::notify::{Notice, UiEvent};
+use appcore::serve_sup::ServeSupervisor;
+use appcore::{App, AppConfig};
+use cli::ServeOptions;
+use member::{MemoryTokenStore, RoomClient, TokenStore};
+use proto::{AgentId, AgentRegistration, MemberId, NewTask, TaskState, Target};
+use runner::{HumanNeeded, StaticCreds};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+async fn register(c: &RoomClient, name: &str) -> AgentId {
+    c.register_agents(&[AgentRegistration { name: name.into(), runtime: "claude".into(), capabilities: vec![] }]).await.unwrap();
+    c.agents().await.unwrap().into_iter().find(|a| a.name == name).unwrap().id
+}
+
+async fn wait_for<T: Clone + std::fmt::Debug>(what: &str, seen: &Arc<Mutex<Vec<T>>>, f: impl Fn(&T) -> bool) -> T {
+    for _ in 0..100 {
+        if let Some(x) = seen.lock().unwrap().iter().find(|x| f(x)) {
+            return x.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{what}: not seen in {:#?}", seen.lock().unwrap());
+}
+
+#[tokio::test]
+async fn bridge_emits_member_pending_and_thread_updated() {
+    let (oh, sh) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let (htx, hrx) = tokio::sync::mpsc::unbounded_channel();
+    let (h, t) = (oh.path().to_path_buf(), tokens.clone());
+    let serve = ServeSupervisor::new(Box::new(move || ServeOptions::new(h.clone(), t.clone(), Arc::new(StaticCreds { github: None, bitbucket: None }))));
+    let net = NetCfg { allow_loopback: true, mdns: false, first_port: 0, ifaces: None };
+    let app = App::new(AppConfig { home: oh.path().to_path_buf(), tokens: tokens.clone(), net, download_dir: oh.path().join("dl"), human_needed: Some(hrx) }, serve);
+
+    let notices: Arc<Mutex<Vec<Notice>>> = Arc::default();
+    let ui: Arc<Mutex<Vec<UiEvent>>> = Arc::default();
+    let (n, u) = (notices.clone(), ui.clone());
+    let on_notice = Arc::new(move |x: Notice| n.lock().unwrap().push(x));
+    let on_ui = Arc::new(move |x: UiEvent| u.lock().unwrap().push(x));
+
+    let (room, _) = app.hosted.create("팀", proto::Autonomy::A, &[]).await.unwrap();
+    let first = app.spawn_bridge(on_notice.clone(), on_ui.clone()).await;
+    // The app joining its own room is approved at once and is not a join request.
+    self_join(&app.home, &app.hosted, &room, "방장", tokens.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(notices.lock().unwrap().is_empty(), "{:?}", notices.lock().unwrap());
+    assert!(!ui.lock().unwrap().iter().any(|e| matches!(e, UiEvent::MemberPending { .. })));
+
+    // What serve does after a join: restart, then a new bridge that also listens as a member.
+    drop(first);
+    let _bridge = app.spawn_bridge(on_notice, on_ui).await;
+    let owner = app.client(&room).await.unwrap();
+    let mine = register(&owner, "owner-agent").await;
+
+    let invite = app.hosted.create_invite(&room).unwrap();
+    let pending = cli::join_room(sh.path(), &invite, "민수", true, Arc::new(MemoryTokenStore::default()), None).await.unwrap();
+    let member_id = MemberId(pending.member_id().to_string());
+    let got = wait_for("member-pending", &ui, |e| matches!(e, UiEvent::MemberPending { .. })).await;
+    assert_eq!(got, UiEvent::MemberPending { room: room.clone(), member_id: member_id.clone(), name: "민수".into() });
+    let n = wait_for("join notice", &notices, |n| n.kind == "member_pending").await;
+    assert_eq!((n.title.as_str(), n.body.as_str()), ("참여 요청", "민수 님이 '팀' 방에 참여하려고 합니다."));
+
+    app.hosted.approve(&room, &member_id).unwrap();
+    let stranger = pending.wait_approved().await.unwrap();
+    let theirs = register(&stranger, "minsu-agent").await;
+    let task = owner.create_task(&NewTask { from_agent: mine, target: Target::Agent(theirs.clone()), kind: "code".into(), body: "로그인 고치기".into(), autonomy: None, attachments: vec![] }).await.unwrap();
+    // The claim is announced to everyone in the room.
+    let lease = stranger.claim(&task, &theirs).await.unwrap().lease_id;
+    let updated = UiEvent::ThreadUpdated { room: room.clone(), task: task.clone() };
+    wait_for("thread-updated", &ui, |e| *e == updated).await;
+    htx.send(HumanNeeded { task_id: task.clone() }).unwrap();
+    let h = wait_for("human notice", &notices, |n| n.kind == "human_needed").await;
+    assert_eq!(h.body, "'로그인 고치기' 작업에 AI 가 확실히 답하지 못한 질문이 있습니다.");
+    stranger.finish(&task, TaskState::Done, "됐습니다", &lease).await.unwrap();
+    let done = wait_for("done notice", &notices, |n| n.kind == "task_done").await;
+    assert_eq!((done.body.as_str(), done.room.as_ref(), done.task.as_ref()), ("'로그인 고치기' 작업이 끝났습니다.", Some(&room), Some(&task)));
+    assert_eq!(notices.lock().unwrap().iter().filter(|n| n.kind == "member_pending").count(), 1);
+    app.hosted.shutdown_all().await;
+}

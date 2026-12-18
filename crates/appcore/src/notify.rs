@@ -1,0 +1,462 @@
+//! When to show a notification (spec addendum §6, R13) and the bridge that feeds room events to
+//! it and to the screens (§4).
+
+use crate::rooms::{mine, saved_rooms};
+use crate::{first_line, App};
+use futures_util::StreamExt;
+use member::{EventItem, EventOptions, RoomClient};
+use proto::{AgentId, Event, MemberId, RoomId, TaskId, TaskState, TaskView};
+use runner::HumanNeeded;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::task::AbortHandle;
+
+/// Something that happened, from one of the app's sources.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AppEvent {
+    /// From the event bus of a room this PC hosts.
+    HostEvent { room: RoomId, room_name: String, event: Event },
+    /// From this PC's member connection to a room.
+    MemberEvent { room: RoomId, event: Event },
+    /// `serve` handed a question to a person.
+    HumanNeeded { task: TaskId },
+}
+
+/// What the decision needs to know besides the event.
+#[derive(Debug, Clone, Default)]
+pub struct NotifyCtx {
+    /// This PC's own memberships (its join of its own rooms must not ask for approval).
+    pub self_member_ids: HashSet<MemberId>,
+    /// This PC's agents.
+    pub my_agents: HashSet<AgentId>,
+    /// The tasks the event is about.
+    pub tasks: HashMap<TaskId, TaskView>,
+}
+
+/// One notification to show.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    /// `member_pending`, `human_needed`, `task_done`, `task_failed` or `thread_paused`.
+    pub kind: &'static str,
+    pub title: String,
+    pub body: String,
+    pub room: Option<RoomId>,
+    pub task: Option<TaskId>,
+}
+
+/// Screen refresh hints (`rooms-changed`, `member-pending`, `thread-updated`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiEvent {
+    RoomsChanged,
+    MemberPending { room: RoomId, member_id: MemberId, name: String },
+    ThreadUpdated { room: RoomId, task: TaskId },
+}
+
+/// The task's first line, cut at 40 characters.
+pub fn short_title(body: &str) -> String {
+    let line = first_line(body);
+    if line.chars().count() > 40 {
+        format!("{}…", line.chars().take(40).collect::<String>())
+    } else {
+        line.to_string()
+    }
+}
+
+/// Decides notifications; each (kind, task or member) is shown once.
+#[derive(Debug, Default)]
+pub struct Decider {
+    seen: HashSet<(&'static str, String)>,
+}
+
+impl Decider {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn decide(&mut self, ev: &AppEvent, ctx: &NotifyCtx) -> Option<Notice> {
+        let n = decide(ev, ctx)?;
+        let key = match (&n.task, ev) {
+            (Some(t), _) => t.to_string(),
+            (None, AppEvent::HostEvent { room, event: Event::MemberPending { member_id, .. }, .. }) => format!("{room}/{member_id}"),
+            (None, _) => n.body.clone(),
+        };
+        self.seen.insert((n.kind, key)).then_some(n)
+    }
+}
+
+fn task_notice(kind: &'static str, title: &str, body: String, room: Option<&RoomId>, task: &TaskId) -> Option<Notice> {
+    Some(Notice { kind, title: title.into(), body, room: room.cloned(), task: Some(task.clone()) })
+}
+
+fn decide(ev: &AppEvent, ctx: &NotifyCtx) -> Option<Notice> {
+    let sent_by_me = |t: &TaskView| ctx.my_agents.contains(&t.from_agent);
+    let involves_me = |t: &TaskView| sent_by_me(t) || t.claimed_by.as_ref().is_some_and(|c| ctx.my_agents.contains(c));
+    let human = |t: &TaskView, room: Option<&RoomId>| {
+        task_notice("human_needed", "사람 확인 필요", format!("'{}' 작업에 AI 가 확실히 답하지 못한 질문이 있습니다.", short_title(&t.body)), room, &t.id)
+    };
+    let (room, event) = match ev {
+        AppEvent::HumanNeeded { task } => return human(ctx.tasks.get(task)?, None),
+        AppEvent::HostEvent { room, room_name, event: Event::MemberPending { member_id, name } } => {
+            if ctx.self_member_ids.contains(member_id) {
+                return None;
+            }
+            return Some(Notice {
+                kind: "member_pending",
+                title: "참여 요청".into(),
+                body: format!("{name} 님이 '{room_name}' 방에 참여하려고 합니다."),
+                room: Some(room.clone()),
+                task: None,
+            });
+        }
+        AppEvent::HostEvent { room, event, .. } | AppEvent::MemberEvent { room, event } => (room, event),
+    };
+    match event {
+        Event::NewMessage(m) if m.needs_human => {
+            let t = ctx.tasks.get(&m.task_id).filter(|t| sent_by_me(t))?;
+            human(t, Some(room))
+        }
+        Event::TaskStateChanged { task_id, state: TaskState::Done } => {
+            let t = ctx.tasks.get(task_id).filter(|t| sent_by_me(t))?;
+            task_notice("task_done", "작업 완료", format!("'{}' 작업이 끝났습니다.", short_title(&t.body)), Some(room), task_id)
+        }
+        Event::TaskStateChanged { task_id, state: TaskState::Failed } => {
+            let t = ctx.tasks.get(task_id).filter(|t| sent_by_me(t))?;
+            task_notice("task_failed", "작업 실패", format!("'{}' 작업이 실패했습니다.", short_title(&t.body)), Some(room), task_id)
+        }
+        Event::ThreadPaused { task_id } => {
+            let t = ctx.tasks.get(task_id).filter(|t| involves_me(t))?;
+            task_notice("thread_paused", "대화 상한", format!("'{}' 대화가 상한에 닿아 멈췄습니다.", short_title(&t.body)), Some(room), task_id)
+        }
+        _ => None,
+    }
+}
+
+/// The task an event is about, if any.
+fn event_task(e: &Event) -> Option<&TaskId> {
+    match e {
+        Event::NewMessage(m) => Some(&m.task_id),
+        Event::TaskAvailable { task_id } | Event::TaskStateChanged { task_id, .. } | Event::ThreadPaused { task_id } => Some(task_id),
+        Event::MemberPending { .. } | Event::ScopeChanged => None,
+    }
+}
+
+/// How long a join request may stay pending before it is shown: the app's own join of a room it
+/// hosts is approved at once and must not show up as a request.
+const PENDING_SETTLE: Duration = Duration::from_millis(700);
+
+pub type NoticeSink = Arc<dyn Fn(Notice) + Send + Sync>;
+pub type UiSink = Arc<dyn Fn(UiEvent) + Send + Sync>;
+
+/// The running listeners. Dropping it stops them; spawn a new one after `serve` restarts so
+/// rooms joined meanwhile are listened to.
+pub struct Bridge {
+    tasks: Vec<AbortHandle>,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        for t in &self.tasks {
+            t.abort();
+        }
+    }
+}
+
+/// What every listener shares.
+#[derive(Clone)]
+struct Shared {
+    decider: Arc<Mutex<Decider>>,
+    self_members: HashSet<MemberId>,
+    clients: Vec<RoomClient>,
+    on_notice: NoticeSink,
+    on_ui: UiSink,
+}
+
+impl Shared {
+    fn emit(&self, ev: &AppEvent, ctx: &NotifyCtx) {
+        let n = self.decider.lock().unwrap().decide(ev, ctx);
+        if let Some(n) = n {
+            (self.on_notice)(n);
+        }
+    }
+
+    /// Looks the task up in `client`'s room and decides with this member's agents.
+    async fn task_ctx(&self, client: &RoomClient, task: &TaskId) -> Option<NotifyCtx> {
+        let (t, agents) = tokio::join!(client.task(task), client.agents());
+        let (t, agents) = (t.ok()?, agents.ok()?);
+        Some(NotifyCtx { self_member_ids: self.self_members.clone(), my_agents: mine(&agents, client.member_id()), tasks: HashMap::from([(t.id.clone(), t)]) })
+    }
+
+    async fn member_event(&self, client: &RoomClient, event: Event) {
+        let room = client.room_id().clone();
+        let Some(task) = event_task(&event).cloned() else {
+            if event == Event::ScopeChanged {
+                (self.on_ui)(UiEvent::RoomsChanged);
+            }
+            return;
+        };
+        (self.on_ui)(UiEvent::ThreadUpdated { room: room.clone(), task: task.clone() });
+        let ev = AppEvent::MemberEvent { room, event };
+        if !might_notify(&ev) {
+            return;
+        }
+        if let Some(ctx) = self.task_ctx(client, &task).await {
+            self.emit(&ev, &ctx);
+        }
+    }
+
+    async fn human_needed(&self, task: TaskId) {
+        for c in &self.clients {
+            if let Some(ctx) = self.task_ctx(c, &task).await {
+                self.emit(&AppEvent::HumanNeeded { task }, &ctx);
+                return;
+            }
+        }
+    }
+
+    /// A join request in a hosted room, shown once it is still pending after a moment.
+    async fn member_pending(&self, room: RoomId, room_name: String, member_id: MemberId, name: String, still_pending: &(dyn Fn() -> Vec<MemberId> + Send + Sync)) {
+        tokio::time::sleep(PENDING_SETTLE).await;
+        if !still_pending().contains(&member_id) {
+            return;
+        }
+        (self.on_ui)(UiEvent::RoomsChanged);
+        (self.on_ui)(UiEvent::MemberPending { room: room.clone(), member_id: member_id.clone(), name: name.clone() });
+        let ctx = NotifyCtx { self_member_ids: self.self_members.clone(), ..NotifyCtx::default() };
+        self.emit(&AppEvent::HostEvent { room, room_name, event: Event::MemberPending { member_id, name } }, &ctx);
+    }
+}
+
+/// Events whose notice depends on the task (fetched only for these).
+fn might_notify(ev: &AppEvent) -> bool {
+    match ev {
+        AppEvent::MemberEvent { event, .. } | AppEvent::HostEvent { event, .. } => matches!(
+            event,
+            Event::NewMessage(proto::Message { needs_human: true, .. }) | Event::TaskStateChanged { state: TaskState::Done | TaskState::Failed, .. } | Event::ThreadPaused { .. }
+        ),
+        AppEvent::HumanNeeded { .. } => true,
+    }
+}
+
+impl App {
+    /// Starts listening: the event bus of every hosted room (join requests, with a catch-up when
+    /// events were dropped), one member event connection per joined room (task notices and
+    /// screen refreshes) and `serve`'s human-needed signal. Call again after `serve` restarts.
+    pub async fn spawn_bridge(&self, on_notice: NoticeSink, on_ui: UiSink) -> Bridge {
+        let saved = saved_rooms(self);
+        let mut clients = Vec::new();
+        for s in &saved {
+            if let Ok(c) = self.client(&s.room_id).await {
+                clients.push(c);
+            }
+        }
+        let shared = Shared {
+            decider: self.decider.clone(),
+            self_members: load_self_members(self),
+            clients: clients.clone(),
+            on_notice,
+            on_ui,
+        };
+        let mut tasks = Vec::new();
+
+        for room in self.hosted.room_ids() {
+            let Ok((mut sub, room_name, lister)) = self.hosted.with(&room, |h| (h.subscribe(), h.room_name().to_string(), h.pending_lister())) else { continue };
+            let shared = shared.clone();
+            let lister = Arc::new(move || lister().unwrap_or_default());
+            tasks.push(
+                tokio::spawn(async move {
+                    let still: Arc<dyn Fn() -> Vec<MemberId> + Send + Sync> = {
+                        let l = lister.clone();
+                        Arc::new(move || l().into_iter().map(|(id, _)| id).collect())
+                    };
+                    loop {
+                        let pending: Vec<(MemberId, String)> = match sub.recv().await {
+                            Ok(Event::MemberPending { member_id, name }) => vec![(member_id, name)],
+                            Ok(_) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => lister(),
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        };
+                        for (member_id, name) in pending {
+                            let (shared, room, room_name, still) = (shared.clone(), room.clone(), room_name.clone(), still.clone());
+                            tokio::spawn(async move { shared.member_pending(room, room_name, member_id, name, &*still).await });
+                        }
+                    }
+                })
+                .abort_handle(),
+            );
+        }
+
+        for client in clients {
+            let shared = shared.clone();
+            tasks.push(
+                tokio::spawn(async move {
+                    let mut feed = Box::pin(client.event_feed(EventOptions::default()));
+                    while let Some(item) = feed.next().await {
+                        match item {
+                            EventItem::Event(e) => shared.member_event(&client, e).await,
+                            EventItem::Resync => (shared.on_ui)(UiEvent::RoomsChanged),
+                            EventItem::Fatal(_) => {
+                                (shared.on_ui)(UiEvent::RoomsChanged);
+                                return;
+                            }
+                        }
+                    }
+                })
+                .abort_handle(),
+            );
+        }
+
+        let rx = self.human_needed.clone();
+        tasks.push(
+            tokio::spawn(async move {
+                let Some(rx) = rx else { return };
+                let mut rx = rx.lock().await;
+                while let Some(HumanNeeded { task_id }) = rx.recv().await {
+                    shared.human_needed(task_id).await;
+                }
+            })
+            .abort_handle(),
+        );
+        Bridge { tasks }
+    }
+}
+
+fn load_self_members(app: &App) -> HashSet<MemberId> {
+    saved_rooms(app).into_iter().map(|r| r.member_id).collect()
+}
+
+/// The receiving end of `ServeOptions::human_needed`, shared by successive bridges.
+pub(crate) type HumanRx = Arc<tokio::sync::Mutex<UnboundedReceiver<HumanNeeded>>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto::{Autonomy, Message, MessageId, MsgKind, Target};
+
+    fn task(id: &str, from: &str, claimed: Option<&str>, body: &str) -> TaskView {
+        TaskView {
+            id: TaskId(id.into()),
+            room_id: RoomId("r".into()),
+            from_agent: AgentId(from.into()),
+            target: Target::Capability("x".into()),
+            kind: "code".into(),
+            body: body.into(),
+            autonomy: Autonomy::A,
+            attachments: vec![],
+            state: TaskState::Claimed,
+            claimed_by: claimed.map(|c| AgentId(c.into())),
+            result: None,
+            created_at: 1,
+        }
+    }
+
+    fn ctx(tasks: Vec<TaskView>) -> NotifyCtx {
+        NotifyCtx {
+            self_member_ids: HashSet::from([MemberId("me".into())]),
+            my_agents: HashSet::from([AgentId("mine".into())]),
+            tasks: tasks.into_iter().map(|t| (t.id.clone(), t)).collect(),
+        }
+    }
+
+    fn member(event: Event) -> AppEvent {
+        AppEvent::MemberEvent { room: RoomId("r".into()), event }
+    }
+
+    fn state(id: &str, s: TaskState) -> AppEvent {
+        member(Event::TaskStateChanged { task_id: TaskId(id.into()), state: s })
+    }
+
+    fn pending(id: &str, name: &str) -> AppEvent {
+        AppEvent::HostEvent { room: RoomId("r".into()), room_name: "팀".into(), event: Event::MemberPending { member_id: MemberId(id.into()), name: name.into() } }
+    }
+
+    fn needs_human(task: &str) -> AppEvent {
+        member(Event::NewMessage(Message {
+            id: MessageId::new(),
+            task_id: TaskId(task.into()),
+            from: AgentId("mine".into()),
+            kind: MsgKind::Answer,
+            body: "모르겠습니다".into(),
+            needs_human: true,
+            answered_by: Some(proto::AnsweredBy::Ai),
+            at: 2,
+        }))
+    }
+
+    #[test]
+    fn member_pending_notifies_host_except_self_join() {
+        let mut d = Decider::new();
+        let n = d.decide(&pending("other", "민수"), &ctx(vec![])).unwrap();
+        assert_eq!((n.kind, n.title.as_str(), n.body.as_str()), ("member_pending", "참여 요청", "민수 님이 '팀' 방에 참여하려고 합니다."));
+        assert_eq!(n.room, Some(RoomId("r".into())));
+        assert_eq!(d.decide(&pending("me", "나"), &ctx(vec![])), None);
+        // Members hear about join requests too, but only the host is asked.
+        let as_member = member(Event::MemberPending { member_id: MemberId("x".into()), name: "누구".into() });
+        assert_eq!(d.decide(&as_member, &ctx(vec![])), None);
+    }
+
+    #[test]
+    fn done_and_failed_only_for_my_sent_tasks() {
+        let long = "가".repeat(45);
+        let tasks = vec![task("t1", "mine", Some("other"), "로그인 고치기\n자세히"), task("t2", "other", Some("mine"), "받은 일"), task("t3", "mine", None, &long)];
+        let mut d = Decider::new();
+        let done = d.decide(&state("t1", TaskState::Done), &ctx(tasks.clone())).unwrap();
+        assert_eq!((done.kind, done.title.as_str(), done.body.as_str()), ("task_done", "작업 완료", "'로그인 고치기' 작업이 끝났습니다."));
+        assert_eq!(d.decide(&state("t2", TaskState::Done), &ctx(tasks.clone())), None);
+        let failed = d.decide(&state("t3", TaskState::Failed), &ctx(tasks.clone())).unwrap();
+        assert_eq!((failed.kind, failed.title.as_str()), ("task_failed", "작업 실패"));
+        assert_eq!(failed.body, format!("'{}…' 작업이 실패했습니다.", "가".repeat(40)));
+        assert_eq!(d.decide(&state("t1", TaskState::Claimed), &ctx(tasks)), None);
+    }
+
+    #[test]
+    fn thread_paused_for_sent_or_claimed() {
+        let tasks = vec![task("s", "mine", None, "보냄"), task("c", "other", Some("mine"), "받음"), task("n", "other", Some("other2"), "남의 일")];
+        let mut d = Decider::new();
+        let paused = |id: &str| member(Event::ThreadPaused { task_id: TaskId(id.into()) });
+        let n = d.decide(&paused("s"), &ctx(tasks.clone())).unwrap();
+        assert_eq!((n.title.as_str(), n.body.as_str()), ("대화 상한", "'보냄' 대화가 상한에 닿아 멈췄습니다."));
+        assert!(d.decide(&paused("c"), &ctx(tasks.clone())).is_some());
+        assert_eq!(d.decide(&paused("n"), &ctx(tasks)), None);
+    }
+
+    #[test]
+    fn needs_human_message_notifies_once() {
+        let tasks = vec![task("t1", "mine", Some("other"), "배포 준비")];
+        let mut d = Decider::new();
+        let n = d.decide(&needs_human("t1"), &ctx(tasks.clone())).unwrap();
+        assert_eq!((n.kind, n.title.as_str(), n.body.as_str()), ("human_needed", "사람 확인 필요", "'배포 준비' 작업에 AI 가 확실히 답하지 못한 질문이 있습니다."));
+        // serve's signal for the same task is the same notice.
+        assert_eq!(d.decide(&AppEvent::HumanNeeded { task: TaskId("t1".into()) }, &ctx(tasks.clone())), None);
+        assert_eq!(d.decide(&needs_human("t1"), &ctx(tasks.clone())), None);
+        // Not my task: nothing.
+        let other = vec![task("t2", "other", Some("mine"), "남이 보낸 일")];
+        assert_eq!(Decider::new().decide(&needs_human("t2"), &ctx(other)), None);
+        // Unknown task: nothing to name it by.
+        assert_eq!(Decider::new().decide(&AppEvent::HumanNeeded { task: TaskId("zz".into()) }, &ctx(tasks)), None);
+    }
+
+    #[test]
+    fn dedupes_repeated_events() {
+        let tasks = vec![task("t1", "mine", Some("other"), "일")];
+        let mut d = Decider::new();
+        let mut shown = 0;
+        // A burst replayed (e.g. after a lagged channel and a resync).
+        for _ in 0..5 {
+            for ev in [state("t1", TaskState::Done), pending("p", "민수"), member(Event::ThreadPaused { task_id: TaskId("t1".into()) })] {
+                shown += d.decide(&ev, &ctx(tasks.clone())).is_some() as u32;
+            }
+        }
+        assert_eq!(shown, 3);
+        // Another member's request is a different notice.
+        assert!(d.decide(&pending("q", "영희"), &ctx(tasks)).is_some());
+    }
+
+    #[test]
+    fn short_title_cuts_at_forty_chars() {
+        assert_eq!(short_title("\n  짧은 제목  \n둘째 줄"), "짧은 제목");
+        assert_eq!(short_title(&"a".repeat(40)), "a".repeat(40));
+        assert_eq!(short_title(&"a".repeat(41)), format!("{}…", "a".repeat(40)));
+    }
+}

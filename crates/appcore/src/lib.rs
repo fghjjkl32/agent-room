@@ -6,6 +6,7 @@ pub mod dto;
 pub mod error;
 pub mod hosted;
 pub mod join;
+pub mod notify;
 pub mod queries;
 pub mod rooms;
 pub mod serve_sup;
@@ -31,6 +32,8 @@ pub struct AppConfig {
     pub net: NetCfg,
     /// Where downloaded artifacts are saved.
     pub download_dir: PathBuf,
+    /// The receiving end of the `human_needed` sender the `serve` options carry.
+    pub human_needed: Option<tokio::sync::mpsc::UnboundedReceiver<runner::HumanNeeded>>,
 }
 
 /// The app's state: hosted rooms, joins in progress, the `serve` supervisor and one member
@@ -43,6 +46,9 @@ pub struct App {
     pub serve: ServeSupervisor,
     pub download_dir: PathBuf,
     clients: Mutex<HashMap<RoomId, RoomClient>>,
+    /// Shared by successive event bridges so a notice is never shown twice.
+    decider: Arc<Mutex<notify::Decider>>,
+    human_needed: Option<notify::HumanRx>,
 }
 
 impl App {
@@ -56,6 +62,8 @@ impl App {
             serve,
             download_dir: cfg.download_dir,
             clients: Mutex::new(HashMap::new()),
+            decider: Arc::default(),
+            human_needed: cfg.human_needed.map(|rx| Arc::new(tokio::sync::Mutex::new(rx))),
         }
     }
 }
