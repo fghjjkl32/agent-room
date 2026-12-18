@@ -550,6 +550,10 @@ pub(crate) fn snapshot(
         .optional()?;
     let Some(h) = head else { return Ok(None) };
     let state = parse_ws_state(&h.state)?;
+    // An ended workspace's seq no longer moves with presence: everyone reads offline, so a
+    // rebuild (dropped cache, host restart) gives the same bytes for the same seq.
+    let nobody = HashSet::new();
+    let online = if matches!(state, WorkspaceState::Finished | WorkspaceState::Closed) { &nobody } else { online };
     let owner_id = MemberId(h.owner);
     let owner = WorkspaceMember {
         online: online.contains(&owner_id),
@@ -1159,6 +1163,7 @@ impl Store {
         &mut self,
         ws: &WorkspaceId,
         member: &MemberId,
+        by: &MemberId,
         notice: &str,
         audit: &str,
         now: i64,
@@ -1170,7 +1175,9 @@ impl Store {
         )?;
         cancel_queued_tx(&tx, ws, Some(member), now)?;
         system_tx(&tx, ws, notice, now)?;
-        Store::audit(&tx, member.as_str(), audit, ws.as_str(), now)?;
+        // Removal: the owner acts, the removed member is named in the subject.
+        let subject = if by == member { ws.to_string() } else { format!("{ws}:{member}") };
+        Store::audit(&tx, by.as_str(), audit, &subject, now)?;
         bump_seq(&tx, ws)?;
         tx.commit()?;
         Ok(())
@@ -1801,18 +1808,25 @@ fn depart(
     id: &WorkspaceId,
     row: &WorkspaceRow,
     who: &MemberId,
+    by: &MemberId,
     notice: &str,
     audit: &str,
 ) -> Result<(), ApiError> {
-    let before = {
+    let (before, seq) = {
         let mut store = state.store.lock().unwrap();
         let before = store.ws_front(id).map_err(internal)?;
         store
-            .ws_depart(id, who, notice, audit, state.now())
+            .ws_depart(id, who, by, notice, audit, state.now())
             .map_err(internal)?;
-        before
+        let seq = store.workspace_row(id).map_err(internal)?.map(|r| r.seq);
+        (before, seq)
     };
     changed(state, id)?;
+    // The one who left is no participant any more: one last event so their screen updates
+    // (and reads 404) instead of showing the old state as if live.
+    if let Some(seq) = seq {
+        state.publish(Audience::Members(vec![who.clone()]), Event::WorkspaceChanged { workspace_id: id.clone(), seq });
+    }
     announce_front(state, row, before.as_ref())
 }
 
@@ -1842,6 +1856,7 @@ pub(crate) async fn ws_remove(
         &id,
         &row,
         &target,
+        &member,
         &format!("{name} 님을 내보냈습니다."),
         "workspace_removed",
     )?;
@@ -1867,6 +1882,7 @@ pub(crate) async fn ws_leave(
         &state,
         &id,
         &row,
+        &member,
         &member,
         &format!("{name} 님이 나갔습니다."),
         "workspace_left",

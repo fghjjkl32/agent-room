@@ -1601,3 +1601,47 @@ async fn owner_resumes_paused_item() {
     assert_eq!(after.current.as_ref().map(|c| &c.id), Some(&item.id));
     assert_eq!(err(post(&fx, owner, &resume, json!({})).await).await, (409, "not_paused".into()));
 }
+
+/// An ended workspace's seq no longer moves, so its bytes must not depend on who is online:
+/// it is built with everyone offline, and a rebuild (cache dropped, host restart) gives the
+/// same bytes for the same seq.
+#[tokio::test]
+async fn ended_workspace_same_seq_same_bytes() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    ok(post(&fx, &fx.owner.token, &format!("/v1/workspaces/{id}/close"), json!({})).await).await;
+    let mut owner_ws = ws_connect(&fx.host, &fx.owner.token).await.unwrap();
+    drain(&mut owner_ws, std::time::Duration::from_millis(300)).await;
+    let before = raw(&fx, &a.token, &id).await;
+    drop(owner_ws);
+    let WsFixture { host, dir, participants, .. } = fx;
+    host.shutdown().await;
+    let host = start(dir.path()).await;
+    let c = pinned_client(host.fingerprint);
+    let r = c.get(url(&host, &format!("/v1/workspaces/{id}"))).bearer_auth(&participants[0].token).send().await.unwrap();
+    let after = r.bytes().await.unwrap().to_vec();
+    assert_eq!(String::from_utf8_lossy(&before), String::from_utf8_lossy(&after));
+}
+
+/// A removed participant's app hears one last `workspace_changed` (its next GET is 404), and the
+/// audit names the owner who removed them, with the removed member in the subject.
+#[tokio::test]
+async fn removed_member_is_told_and_audit_names_owner() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let mut a_ws = ws_connect(&fx.host, &a.token).await.unwrap();
+    drain(&mut a_ws, std::time::Duration::from_millis(300)).await;
+    ok(post(&fx, &fx.owner.token, &format!("/v1/workspaces/{id}/members/{}/remove", a.id), json!({})).await).await;
+    let events = drain(&mut a_ws, std::time::Duration::from_millis(500)).await;
+    assert!(events.iter().any(|e| matches!(e, proto::Event::WorkspaceChanged { workspace_id, .. } if *workspace_id == id)), "{events:?}");
+    assert_eq!(err(get(&fx, &a.token, &format!("/v1/workspaces/{id}")).await).await, (404, "unknown_workspace".into()));
+    let (actor, subject): (String, String) = rusqlite::Connection::open(fx.dir.path().join("host.db"))
+        .unwrap()
+        .query_row("SELECT actor, subject FROM audit WHERE action = 'workspace_removed'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    let owner = snap(&fx, &fx.owner.token, &id).await.owner.member_id;
+    assert_eq!(actor, owner.as_str());
+    assert_eq!(subject, format!("{id}:{}", a.id));
+}
