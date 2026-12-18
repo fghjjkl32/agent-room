@@ -200,7 +200,7 @@ function fixture(): State {
     serveLines: ["러너를 시작했습니다.", "로컬 MCP: http://127.0.0.1:7421/mcp"],
     found: [{ name: "모바일팀", addr: "192.168.0.23", port: 7420 }],
     unreachable: [],
-    workspaces: [workspaceFixture(picked.phase)],
+    workspaces: [{ ...workspaceFixture(picked.phase), paused: picked.paused && picked.phase === "running" }],
     viewer: picked.viewer,
     seq: 0,
   };

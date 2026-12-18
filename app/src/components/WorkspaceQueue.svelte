@@ -303,6 +303,7 @@
   .card-actions {
     display: flex;
     justify-content: flex-end;
+    gap: 8px;
     margin-top: 4px;
   }
   .pr-line {

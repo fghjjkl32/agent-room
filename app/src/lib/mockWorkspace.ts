@@ -195,10 +195,10 @@ export function derivePhase(v: WorkspaceView): WorkspacePhase {
   return v.queue.length > 0 ? "queued" : "idle";
 }
 
-/** `?ws=` and `?viewer=` of the page (defaults: idle-less `running`, owner). */
-export function pickFromQuery(search: string): { phase: WorkspacePhase; viewer: WorkspaceViewer } {
+/** `?ws=`, `?viewer=` and `?paused=1` of the page (defaults: idle-less `running`, owner, not paused). */
+export function pickFromQuery(search: string): { phase: WorkspacePhase; viewer: WorkspaceViewer; paused: boolean } {
   const q = new URLSearchParams(search);
   const ws = q.get("ws");
   const phase = WS_PHASES.find((p) => p === ws) ?? "running";
-  return { phase, viewer: q.get("viewer") === "participant" ? WS_VIEWERS.participant : WS_VIEWERS.owner };
+  return { phase, viewer: q.get("viewer") === "participant" ? WS_VIEWERS.participant : WS_VIEWERS.owner, paused: q.get("paused") === "1" };
 }

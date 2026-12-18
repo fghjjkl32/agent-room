@@ -65,6 +65,7 @@ const SHOTS = [
       themes: (phase === "running" && viewer === "owner") || (phase === "waiting_answer" && viewer === "participant") ? ["light", "dark"] : ["light"],
     })),
   ),
+  ...["owner", "participant"].map((viewer) => ({ name: `workspace-paused-${viewer}`, route: "workspace/r-web/w-payment", query: `?ws=running&viewer=${viewer}&paused=1`, themes: ["light"] })),
   { name: "workspace-running-owner-changes", route: "workspace/r-web/w-payment", query: "?ws=running&viewer=owner", action: `clickText("변경 내용");`, themes: ["light", "dark"] },
 ];
 
