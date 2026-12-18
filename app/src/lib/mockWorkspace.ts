@@ -8,7 +8,8 @@ export const WS_ID = "w-payment";
 export const WS_PATCH_ARTIFACT = "art-ws-patch";
 export const WS_QUESTION_ID = "wm-question";
 
-const T0 = Date.UTC(2026, 11, 18, 2, 0, 0);
+// Anchored on page load (whole minutes), so the running item's elapsed time reads a few minutes.
+const T0 = Math.floor((Date.now() - 22 * 60_000) / 60_000) * 60_000;
 const min = (n: number) => T0 + n * 60_000;
 
 const owner = (online: boolean): WsMemberDto => ({ memberId: "m-minji", name: "민지", role: "owner", online });

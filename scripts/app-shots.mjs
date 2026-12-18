@@ -37,7 +37,7 @@ const HELPERS = `
   };
 `;
 
-/** name, hash route, optional ?scenario=, optional in-page action. */
+/** name, hash route, optional ?scenario= or raw query, optional in-page action, optional themes. */
 const SHOTS = [
   { name: "rooms", route: "rooms" },
   { name: "rooms-empty", route: "rooms", scenario: "empty" },
@@ -56,7 +56,20 @@ const SHOTS = [
   { name: "agents", route: "agents" },
   { name: "activity", route: "activity" },
   { name: "activity-unreachable", route: "activity", scenario: "unreachable" },
+  // 공동 작업 공간: 7 phases x 2 viewers (spec §9.4). Light only, plus dark for two of them.
+  ...["idle", "queued", "running", "waiting_answer", "finishing", "finished", "closed"].flatMap((phase) =>
+    ["owner", "participant"].map((viewer) => ({
+      name: `workspace-${phase}-${viewer}`,
+      route: "workspace/r-web/w-payment",
+      query: `?ws=${phase}&viewer=${viewer}`,
+      themes: (phase === "running" && viewer === "owner") || (phase === "waiting_answer" && viewer === "participant") ? ["light", "dark"] : ["light"],
+    })),
+  ),
+  { name: "workspace-running-owner-changes", route: "workspace/r-web/w-payment", query: "?ws=running&viewer=owner", action: `clickText("변경 내용");`, themes: ["light", "dark"] },
 ];
+
+/** `APP_SHOTS_ONLY=workspace-` keeps the shots whose name starts with it. */
+const ONLY = process.env.APP_SHOTS_ONLY ?? "";
 
 async function waitFor(url, tries = 100) {
   for (let i = 0; i < tries; i++) {
@@ -77,6 +90,8 @@ class Cdp {
     this.id = 0;
     this.pending = new Map();
     this.events = new Map();
+    /** Uncaught page errors since the last check. */
+    this.exceptions = [];
     ws.addEventListener("message", (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.id && this.pending.has(msg.id)) {
@@ -84,6 +99,9 @@ class Cdp {
         this.pending.delete(msg.id);
         if (msg.error) fail(new Error(msg.error.message));
         else ok(msg.result);
+      } else if (msg.method === "Runtime.exceptionThrown") {
+        const d = msg.params.exceptionDetails;
+        this.exceptions.push(d.exception?.description ?? d.text);
       } else if (msg.method && this.events.has(msg.method)) {
         this.events.get(msg.method)();
         this.events.delete(msg.method);
@@ -135,9 +153,11 @@ async function main() {
     for (const theme of ["light", "dark"]) {
       await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
       for (const shot of SHOTS) {
-        const query = shot.scenario ? `?scenario=${shot.scenario}` : "";
+        if (!shot.name.startsWith(ONLY) || !(shot.themes ?? ["light", "dark"]).includes(theme)) continue;
+        const query = shot.query ?? (shot.scenario ? `?scenario=${shot.scenario}` : "");
         // A fresh load per shot, so the mock starts from its fixture every time.
         await cdp.send("Page.navigate", { url: "about:blank" });
+        cdp.exceptions = [];
         const loaded = cdp.once("Page.loadEventFired");
         await cdp.send("Page.navigate", { url: `http://localhost:${PORT}/${query}#${shot.route}` });
         await loaded;
@@ -147,6 +167,7 @@ async function main() {
           if (r.exceptionDetails) throw new Error(`${shot.name}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
           await sleep(800);
         }
+        if (cdp.exceptions.length > 0) throw new Error(`${shot.name}: page error: ${cdp.exceptions.join("; ")}`);
         const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
         const file = join(OUT, `${shot.name}-${theme}.png`);
         writeFileSync(file, Buffer.from(data, "base64"));

@@ -25,3 +25,38 @@ export function isOpenPhase(phase: WorkspacePhase): boolean {
 }
 
 export const NO_CODE_CAPABILITY = "코드 작업을 등록해야 만들 수 있습니다.";
+
+export type DiffLineKind = "hunk" | "add" | "del" | "ctx";
+export interface DiffFile {
+  path: string;
+  lines: { kind: DiffLineKind; text: string }[];
+}
+
+/** A unified patch split by file: each file's hunks, with `+`/`-` lines marked (headers dropped). */
+export function splitPatch(text: string): DiffFile[] {
+  const files: DiffFile[] = [];
+  let cur: DiffFile | null = null;
+  let inHunk = false;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      const m = / b\/(.+)$/.exec(line);
+      cur = { path: m ? m[1] : line.slice(11), lines: [] };
+      files.push(cur);
+      inHunk = false;
+      continue;
+    }
+    if (!cur) continue;
+    if (!inHunk && line.startsWith("+++ ")) {
+      // A deleted file's new side is /dev/null: keep the path from the `diff --git` line.
+      if (line !== "+++ /dev/null") cur.path = line.slice(4).replace(/^b\//, "");
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      cur.lines.push({ kind: "hunk", text: line });
+    } else if (inHunk && line.startsWith("+")) cur.lines.push({ kind: "add", text: line });
+    else if (inHunk && line.startsWith("-")) cur.lines.push({ kind: "del", text: line });
+    else if (inHunk && line.startsWith(" ")) cur.lines.push({ kind: "ctx", text: line });
+  }
+  return files;
+}

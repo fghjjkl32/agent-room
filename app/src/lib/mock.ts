@@ -339,7 +339,7 @@ function workspaceCommand(cmd: string, args: Record<string, unknown>): unknown {
   const mine = state.viewer;
   switch (cmd) {
     case "workspace_detail":
-      return { view: w, viewer: mine };
+      return structuredClone({ view: w, viewer: mine });
     case "workspace_request": {
       const body = str(args, "body").trim();
       if (!body) fail("요청 내용을 적어 주세요.");

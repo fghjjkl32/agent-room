@@ -8,6 +8,7 @@
   import RoomDetail from "./screens/RoomDetail.svelte";
   import RoomList from "./screens/RoomList.svelte";
   import Thread from "./screens/Thread.svelte";
+  import Workspace from "./screens/Workspace.svelte";
   import { ipc, onEvent } from "./lib/ipc";
   import { navigate, route } from "./lib/router";
   import type { RoomSummary } from "./lib/types";
@@ -36,7 +37,7 @@
 <div class="shell">
   <Sidebar {rooms} current={$route} />
   <main>
-    <div class="content">
+    <div class="content" class:wide={$route.name === "workspace"}>
       {#if $route.name === "rooms"}
         <RoomList />
       {:else if $route.name === "createRoom"}
@@ -47,6 +48,8 @@
         {#key $route.roomId}<RoomDetail roomId={$route.roomId} />{/key}
       {:else if $route.name === "thread"}
         <Thread roomId={$route.roomId} taskId={$route.taskId} />
+      {:else if $route.name === "workspace"}
+        <Workspace roomId={$route.roomId} workspaceId={$route.workspaceId} />
       {:else if $route.name === "agents"}
         <Agents />
       {:else if $route.name === "activity"}
@@ -72,5 +75,11 @@
   .content {
     max-width: 720px;
     padding: var(--space-5) var(--space-6) var(--space-6);
+  }
+  /* The shared workspace uses the whole window: two columns that scroll on their own. */
+  .content.wide {
+    max-width: none;
+    height: 100%;
+    padding: var(--space-4) var(--space-5);
   }
 </style>

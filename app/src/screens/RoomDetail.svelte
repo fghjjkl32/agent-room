@@ -422,6 +422,13 @@
   .state.paused {
     color: var(--warn);
   }
+  .state.running {
+    color: var(--accent);
+  }
+  .state.waiting_answer {
+    color: var(--warn);
+    font-weight: 600;
+  }
   .create {
     margin-top: var(--space-2);
   }

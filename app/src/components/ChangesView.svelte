@@ -3,21 +3,51 @@
   import Notice from "./Notice.svelte";
   import ThreadIcon from "./ThreadIcon.svelte";
   import { ipc, toAppError } from "../lib/ipc";
-  import { parseChanges, splitPath, type FileStatus } from "../lib/threadText";
-  import type { ChangesDto, TaskState } from "../lib/types";
+  import { parseChanges, splitPath, type FileStatus, type ParsedChanges } from "../lib/threadText";
+  import type { ChangesDto, TaskState, WsChangesDto } from "../lib/types";
 
   // What the AI changed: files with line counts, commits, the PR, a notice for uncommitted work
-  // and the full diff as a download.
+  // and the full diff as a download. A shared workspace passes `ws` instead: its file list and
+  // commits come structured, a file can be picked (`onpick`) and the diff is shown, not downloaded.
   let {
     roomId,
-    changes,
-    taskKind,
-    taskState,
+    changes = null,
+    taskKind = "code",
+    taskState = "claimed",
     prLink = null,
-  }: { roomId: string; changes: ChangesDto | null; taskKind: string; taskState: TaskState; prLink?: string | null } = $props();
+    ws,
+    picked = null,
+    onpick,
+  }: {
+    roomId: string;
+    changes?: ChangesDto | null;
+    taskKind?: string;
+    taskState?: TaskState;
+    prLink?: string | null;
+    ws?: WsChangesDto | null;
+    picked?: string | null;
+    onpick?: (path: string) => void;
+  } = $props();
 
-  const parsed = $derived(changes ? parseChanges(changes.summary) : null);
-  const uncommitted = $derived(parsed !== null && parsed.commitCount === null);
+  const wsStatus: Record<WsChangesDto["files"][number]["status"], FileStatus> = { added: "추가", modified: "수정", deleted: "삭제", renamed: "이름 변경" };
+
+  function fromWs(w: WsChangesDto): ParsedChanges {
+    return {
+      fileCount: w.files.length + w.filesOmitted,
+      added: w.totalAdded,
+      removed: w.totalRemoved,
+      commitCount: w.commits.length,
+      files: w.files.map((f) => ({ status: wsStatus[f.status], path: f.path, lines: f.added === null || f.removed === null ? null : [f.added, f.removed] })),
+      moreFiles: w.filesOmitted,
+      commits: w.commits.map((c) => ({ hash: c.sha, subject: c.subject })),
+      moreCommits: 0,
+      notes: w.patchError ? [`diff 를 올리지 못했습니다: ${w.patchError}`] : [],
+    };
+  }
+
+  const isWs = $derived(ws !== undefined);
+  const parsed = $derived(ws ? fromWs(ws) : changes ? parseChanges(changes.summary) : null);
+  const uncommitted = $derived(!isWs && parsed !== null && parsed.commitCount === null);
 
   let saving = $state(false);
   let saved: string | null = $state(null);
@@ -58,7 +88,9 @@
   }
 
   const emptyText = $derived(
-    taskKind === "lending"
+    isWs
+      ? "요청을 처리해 코드가 바뀌면 바뀐 파일과 커밋이 여기에 정리됩니다."
+      : taskKind === "lending"
       ? "빌려주기 작업은 코드를 바꾸지 않아 변경 내용이 없습니다."
       : taskState === "done" || taskState === "failed"
         ? "이 작업에서 바뀐 코드가 없습니다."
@@ -66,7 +98,7 @@
   );
 </script>
 
-{#if !changes}
+{#if !changes && !ws}
   <div class="group"><p class="row muted">{emptyText}</p></div>
 {:else}
   {#if parsed}
@@ -93,7 +125,13 @@
           {@const [dir, base] = splitPath(f.path)}
           <li class="row file">
             <span class="status {statusClass[f.status]}">{f.status}</span>
-            <code class="path"><span class="dir">{dir}</span><span class="base">{base}</span></code>
+            {#if onpick}
+              <button type="button" class="path pick" aria-pressed={picked === f.path} onclick={() => onpick(f.path)}>
+                <code><span class="dir">{dir}</span><span class="base">{base}</span></code>
+              </button>
+            {:else}
+              <code class="path"><span class="dir">{dir}</span><span class="base">{base}</span></code>
+            {/if}
             {#if f.lines}
               <span class="counts"><span class="add">+{f.lines[0]}</span> <span class="del">−{f.lines[1]}</span></span>
               <span class="bar" aria-hidden="true">{#each bar(f.lines) as c, i (i)}<span class="cell {c}"></span>{/each}</span>
@@ -121,7 +159,7 @@
         </ul>
       </section>
     {/if}
-  {:else}
+  {:else if changes}
     <pre class="raw">{changes.summary}</pre>
   {/if}
 
@@ -138,6 +176,7 @@
     </section>
   {/if}
 
+  {#if changes}
   <section aria-labelledby="diff-title">
     <h3 class="section-title" id="diff-title">전체 diff</h3>
     <div class="group">
@@ -155,6 +194,7 @@
     </div>
     {#if saveError}<div class="err"><Notice tone="error" text={saveError} /></div>{/if}
   </section>
+  {/if}
 {/if}
 
 <style>
@@ -246,6 +286,26 @@
   }
   .dir {
     color: var(--text-secondary);
+  }
+  .pick {
+    padding: 2px 6px;
+    margin: -2px -6px;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: inherit;
+    text-align: left;
+    cursor: default;
+  }
+  .pick:hover {
+    background: var(--bg-hover);
+  }
+  .pick[aria-pressed="true"] {
+    background: var(--accent-soft);
+  }
+  .pick[aria-pressed="true"] .base {
+    color: var(--accent);
+    font-weight: 600;
   }
   .counts {
     flex: none;
