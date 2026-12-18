@@ -19,6 +19,6 @@ pub use exec::{
 pub use git::{default_branch, detect_host, GitHost};
 pub use lending::{can_accept, LendingUsage};
 pub use pr::{open_pr, ApiBases, CredsSource, HostCreds, HostKind, KeychainCreds, PrPostRun, StaticCreds, MISSING_CREDS_MESSAGE};
-pub use prompt::{build_prompt, OUT_DIR};
+pub use prompt::{build_prompt, IN_DIR, OUT_DIR};
 pub use worklog::{final_message, parse_events, parse_line, redact};
 pub use worktree::Worktree;

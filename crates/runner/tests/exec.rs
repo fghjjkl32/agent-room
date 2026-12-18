@@ -485,6 +485,49 @@ async fn runner_session_is_registered_for_the_run_only() {
 }
 
 #[tokio::test]
+async fn runner_download_lands_in_workdir_and_is_not_committed() {
+    let e = env("custom").await;
+    let registry = Arc::new(RoomRegistry::new("unused-user-token").with_download_dir(e.home.join("user-downloads")));
+    registry.add_room("테스트방", e.client.clone());
+    let m = mcp::serve_mcp(registry.clone(), 0).await.unwrap();
+    let mut ctx = e.ctx();
+    ctx.registry = registry.clone();
+    ctx.mcp_url = m.url();
+
+    let src = e.home.parent().unwrap().join("spec.txt");
+    std::fs::write(&src, "첨부 명세\n").unwrap();
+    let art = e.client.upload_artifact_file(None, &src).await.unwrap();
+    let id = e
+        .client
+        .create_task(&NewTask {
+            from_agent: e.requester.clone(),
+            target: Target::Capability(CAP.into()),
+            kind: "code".into(),
+            body: "DOWNLOAD the spec".into(),
+            autonomy: None,
+            attachments: vec![art],
+        })
+        .await
+        .unwrap();
+    let task = e.client.task(&id).await.unwrap();
+    let RunOutcome::Finished(r) = run_task(&e.cap(CAP), &task, &e.client, &ctx).await.unwrap() else { panic!() };
+    assert_eq!(r.state, TaskState::Done, "{}", r.result);
+    let wt = r.worktree.unwrap();
+    let in_dir = wt.workdir.join(IN_DIR);
+    let resp = std::fs::read_to_string(wt.workdir.join("agent-room-out/download.json")).unwrap();
+    assert!(resp.contains(&in_dir.join("spec.txt").display().to_string()), "{resp}");
+    assert_eq!(std::fs::read_to_string(in_dir.join("spec.txt")).unwrap(), "첨부 명세\n");
+    assert_eq!(std::fs::read_to_string(wt.workdir.join("agent-room-out/downloaded.txt")).unwrap(), "첨부 명세\n");
+    assert!(!e.home.join("user-downloads").exists(), "runner downloads never go to the user folder");
+    // agent-room-in/ is git-excluded: the worktree stays clean.
+    assert_eq!(git(&wt.path, &["status", "--porcelain"]), "");
+    let exclude = git(&wt.path, &["rev-parse", "--git-path", "info/exclude"]);
+    let exclude = if Path::new(exclude.trim()).is_absolute() { PathBuf::from(exclude.trim()) } else { wt.path.join(exclude.trim()) };
+    assert!(std::fs::read_to_string(exclude).unwrap().lines().any(|l| l == "agent-room-in/"));
+    m.shutdown().await;
+}
+
+#[tokio::test]
 async fn heartbeat_keeps_lease_and_lost_lease_stops_the_run() {
     let clock = Arc::new(ManualClock::starting_now());
     let e = env_full("custom", &[], Some(clock.clone())).await;
@@ -547,6 +590,8 @@ fn claude_command_denies_secret_paths() {
             "'Edit(//Users/me/.agent-room/mcp-token)'",
             "'Read(//Users/me/.agent-room/runs/**)'",
             "'Read(//Users/me/.agent-room/rooms.json)'",
+            "'Read(//Users/me/.agent-room/host/**)'",
+            "'Edit(//Users/me/.agent-room/host/**)'",
             "'Read(~/.claude.json)'",
             "'Edit(~/.claude.json)'",
             "'Read(~/.claude/**)'",

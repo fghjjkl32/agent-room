@@ -12,6 +12,9 @@
 #   BACKGROUND leave `sleep 30` running in the background holding stdout (pid in bg.pid)
 #   ANSWER_OK / ANSWER_UNSURE / ANSWER_SILENT  (requester-side answer runs) call the MCP `reply`
 #           tool over curl: a normal answer, an answer with needs_human=true, or no reply at all
+#   DOWNLOAD (task runs) call `download_artifact` for the first attachment id in the prompt, write
+#           the tool response to agent-room-out/download.json and copy what landed in
+#           agent-room-in/ to agent-room-out/downloaded.txt
 #   QUESTION_FIRST  (task runs only: prompt header "# Agent Room 요청") post a Question via `reply`
 #           whose text carries ANSWER_OK (so the requester's auto-answer run, which runs this same
 #           script, answers it), poll `get_thread` until an Answer arrives (60 s max), then commit
@@ -96,6 +99,13 @@ if grep -q QUESTION_FIRST "$prompt_file" && printf '%s' "$first" | grep -q '^# A
   tool_use Write "{\"file_path\":\"$(json_escape "$PWD/birth-year.txt")\",\"content\":\"birthYear\"}"
   git add birth-year.txt
   git -c user.name="fake agent" -c user.email=fake@example.com -c commit.gpgsign=false commit -q --no-verify -m "fake: add birthYear"
+fi
+
+if grep -q DOWNLOAD "$prompt_file"; then
+  room=$(sed -n 's/.*방 id \([0-9A-Za-z_-]*\),.*/\1/p' "$prompt_file" | head -n 1)
+  art=$(sed -n 's/^첨부 파일 id: \([0-9A-Za-z_-]*\).*/\1/p' "$prompt_file" | head -n 1)
+  mcp_call download_artifact "{\"room\":\"$room\",\"artifact_id\":\"$art\"}" > agent-room-out/download.json
+  cat agent-room-in/* > agent-room-out/downloaded.txt 2>/dev/null
 fi
 
 if grep -q SESSION "$prompt_file"; then

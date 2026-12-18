@@ -4,7 +4,7 @@
 
 use crate::config::{repo_of, AgentCfg, CapabilityCfg, CapabilityKind};
 use crate::lending::LendingUsage;
-use crate::prompt::{build_prompt, OUT_DIR};
+use crate::prompt::{build_prompt, IN_DIR, OUT_DIR};
 use crate::worklog::{final_message, parse_line, redact, reported_error};
 use crate::worktree::{self, Worktree};
 use anyhow::{anyhow, Context, Result};
@@ -49,11 +49,13 @@ const CLAUDE_GIT_TOOLS: &str = r#"--allowedTools "Bash(git add:*)" "Bash(git com
 /// `//abs/path` is absolute, `~/path` is home-relative, and `Edit(...)` rules cover every
 /// file-editing tool (Write, NotebookEdit), `Read(...)` covers Grep/Glob best-effort.
 /// The whole agent-room home cannot be denied: the task's own worktree lives under
-/// `<home>/worktrees/`, and deny always beats allow. So the secret-bearing entries are listed.
+/// `<home>/worktrees/`, and deny always beats allow. So the secret-bearing entries are listed
+/// (`host/**`: the room host's TLS private key, database and stored artifacts). The home must be
+/// absolute for these rules to match (the CLI makes `--home` absolute at startup).
 pub fn claude_deny_rules(agent_room_home: &Path) -> Vec<String> {
     let home = agent_room_home.display().to_string();
     let home = home.trim_end_matches('/');
-    let mut paths: Vec<String> = ["mcp-token", "rooms.json", "runner.toml", "lending-usage.json", "tokens/**", "runs/**"]
+    let mut paths: Vec<String> = ["mcp-token", "rooms.json", "runner.toml", "lending-usage.json", "tokens/**", "runs/**", "host/**"]
         .iter()
         .map(|p| format!("/{home}/{p}"))
         .collect();
@@ -458,17 +460,21 @@ async fn execute(
         dir
     };
     let out_dir = run_dir.join(OUT_DIR);
+    let in_dir = run_dir.join(IN_DIR);
     if lending {
-        // The lending folder is reused: start each task with an empty output folder.
+        // The lending folder is reused: start each task with empty output and download folders.
         let _ = std::fs::remove_dir_all(&out_dir);
+        let _ = std::fs::remove_dir_all(&in_dir);
     }
     std::fs::create_dir_all(&out_dir)?;
+    std::fs::create_dir_all(&in_dir)?;
 
     let prompt = build_prompt(task, task.autonomy.min(cap.autonomy), &run_dir, lending);
     let prompt_file = files.0.join("prompt.md");
     write_private(&prompt_file, &prompt)?;
 
-    let secret = ctx.registry.register_runner_session_as(&task.id, RunnerSide::Claimer);
+    // Downloads land inside the workdir (`agent-room-in/`, git-excluded), where the AI may read.
+    let secret = ctx.registry.register_runner_session_in(&task.id, RunnerSide::Claimer, Some(in_dir.clone()));
     let _session = SessionGuard { registry: &ctx.registry, secret: secret.clone() };
     let session = runner_session_header(&task.id, &secret);
     let mcp_config = files.0.join("mcp.json");

@@ -161,7 +161,9 @@ async fn run_answer_ai(cfg: &AnswerCfg, task: &TaskView, thread: &[Message], cli
     let prompt_file = files.0.join("prompt.md");
     write_private(&prompt_file, &build_answer_prompt(task, thread, client.room_id().as_str()))?;
 
-    let secret = cfg.registry.register_runner_session_as(&task.id, RunnerSide::Requester);
+    let in_dir = scratch.0.join(crate::prompt::IN_DIR);
+    std::fs::create_dir_all(&in_dir).with_context(|| format!("{} 를 만들지 못했습니다", in_dir.display()))?;
+    let secret = cfg.registry.register_runner_session_in(&task.id, RunnerSide::Requester, Some(in_dir));
     let _session = SessionGuard { registry: &cfg.registry, secret: secret.clone() };
     let session = runner_session_header(&task.id, &secret);
     let mcp_config = files.0.join("mcp.json");

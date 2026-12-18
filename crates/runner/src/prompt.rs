@@ -5,6 +5,9 @@ use std::path::Path;
 
 /// Folder (inside the run folder) whose files are uploaded as the task's artifacts.
 pub const OUT_DIR: &str = "agent-room-out";
+/// Folder (inside the run folder) where the run's `download_artifact` saves files, so the AI can
+/// read them without leaving its workdir. Never committed.
+pub const IN_DIR: &str = "agent-room-in";
 
 fn autonomy_text(a: Autonomy) -> &'static str {
     match a {
@@ -43,7 +46,7 @@ pub fn build_prompt(task: &TaskView, autonomy: Autonomy, workdir: &Path, lending
     p.push_str(&format!("## 요청 내용 (종류: {})\n", task.kind));
     if !task.attachments.is_empty() {
         let ids = task.attachments.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ");
-        p.push_str(&format!("첨부 파일 id: {ids} (`download_artifact` 로 받을 수 있습니다)\n"));
+        p.push_str(&format!("첨부 파일 id: {ids} (`download_artifact` 로 받으면 {dir}/{IN_DIR}/ 에 저장됩니다)\n"));
     }
     p.push_str("<<<요청\n");
     p.push_str(&task.body);

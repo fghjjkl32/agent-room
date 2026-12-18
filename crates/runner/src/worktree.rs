@@ -36,7 +36,7 @@ pub fn branch_name(task: &TaskId) -> String {
 }
 
 /// Creates the task's worktree from `source`'s `HEAD` (replacing a stale one for the same task),
-/// and keeps `agent-room-out/` out of git.
+/// and keeps `agent-room-out/` and `agent-room-in/` out of git.
 pub fn create(source: &Path, home: &Path, task: &TaskId) -> Result<Worktree> {
     if !proto::is_safe_id(task.as_str()) {
         bail!("작업 id '{task}' 가 올바르지 않습니다");
@@ -57,31 +57,38 @@ pub fn create(source: &Path, home: &Path, task: &TaskId) -> Result<Worktree> {
     let _ = git(source, &["branch", "-D", &branch]);
     let prefix = git(source, &["rev-parse", "--show-prefix"])?;
     git(source, &["worktree", "add", "--quiet", "-b", &branch, path_s, &base])?;
-    exclude_out_dir(&path)?;
+    exclude_run_dirs(&path)?;
     let workdir = if prefix.is_empty() { path.clone() } else { path.join(&prefix) };
     std::fs::create_dir_all(&workdir).with_context(|| format!("{} 를 만들지 못했습니다", workdir.display()))?;
     Ok(Worktree { path, branch, base, source: source.to_path_buf(), workdir })
 }
 
-/// Adds `agent-room-out/` (any depth) to the repo's `info/exclude` (shared by all worktrees of the repo, so
-/// the owner's checkout also ignores that folder; nothing in any working tree changes).
-fn exclude_out_dir(worktree: &Path) -> Result<()> {
+/// Adds `agent-room-out/` and `agent-room-in/` (any depth) to the repo's `info/exclude` (shared by
+/// all worktrees of the repo, so the owner's checkout also ignores those folders; nothing in any
+/// working tree changes).
+fn exclude_run_dirs(worktree: &Path) -> Result<()> {
     let rel = git(worktree, &["rev-parse", "--git-path", "info/exclude"])?;
     let file = if Path::new(&rel).is_absolute() { PathBuf::from(rel) } else { worktree.join(rel) };
-    let line = format!("{}/", crate::prompt::OUT_DIR);
     let current = std::fs::read_to_string(&file).unwrap_or_default();
-    if current.lines().any(|l| l.trim() == line) {
+    let missing: Vec<String> = [crate::prompt::OUT_DIR, crate::prompt::IN_DIR]
+        .iter()
+        .map(|d| format!("{d}/"))
+        .filter(|line| !current.lines().any(|l| l.trim() == line))
+        .collect();
+    if missing.is_empty() {
         return Ok(());
     }
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let mut text = current;
-    if !text.is_empty() && !text.ends_with('\n') {
+    for line in missing {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&line);
         text.push('\n');
     }
-    text.push_str(&line);
-    text.push('\n');
     std::fs::write(&file, text).with_context(|| format!("{} 를 쓰지 못했습니다", file.display()))
 }
 
