@@ -629,3 +629,42 @@ async fn serve_finishes_pending_on_startup() {
     served.shutdown().await;
     r.h.shutdown().await;
 }
+
+/// The app stopped after an item ended but before its changes were reported: the next serve
+/// reports them first (the host's `head` would otherwise lose that commit), then builds the next
+/// item on top of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_reports_missing_changes_after_restart() {
+    let r = WsRoom::new().await;
+    let served = r.serve().await;
+    let ws = r.create().await;
+    served.shutdown().await;
+
+    // What a run that died just before its report leaves: a done item, its commit in the
+    // workspace worktree, no change report on the host.
+    let first = r.app.workspace_request(&ws, "첫째").await.unwrap();
+    let agent = r.web.agents().await.unwrap().into_iter().find(|a| a.name == "web-agent").unwrap().id;
+    let lease = r.web.claim(&first.id, &agent).await.unwrap().lease_id;
+    let wt = runner::worktree::open_workspace(&r.repo, r.web_home.path(), &ws, None).unwrap();
+    r.web.workspace_set_base(&ws, &wt.base).await.unwrap();
+    std::fs::write(wt.workdir.join("first.txt"), "first\n").unwrap();
+    git(&wt.workdir, &["add", "first.txt"]);
+    git(&wt.workdir, &["commit", "-q", "-m", "agent-room: 첫째"]);
+    let first_commit = git(&wt.workdir, &["rev-parse", "HEAD"]).trim().to_string();
+    r.web.finish(&first.id, TaskState::Done, "끝", &lease).await.unwrap();
+    let second = r.design.workspace_request(&ws, "둘째\nTOUCH second.txt").await.unwrap();
+    assert!(r.app.workspace(&ws).await.unwrap().changes.is_none());
+
+    let served = r.serve().await;
+    let s = r.wait_snap("second item done and reported", &ws, |s| s.changes.as_ref().is_some_and(|c| c.after_item == second.id)).await;
+    let log = git(&r.repo, &["log", "--format=%s", &format!("{}..agent-room/ws-{ws}", wt.base)]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), vec!["agent-room: 둘째", "agent-room: 첫째"], "{log}");
+    let parent = git(&r.repo, &["rev-parse", &format!("agent-room/ws-{ws}~1")]);
+    assert_eq!(parent.trim(), first_commit);
+    assert_eq!(s.changes.as_ref().map(|c| c.commits.len()), Some(2), "{:#?}", s.changes);
+    let held = r.lines.lock().unwrap().iter().filter(|l| l.contains("변경 내용을 방 서버에 알리지 못했습니다")).count();
+    assert_eq!(held, 1, "said once per hold: {:#?}", r.lines.lock().unwrap());
+
+    served.shutdown().await;
+    r.h.shutdown().await;
+}

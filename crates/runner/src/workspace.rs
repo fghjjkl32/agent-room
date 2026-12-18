@@ -17,7 +17,7 @@ use crate::worktree::{self, Worktree};
 use anyhow::{anyhow, bail, Context, Result};
 use member::RoomClient;
 use proto::{
-    MemberId, TaskState, TaskView, WorkspaceFinished, WorkspaceId, WorkspaceItem,
+    MemberId, TaskId, TaskState, TaskView, WorkspaceFinished, WorkspaceId, WorkspaceItem,
     WorkspaceSnapshot, WorkspaceState,
 };
 use std::path::Path;
@@ -232,7 +232,7 @@ pub async fn run_workspace_item(
     // 8. Report the workspace's cumulative changes after a done item.
     if reported && state == TaskState::Done {
         if let Some(wt) = &worktree {
-            report_changes(client, ctx, &ws, task, wt).await?;
+            report_changes(client, ctx, &ws, &task.id, wt).await?;
         }
     }
     Ok(RunOutcome::Finished(RunReport {
@@ -287,11 +287,13 @@ async fn undo(wt: Option<&Worktree>, head: &str) {
 
 /// Collects the changes against the workspace base, uploads the patch against the item and
 /// reports them with `finish`'s retry rule. A newer report already stored (`stale_report`) is fine.
-async fn report_changes(
+/// `serve` calls it again for an item whose report failed or never happened (the app stopped
+/// between the item's end and its report). Errors start with [`REPORT_FAILED`].
+pub async fn report_changes(
     client: &RoomClient,
     ctx: &RunContext,
     ws: &WorkspaceId,
-    task: &TaskView,
+    item: &TaskId,
     wt: &Worktree,
 ) -> Result<()> {
     let w = wt.clone();
@@ -308,8 +310,8 @@ async fn report_changes(
             let (bytes, truncated) = changes::patch_bytes(&c.patch);
             match client
                 .upload_artifact(
-                    Some(&task.id),
-                    &changes::workspace_patch_file_name(ws, &task.id),
+                    Some(item),
+                    &changes::workspace_patch_file_name(ws, item),
                     bytes,
                 )
                 .await
@@ -320,7 +322,7 @@ async fn report_changes(
         }
         None => PatchRef::Failed(String::new()),
     };
-    let mut report = changes::to_workspace_changes(c.as_ref(), &head, &patch, &task.id, now_ms());
+    let mut report = changes::to_workspace_changes(c.as_ref(), &head, &patch, item, now_ms());
     if c.is_none() {
         report.patch_error = None;
     }

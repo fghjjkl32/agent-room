@@ -8,7 +8,7 @@ use futures_util::StreamExt;
 use mcp::{load_or_create_mcp_token, serve_mcp, McpHandle, RoomRegistry};
 use member::{load_saved_rooms, EventItem, EventOptions, FileTokenStore, IfaceAddr, KeychainTokenStore, RoomClient, TokenStore};
 use proto::{AgentId, AnsweredBy, Event, Message, MsgKind, TaskId, TaskState, TaskView, Target, WorklogEntry, WorklogKind, WorkspaceId, WorkspacePhase, WorkspaceSnapshot, WorkspaceState};
-use runner::workspace::{discard_workspace, finish_workspace, run_workspace_item, REPORT_FAILED};
+use runner::workspace::{discard_workspace, finish_workspace, report_changes, run_workspace_item, REPORT_FAILED};
 use runner::{
     handle_event, run_task, AgentCfg, AnswerCfg, AnswerTracker, ApiBases, CapabilityCfg, CapabilityKind, CredsSource, HumanNeeded, PrPostRun, RunContext,
     RunOutcome, RunnerConfig, sweep_lending_dirs,
@@ -460,9 +460,10 @@ type BoxFut = Pin<Box<dyn Future<Output = ()> + Send>>;
 struct WsState {
     /// Heartbeat wake of the item running now, per workspace.
     wakes: HashMap<WorkspaceId, Arc<tokio::sync::Notify>>,
-    /// Workspaces whose last change report failed: no item is taken until it is reported (a reset
-    /// to the host's older `head` would lose the item's commit). Holds what the report needs.
-    held: HashMap<WorkspaceId, (CapabilityCfg, TaskId)>,
+    /// Workspaces whose last done item's changes are not reported (the report failed, or the app
+    /// stopped before it): no item is taken until they are (a reset to the host's older `head`
+    /// would lose the item's commit). Holds that item.
+    held: HashMap<WorkspaceId, TaskId>,
     /// Workspaces being looked at right now (one job each at a time). `true`: something changed
     /// meanwhile, so look again when done.
     busy: HashMap<WorkspaceId, bool>,
@@ -732,7 +733,8 @@ impl Room {
             }
             Event::WorkspaceChanged { workspace_id, .. } => {
                 // A stop sends no task event: wake the running item's heartbeat, whose next beat
-                // then answers `stale_lease` (spec R18).
+                // then answers `stale_lease` (spec R18). This fires on every change of a workspace
+                // whose item runs here (chat, worklog, queue), which only makes a beat early.
                 let running = {
                     let ws = self.workspaces.lock().unwrap();
                     if let Some(wake) = ws.wakes.get(&workspace_id) {
@@ -794,7 +796,7 @@ impl Room {
 
     /// [`Room::pick`], and for a shared-workspace item the capability the workspace was made on
     /// (spec §6.4). A workspace whose last change report failed takes no item.
-    async fn pick_task(&self, task: &TaskView) -> Option<Picked> {
+    async fn pick_task(self: &Arc<Self>, task: &TaskView) -> Option<Picked> {
         let Some(ws) = &task.workspace_id else {
             return self.pick(task).map(|(a, c, id)| (a, c, id, None));
         };
@@ -802,6 +804,11 @@ impl Room {
             return None;
         }
         let snap = self.client.workspace(ws).await.ok()?;
+        if let Some(item) = self.unreported(&snap) {
+            self.hold(ws, item, None);
+            self.spawn(self.clone().check_boxed(ws.clone()));
+            return None;
+        }
         let (agent, cap, id) = self.workspace_cap(&snap)?;
         if self.cfg.is_disabled(&agent.name, &cap.name) {
             if self.workspaces.lock().unwrap().told_off.insert(ws.clone()) {
@@ -850,9 +857,7 @@ impl Room {
             Err(e) => {
                 let msg = format!("{e:#}");
                 if msg.starts_with(REPORT_FAILED) {
-                    let held = (cap.clone(), task.id.clone());
-                    self.workspaces.lock().unwrap().held.insert(ws.clone(), held);
-                    self.say(&format!("{msg} 이 공동 작업 공간의 다음 요청은 변경 내용을 알린 뒤에 가져옵니다."));
+                    self.hold(&ws, task.id.clone(), Some(&msg));
                 } else {
                     self.say(&format!("공동 작업 공간 항목 {} 처리 중 오류: {msg}", task.id));
                 }
@@ -873,7 +878,9 @@ impl Room {
             let todo = match w.phase {
                 WorkspacePhase::Finishing => true,
                 WorkspacePhase::Closed | WorkspacePhase::Finished => leftover,
-                _ => self.workspaces.lock().unwrap().held.contains_key(&w.id),
+                // An open one with a worktree here may have a done item whose report never
+                // happened (the app stopped between the item's end and its report).
+                _ => leftover || self.workspaces.lock().unwrap().held.contains_key(&w.id),
             };
             if todo {
                 self.clone().check_workspace(w.id).await;
@@ -881,14 +888,14 @@ impl Room {
         }
     }
 
-    /// Looks at one workspace (spec §6.4): reports held changes, finishes it when it is mine and
-    /// `finishing`, removes its worktree and branch when `closed` (worktree only when `finished`).
-    /// One job per workspace at a time; a change seen meanwhile makes the job look again.
     /// [`Room::check_workspace`] as a named future type (it and the rescan spawn each other).
     fn check_boxed(self: Arc<Self>, ws: WorkspaceId) -> BoxFut {
         Box::pin(async move { self.check_workspace(ws).await })
     }
 
+    /// Looks at one workspace (spec §6.4): reports held changes, finishes it when it is mine and
+    /// `finishing`, removes its worktree and branch when `closed` (worktree only when `finished`).
+    /// One job per workspace at a time; a change seen meanwhile makes the job look again.
     async fn check_workspace(self: Arc<Self>, ws: WorkspaceId) {
         {
             let mut st = self.workspaces.lock().unwrap();
@@ -919,12 +926,21 @@ impl Room {
             self.workspaces.lock().unwrap().not_mine.insert(ws.clone());
             return;
         }
-        let held = self.workspaces.lock().unwrap().held.get(ws).cloned();
-        if held.is_some() && snap.state != WorkspaceState::Open {
+        let mut held = self.workspaces.lock().unwrap().held.get(ws).cloned();
+        if held.is_none() {
+            if let Some(item) = self.unreported(&snap) {
+                self.hold(ws, item.clone(), None);
+                held = Some(item);
+            }
+        }
+        if let (Some(item), false) = (&held, snap.state == WorkspaceState::Open) {
             // The host takes change reports only while the workspace is open.
             self.workspaces.lock().unwrap().held.remove(ws);
-        } else if let Some(held) = held {
-            if !self.retry_report(&snap, held).await {
+            if snap.state == WorkspaceState::Finishing {
+                self.say(&format!("{REPORT_FAILED}: 공동 작업 공간 '{}' 이 마무리 중이라 항목 {item} 의 변경 내용을 더는 알릴 수 없습니다. 그 항목의 커밋은 PR 에 들어가지 않습니다.", snap.title));
+            }
+        } else if let Some(item) = held {
+            if !self.retry_report(&snap, item).await {
                 return;
             }
             // The next item can be taken now.
@@ -973,49 +989,40 @@ impl Room {
         }
     }
 
-    /// Reports the changes of a workspace whose last report failed (the same report
-    /// `run_workspace_item` makes after an item). Returns whether it is reported now.
-    async fn retry_report(&self, snap: &WorkspaceSnapshot, held: (CapabilityCfg, TaskId)) -> bool {
-        let (cap, item) = held;
-        let (source, home, id, base) = (cap.workdir.clone(), self.home.clone(), snap.id.clone(), snap.base_commit.clone());
-        let collected = tokio::task::spawn_blocking(move || -> Result<_> {
-            let wt = runner::worktree::open_workspace(&source, &home, &id, base.as_deref())?;
-            runner::worktree::verify(&wt)?;
-            let head = wt.git(&["rev-parse", "HEAD"])?;
-            Ok((head, runner::changes::collect(&wt)?))
-        })
-        .await
-        .map_err(anyhow::Error::from)
-        .and_then(|r| r);
-        let (head, c) = match collected {
-            Ok(x) => x,
-            Err(e) => {
-                self.say(&format!("{REPORT_FAILED}: 변경 내용을 확인하지 못했습니다: {e:#}"));
-                return false;
-            }
-        };
-        let patch = match &c {
-            Some(c) => {
-                let (bytes, truncated) = runner::changes::patch_bytes(&c.patch);
-                match self.client.upload_artifact(Some(&item), &runner::changes::workspace_patch_file_name(&snap.id, &item), bytes).await {
-                    Ok(id) => runner::changes::PatchRef::Uploaded { id, truncated },
-                    Err(e) => runner::changes::PatchRef::Failed(runner::redact(&e.to_string())),
-                }
-            }
-            None => runner::changes::PatchRef::Failed(String::new()),
-        };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-        let mut report = runner::changes::to_workspace_changes(c.as_ref(), &head, &patch, &item, now);
-        if c.is_none() {
-            report.patch_error = None;
+    /// The last done item of an open workspace whose changes the host does not have yet, when its
+    /// worktree is here and no item of it runs here now (a running item reports its own).
+    fn unreported(&self, snap: &WorkspaceSnapshot) -> Option<TaskId> {
+        if snap.state != WorkspaceState::Open || self.workspaces.lock().unwrap().wakes.contains_key(&snap.id) {
+            return None;
         }
-        match self.client.workspace_report_changes(&snap.id, &report).await {
-            Ok(()) => {}
-            Err(e) if e.code() == Some("stale_report") => {}
-            Err(e) => {
-                self.say(&format!("{REPORT_FAILED}: {e}"));
-                return false;
-            }
+        let last = snap.history.iter().rev().find(|i| i.state == proto::ItemState::Done)?;
+        if snap.changes.as_ref().is_some_and(|c| c.after_item == last.id) {
+            return None;
+        }
+        self.home.join("workspaces").join(snap.id.as_str()).join("wt").exists().then(|| last.id.clone())
+    }
+
+    /// Stops taking a workspace's items until `item`'s changes are reported. Says so once per hold:
+    /// `why` (a run's error) or a line about a report that never happened.
+    fn hold(&self, ws: &WorkspaceId, item: TaskId, why: Option<&str>) {
+        if self.workspaces.lock().unwrap().held.insert(ws.clone(), item.clone()).is_some() {
+            return;
+        }
+        let why = why.map(str::to_string).unwrap_or_else(|| format!("{REPORT_FAILED}: 끝난 항목 {item} 의 변경 내용이 아직 방 서버에 없습니다."));
+        self.say(&format!("{why} 이 공동 작업 공간의 다음 요청은 변경 내용을 알린 뒤에 가져옵니다."));
+    }
+
+    /// Reports the changes after a held item (`runner::workspace::report_changes`, the report
+    /// `run_workspace_item` makes). Returns whether it is reported now; a failure stays held
+    /// quietly (it was said when the hold began) and is retried on the next change or reconnect.
+    async fn retry_report(&self, snap: &WorkspaceSnapshot, item: TaskId) -> bool {
+        let Some((agent, cap, agent_id)) = self.workspace_cap(snap) else { return false };
+        let (source, home, id, base) = (cap.workdir.clone(), self.home.clone(), snap.id.clone(), snap.base_commit.clone());
+        let wt = tokio::task::spawn_blocking(move || runner::worktree::open_workspace(&source, &home, &id, base.as_deref())).await;
+        let Ok(Ok(wt)) = wt else { return false };
+        let ctx = self.run_ctx(agent, agent_id);
+        if report_changes(&self.client, &ctx, &snap.id, &item, &wt).await.is_err() {
+            return false;
         }
         self.workspaces.lock().unwrap().held.remove(&snap.id);
         self.say(&format!("공동 작업 공간 '{}' 의 변경 내용을 알렸습니다. 다음 요청을 가져옵니다.", snap.title));
