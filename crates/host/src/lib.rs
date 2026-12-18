@@ -1,5 +1,6 @@
 pub mod api;
 pub mod artifacts;
+pub mod mdns;
 pub mod queue;
 pub mod store;
 pub mod threads;
@@ -93,12 +94,15 @@ pub struct HostConfig {
     /// Largest accepted artifact upload, in bytes.
     pub artifact_max_bytes: u64,
     pub clock: Arc<dyn Clock>,
+    /// Announce the room over mDNS. Off by default so tests never touch the network; the CLI
+    /// turns it on for real use.
+    pub advertise_mdns: bool,
 }
 
 impl HostConfig {
     /// Defaults: room max `A`, thread cap 20, artifact limit 200 MB.
     pub fn new(data_dir: PathBuf, bind: SocketAddr, room_name: String) -> Self {
-        Self { data_dir, bind, room_name, room_max: Autonomy::A, thread_cap: 20, artifact_max_bytes: 200 * 1024 * 1024, clock: Arc::new(SystemClock) }
+        Self { data_dir, bind, room_name, room_max: Autonomy::A, thread_cap: 20, artifact_max_bytes: 200 * 1024 * 1024, clock: Arc::new(SystemClock), advertise_mdns: false }
     }
 }
 
@@ -157,6 +161,8 @@ pub struct HostHandle {
     control: Handle<SocketAddr>,
     task: tokio::task::JoinHandle<std::io::Result<()>>,
     sweeper: tokio::task::JoinHandle<()>,
+    /// Kept alive while the host runs; dropping withdraws the mDNS record.
+    _mdns: Option<mdns::Advertiser>,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -216,7 +222,14 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
 
     let sweeper = tokio::spawn(queue::sweeper(state.clone()));
 
-    Ok(HostHandle { addr, fingerprint, state, control, task, sweeper })
+    // Discovery is a convenience: failing to advertise must not stop the room.
+    let advertiser = if cfg.advertise_mdns {
+        mdns::Advertiser::start(&state.room_name, addr).map_err(|e| eprintln!("mDNS advertise failed: {e}")).ok()
+    } else {
+        None
+    };
+
+    Ok(HostHandle { addr, fingerprint, state, control, task, sweeper, _mdns: advertiser })
 }
 
 impl HostHandle {

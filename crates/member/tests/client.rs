@@ -1,0 +1,224 @@
+use futures_util::StreamExt;
+use host::{start_host, HostConfig, HostHandle};
+use member::{JoinOptions, MemberError, MemoryTokenStore, RoomClient, TokenStore};
+use proto::*;
+use std::sync::Arc;
+use std::time::Duration;
+
+async fn start(dir: &std::path::Path) -> HostHandle {
+    start_host(HostConfig::new(dir.to_path_buf(), "127.0.0.1:0".parse().unwrap(), "테스트방".into())).await.unwrap()
+}
+
+fn opts(home: &std::path::Path, tokens: Arc<dyn TokenStore>) -> JoinOptions {
+    JoinOptions { allow_loopback: true, home: Some(home.to_path_buf()), tokens: Some(tokens), poll_interval: Duration::from_millis(20), ..JoinOptions::default() }
+}
+
+/// Joins `name` and approves from the host side while the client waits.
+async fn join_member(h: &HostHandle, home: &std::path::Path, tokens: Arc<dyn TokenStore>, name: &str) -> RoomClient {
+    let mut events = h.subscribe();
+    let pending = RoomClient::join_with(&h.create_invite(), name, opts(home, tokens)).await.unwrap();
+    let id = pending.member_id().clone();
+    loop {
+        if let Event::MemberPending { member_id, .. } = events.recv().await.unwrap() {
+            assert_eq!(member_id, id);
+            break;
+        }
+    }
+    h.approve(&id).unwrap();
+    pending.wait_approved().await.unwrap()
+}
+
+fn cap(name: &str) -> CapabilityInfo {
+    CapabilityInfo { name: name.into(), kind: "code".into(), workdir: "/Users/me/proj".into(), repo: None, home: "/Users/me".into() }
+}
+
+#[tokio::test]
+async fn rejects_wrong_fingerprint() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let mut events = h.subscribe();
+    let mut inv = h.create_invite();
+    let good = inv.clone();
+    inv.fingerprint[0] ^= 0xff;
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let err = RoomClient::join_with(&inv, "민수", opts(home.path(), tokens.clone())).await.err().expect("must fail");
+    assert!(matches!(err, MemberError::ConnectFailed(_)), "{err:?}");
+    assert_eq!(err.to_string(), member::network_notice(member::NetHint::ConnectFailed));
+    // No join reached the host, and the invite was not consumed.
+    assert!(tokio::time::timeout(Duration::from_millis(200), events.recv()).await.is_err());
+    RoomClient::join_with(&good, "민수", opts(home.path(), tokens)).await.unwrap();
+}
+
+#[tokio::test]
+async fn join_checks_subnet_before_connecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let mut events = h.subscribe();
+    // Loopback is never "the same office network" unless explicitly allowed.
+    let err = RoomClient::join(&h.create_invite(), "민수").await.err().unwrap();
+    assert!(matches!(err, MemberError::NotSameNetwork), "{err:?}");
+    assert_eq!(err.to_string(), member::network_notice(member::NetHint::Join));
+    assert!(tokio::time::timeout(Duration::from_millis(200), events.recv()).await.is_err());
+}
+
+#[tokio::test]
+async fn client_full_join_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+
+    let a = join_member(&h, home.path(), tokens.clone(), "민수").await;
+    let b = join_member(&h, home.path(), tokens.clone(), "지영").await;
+    assert_ne!(a.member_id(), b.member_id());
+
+    // Persisted: rooms.json lists both, tokens live in the injected store only.
+    let saved = member::load_saved_rooms(home.path()).unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].room_name, "테스트방");
+    assert_eq!(saved[0].fingerprint, h.fingerprint);
+    assert!(tokens.get(&saved[0].room_id, &saved[0].member_id).unwrap().is_some());
+    assert!(!std::fs::read_to_string(home.path().join("rooms.json")).unwrap().contains("token"));
+
+    let room = a.room().await.unwrap();
+    assert_eq!(room.name, "테스트방");
+    assert_eq!(&room.id, a.room_id());
+
+    a.register_agents(&[AgentRegistration { name: "a-agent".into(), runtime: "claude".into(), capabilities: vec![] }]).await.unwrap();
+    b.register_agents(&[AgentRegistration { name: "b-agent".into(), runtime: "claude".into(), capabilities: vec![cap("proj")] }]).await.unwrap();
+    let agents = a.agents().await.unwrap();
+    let a_id = agents.iter().find(|x| x.name == "a-agent").unwrap().id.clone();
+    let b_id = agents.iter().find(|x| x.name == "b-agent").unwrap().id.clone();
+
+    let task = a
+        .create_task(&NewTask { from_agent: a_id.clone(), target: Target::Capability("proj".into()), kind: "code".into(), body: "고쳐줘".into(), autonomy: None, attachments: vec![] })
+        .await
+        .unwrap();
+    assert_eq!(a.list_tasks(Some(TaskState::Queued), None).await.unwrap().len(), 1);
+
+    let claim = b.claim(&task, &b_id).await.unwrap();
+    b.heartbeat(&task, &claim.lease_id).await.unwrap();
+    // A stale lease is refused.
+    let err = b.heartbeat(&task, "nope").await.unwrap_err();
+    assert!(matches!(err, MemberError::Api { status: 409, ref code } if code == "stale_lease"), "{err:?}");
+
+    let q = b.post_message(&task, &PostMessage { from: b_id.clone(), kind: MsgKind::Question, body: "어느 브랜치?".into(), needs_human: false, answered_by: None }).await.unwrap();
+    let msgs = a.messages(&task, None).await.unwrap();
+    assert_eq!(msgs.len(), 1);
+    assert!(a.messages(&task, Some(&q.id)).await.unwrap().is_empty());
+
+    b.post_worklog(&task, &[WorklogEntry { at: 1, kind: WorklogKind::Note, text: "읽는 중".into() }]).await.unwrap();
+    assert_eq!(a.worklog(&task).await.unwrap().len(), 1);
+
+    // Artifacts round trip, with the file streamed from disk.
+    let src = home.path().join("out.txt");
+    std::fs::write(&src, "결과물").unwrap();
+    let art = b.upload_artifact_file(Some(&task), &src).await.unwrap();
+    let dest = home.path().join("got.txt");
+    assert_eq!(a.download_artifact(&art, &dest).await.unwrap(), "결과물".len() as u64);
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "결과물");
+    let art2 = b.upload_artifact(None, "x.bin", vec![1, 2, 3]).await.unwrap();
+    assert_ne!(art, art2);
+
+    b.finish(&task, TaskState::Done, "끝", &claim.lease_id).await.unwrap();
+    let view = a.task(&task).await.unwrap();
+    assert_eq!(view.state, TaskState::Done);
+
+    // Reconnect from the saved record alone (new process, same token store).
+    let again = RoomClient::connect_with(&saved[0], tokens.as_ref()).await.unwrap();
+    assert_eq!(again.room().await.unwrap().name, "테스트방");
+    // Without a stored token connect fails clearly.
+    let empty = MemoryTokenStore::default();
+    assert!(matches!(RoomClient::connect_with(&saved[0], &empty).await, Err(MemberError::NoToken)));
+}
+
+#[tokio::test]
+async fn rejected_join_reports_rejection() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let pending = RoomClient::join_with(&h.create_invite(), "민수", opts(home.path(), tokens)).await.unwrap();
+    h.reject(pending.member_id()).unwrap();
+    assert!(matches!(pending.wait_approved().await, Err(MemberError::JoinRejected)));
+    assert!(member::load_saved_rooms(home.path()).unwrap().is_empty());
+}
+
+/// Raw TCP forwarder (TLS stays end to end) whose connections can be cut on demand.
+struct Proxy {
+    port: u16,
+    conns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Proxy {
+    async fn start(target: std::net::SocketAddr) -> Proxy {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> = Default::default();
+        let keep = conns.clone();
+        tokio::spawn(async move {
+            while let Ok((mut inbound, _)) = listener.accept().await {
+                let h = tokio::spawn(async move {
+                    if let Ok(mut out) = tokio::net::TcpStream::connect(target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut out).await;
+                    }
+                });
+                keep.lock().unwrap().push(h);
+            }
+        });
+        Proxy { port, conns }
+    }
+
+    fn cut(&self) {
+        for h in self.conns.lock().unwrap().drain(..) {
+            h.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn events_stream_reconnects_after_connection_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let tokens = Arc::new(MemoryTokenStore::default());
+    let direct = join_member(&h, home.path(), tokens.clone(), "민수").await;
+    // Reach the host only through the proxy so the test can sever the socket.
+    let proxy = Proxy::start(h.addr).await;
+    let mut saved = direct.saved_room().clone();
+    saved.port = proxy.port;
+    let a = RoomClient::connect_with(&saved, tokens.as_ref()).await.unwrap();
+
+    let mut ev = Box::pin(a.events_with_backoff(Duration::from_millis(20), Duration::from_millis(100)));
+    let next_event = |h: &HostHandle| {
+        let _ = h.set_scope_rules(vec![]);
+    };
+    for round in 0..2 {
+        let got = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                next_event(&h);
+                if let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(100), ev.next()).await {
+                    return e;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no event in round {round}"));
+        assert_eq!(got, Event::ScopeChanged);
+        proxy.cut();
+    }
+}
+
+/// Real multicast round trip. Ignored by default (needs a LAN-capable machine); run with
+/// `cargo test -p member -- --ignored mdns`.
+#[tokio::test]
+#[ignore]
+async fn mdns_discovers_advertised_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = HostConfig::new(dir.path().to_path_buf(), "0.0.0.0:0".parse().unwrap(), "mdns-테스트방".into());
+    cfg.advertise_mdns = true;
+    let h = start_host(cfg).await.unwrap();
+    let rooms = member::discover(Duration::from_secs(5)).await;
+    assert!(rooms.iter().any(|r| r.name == "mdns-테스트방" && r.port == h.addr.port()), "{rooms:?}");
+}
