@@ -1,0 +1,387 @@
+//! Data sent to the screens over IPC (spec addendum §3.1). Field names are camelCase on the wire;
+//! the TypeScript types mirror them.
+
+use proto::{AgentId, AnsweredBy, Message, MsgKind, TaskState, TaskView, Target, WorklogEntry, WorklogKind};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// One room in the room list.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomSummary {
+    pub room_id: String,
+    pub name: String,
+    /// This PC runs the room.
+    pub is_host: bool,
+    /// `"online"`, `"offline"` or `"connecting"`.
+    pub connected: String,
+    pub member_count: u32,
+    pub pending_count: u32,
+}
+
+/// A member of a room as listed on the room screen.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberDto {
+    pub id: String,
+    pub name: String,
+    /// `"pending"` or `"approved"`.
+    pub status: String,
+    pub online: bool,
+}
+
+/// What an agent can do.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityDto {
+    pub name: String,
+    /// `"code"` or `"lending"`.
+    pub kind: String,
+    pub repo: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDto {
+    pub id: String,
+    pub name: String,
+    pub member_name: String,
+    pub runtime: String,
+    /// `"online"`, `"busy"` or `"offline"`.
+    pub status: String,
+    pub capabilities: Vec<CapabilityDto>,
+}
+
+/// A join request the owner has not decided yet.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDto {
+    pub member_id: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomDetail {
+    pub summary: RoomSummary,
+    /// `"A"`, `"B"` or `"C"`.
+    pub room_max: String,
+    pub scope_rules: Vec<String>,
+    pub members: Vec<MemberDto>,
+    pub agents: Vec<AgentDto>,
+    /// Filled only for rooms this PC hosts.
+    pub pending: Vec<PendingDto>,
+}
+
+/// A room seen on the local network that this PC has not joined. Joining still needs an invite.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredRoomDto {
+    pub name: String,
+    pub addr: String,
+    pub port: u16,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedRoom {
+    pub room: RoomSummary,
+    pub invite: String,
+}
+
+/// Returned when a join request was sent; the outcome arrives as `join-progress` events.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinTicket {
+    pub join_id: String,
+    pub room_name: String,
+    pub member_id: String,
+}
+
+/// The `join-progress` event.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinProgress {
+    pub join_id: String,
+    /// `"waiting"`, `"retrying"`, `"approved"`, `"rejected"` or `"failed"`.
+    pub stage: String,
+    pub message: String,
+}
+
+/// One task (thread) in a list.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRow {
+    pub id: String,
+    /// Sender agent's name.
+    pub from: String,
+    /// Target agent's name or the capability asked for.
+    pub target: String,
+    pub kind: String,
+    pub body_first_line: String,
+    /// `"queued"`, `"claimed"`, `"done"`, `"failed"` or `"paused"`.
+    pub state: String,
+    pub created_at: i64,
+    pub needs_human: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDto {
+    pub id: String,
+    pub from_name: String,
+    /// `"request"`, `"question"`, `"answer"`, `"result"`, `"failure"` or `"system"`.
+    pub kind: String,
+    /// [`cli::kind_label`].
+    pub label: String,
+    pub body: String,
+    pub needs_human: bool,
+    /// `"ai"`, `"human"` or none.
+    pub answered_by: Option<String>,
+    pub at: i64,
+}
+
+/// One work-log step.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StepDto {
+    pub at: i64,
+    /// `"read"`, `"edit"`, `"command"` or `"note"`.
+    pub kind: String,
+    pub text: String,
+}
+
+/// What the AI changed in a code task.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangesDto {
+    pub summary: String,
+    /// The full-diff (`.patch`) artifact, when it was uploaded.
+    pub patch_artifact_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadDetail {
+    pub task: TaskRow,
+    pub autonomy: String,
+    pub result: Option<String>,
+    pub messages: Vec<MessageDto>,
+    pub steps: Vec<StepDto>,
+    pub changes: Option<ChangesDto>,
+    pub usage: Option<String>,
+    pub elapsed_ms: Option<i64>,
+    pub paused: bool,
+    pub waiting_human_question_id: Option<String>,
+}
+
+/// A task this PC's agents sent or received, across all joined rooms.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityRow {
+    pub room_id: String,
+    pub room_name: String,
+    /// `"sent"` or `"received"`.
+    pub direction: String,
+    pub task: TaskRow,
+}
+
+/// One capability of an agent in `runner.toml`, as edited (R15).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilitySettings {
+    pub name: String,
+    /// As written (`~` kept).
+    pub workdir: String,
+    /// `"code"` or `"lending"`.
+    pub kind: String,
+    /// `"A"`, `"B"` or `"C"`.
+    pub autonomy: String,
+    pub daily_limit: u32,
+    pub max_concurrent: u32,
+    pub max_minutes: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSettingsAgent {
+    pub name: String,
+    /// `"claude"`, `"codex"` or a custom runtime.
+    pub runtime: String,
+    pub command_template: Option<String>,
+    pub capabilities: Vec<CapabilitySettings>,
+}
+
+/// The editable model of `runner.toml` (R15).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSettings {
+    /// `[access] allow`.
+    pub allow: Vec<String>,
+    /// `[privacy]` as TOML text, shown read-only; ignored on save (the file's table is kept).
+    pub privacy: String,
+    pub agents: Vec<AgentSettingsAgent>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveResult {
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStatus {
+    pub hosted_count: u32,
+    pub serve_running: bool,
+    pub serve_lines: Vec<String>,
+    pub autostart: bool,
+}
+
+fn snake<T: Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => String::new(),
+    }
+}
+
+/// `"queued"`, `"claimed"`, … as on the wire.
+pub fn state_name(s: TaskState) -> String {
+    snake(&s)
+}
+
+/// The first non-blank line, trimmed.
+pub fn first_line(s: &str) -> &str {
+    s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()
+}
+
+fn name_of(names: &HashMap<AgentId, String>, id: &AgentId) -> String {
+    names.get(id).cloned().unwrap_or_else(|| id.to_string())
+}
+
+pub fn message_dto(m: &Message, names: &HashMap<AgentId, String>) -> MessageDto {
+    MessageDto {
+        id: m.id.to_string(),
+        from_name: name_of(names, &m.from),
+        kind: snake::<MsgKind>(&m.kind),
+        label: cli::kind_label(m),
+        body: m.body.clone(),
+        needs_human: m.needs_human,
+        answered_by: m.answered_by.map(|b| match b {
+            AnsweredBy::Ai => "ai".to_string(),
+            AnsweredBy::Human => "human".to_string(),
+        }),
+        at: m.at,
+    }
+}
+
+pub fn task_row(t: &TaskView, names: &HashMap<AgentId, String>, needs_human: bool) -> TaskRow {
+    TaskRow {
+        id: t.id.to_string(),
+        from: name_of(names, &t.from_agent),
+        target: match &t.target {
+            Target::Agent(a) => name_of(names, a),
+            Target::Capability(c) => c.clone(),
+        },
+        kind: t.kind.clone(),
+        body_first_line: first_line(&t.body).to_string(),
+        state: state_name(t.state),
+        created_at: t.created_at,
+        needs_human,
+    }
+}
+
+/// Splits a work log into the steps shown in order, the code changes block and the last usage
+/// line.
+pub fn steps(worklog: &[WorklogEntry]) -> (Vec<StepDto>, Option<ChangesDto>, Option<String>) {
+    let mut out = Vec::new();
+    let mut changes = None;
+    let mut usage = None;
+    for w in worklog {
+        let text = w.text.trim().to_string();
+        let kind = match w.kind {
+            WorklogKind::Read => "read",
+            WorklogKind::Edit => "edit",
+            WorklogKind::Command => "command",
+            WorklogKind::Note | WorklogKind::Unknown => "note",
+            WorklogKind::Usage => {
+                usage = Some(text);
+                continue;
+            }
+            WorklogKind::Changes => {
+                let patch_artifact_id = runner::patch_artifact_id(&text).map(|a| a.to_string());
+                changes = Some(ChangesDto { summary: text, patch_artifact_id });
+                continue;
+            }
+        };
+        out.push(StepDto { at: w.at, kind: kind.into(), text });
+    }
+    (out, changes, usage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AppError;
+    use member::{network_notice, MemberError, NetHint};
+    use proto::{AgentId, AnsweredBy, Message, MessageId, MsgKind, TaskId, WorklogEntry, WorklogKind};
+    use std::collections::HashMap;
+
+    fn msg(kind: MsgKind, by: Option<AnsweredBy>) -> Message {
+        Message { id: MessageId("m1".into()), task_id: TaskId("t1".into()), from: AgentId("a1".into()), kind, body: "네".into(), needs_human: false, answered_by: by, at: 5 }
+    }
+
+    #[test]
+    fn message_dto_marks_ai_and_human_answers() {
+        let names = HashMap::from([(AgentId("a1".into()), "web-claude".to_string())]);
+        let ai = message_dto(&msg(MsgKind::Answer, Some(AnsweredBy::Ai)), &names);
+        assert_eq!(ai.answered_by.as_deref(), Some("ai"));
+        assert_eq!(ai.label, "답변 (AI 자동 답변)");
+        assert_eq!(ai.from_name, "web-claude");
+        assert_eq!(ai.kind, "answer");
+        let human = message_dto(&msg(MsgKind::Answer, Some(AnsweredBy::Human)), &names);
+        assert_eq!(human.answered_by.as_deref(), Some("human"));
+        assert_eq!(human.label, "답변 (사람)");
+        let q = message_dto(&msg(MsgKind::Question, None), &HashMap::new());
+        assert_eq!(q.answered_by, None);
+        assert_eq!(q.from_name, "a1");
+        let json = serde_json::to_value(&ai).unwrap();
+        assert!(json.get("answeredBy").is_some() && json.get("fromName").is_some(), "{json}");
+    }
+
+    #[test]
+    fn steps_split_changes_and_usage() {
+        let w = |at, kind, text: &str| WorklogEntry { at, kind, text: text.into() };
+        let log = vec![
+            w(1, WorklogKind::Read, "src/a.rs"),
+            w(2, WorklogKind::Edit, "src/a.rs"),
+            w(3, WorklogKind::Usage, "입력 10 · 출력 20 토큰"),
+            w(4, WorklogKind::Changes, "변경 내용: 파일 1개, +1 −0, 커밋 1개\n- 수정 src/a.rs (+1 −0)\n전체 diff: 결과물 art1 (changes.patch)"),
+        ];
+        let (steps, changes, usage) = steps(&log);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0], StepDto { at: 1, kind: "read".into(), text: "src/a.rs".into() });
+        assert_eq!(steps[1].kind, "edit");
+        assert_eq!(usage.as_deref(), Some("입력 10 · 출력 20 토큰"));
+        let changes = changes.unwrap();
+        assert_eq!(changes.patch_artifact_id.as_deref(), Some("art1"));
+        assert!(changes.summary.starts_with("변경 내용: 파일 1개"), "{}", changes.summary);
+    }
+
+    #[test]
+    fn connect_failed_error_uses_network_notice() {
+        for e in [MemberError::ConnectFailed("refused".into()), MemberError::NotSameNetwork, MemberError::Api { status: 503, code: "busy".into() }] {
+            let a = AppError::from_member(&e);
+            assert_eq!(a.code, "connect_failed");
+            assert_eq!(a.message, network_notice(NetHint::ConnectFailed));
+        }
+        let rejected = AppError::from_member(&MemberError::JoinRejected);
+        assert_eq!(rejected.code, "error");
+        assert_eq!(rejected.message, "방장이 참여를 거절했습니다.");
+        // A member error wrapped in anyhow keeps its mapping.
+        let wrapped: AppError = anyhow::Error::from(MemberError::ConnectFailed("x".into())).into();
+        assert_eq!(wrapped.code, "connect_failed");
+        let plain: AppError = anyhow::anyhow!("규칙을 읽을 수 없습니다").into();
+        assert_eq!((plain.code.as_str(), plain.message.as_str()), ("error", "규칙을 읽을 수 없습니다"));
+    }
+}
