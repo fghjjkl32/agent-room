@@ -401,14 +401,37 @@ impl LendingRunDir {
             std::fs::remove_dir_all(&dir).with_context(|| format!("이전 작업 폴더 {} 를 지우지 못했습니다", dir.display()))?;
         }
         std::fs::create_dir(&dir).with_context(|| format!("{} 를 만들지 못했습니다", dir.display()))?;
-        std::fs::write(dir.join(LENDING_MARKER), task.as_str()).with_context(|| format!("{} 를 쓰지 못했습니다", dir.display()))?;
+        std::fs::write(dir.join(LENDING_MARKER), format!("{task}\n{}\n", std::process::id())).with_context(|| format!("{} 를 쓰지 못했습니다", dir.display()))?;
         Ok(LendingRunDir(dir))
     }
 }
 
+/// Whether the process that wrote a lending marker (`<task id>\n<pid>\n`) is still running. An
+/// unreadable marker or one without a pid counts as not running.
+fn marker_owner_alive(marker: &Path) -> bool {
+    let Some(pid) = std::fs::read_to_string(marker).ok().and_then(|t| t.lines().nth(1).and_then(|l| l.trim().parse::<u32>().ok())) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 /// Removes per-task lending folders left behind (e.g. the app was stopped mid-run): only folders
-/// named like a task id that carry Agent Room's marker, never symlinks or the user's own files.
-/// Returns what was removed. Call before any lending run starts.
+/// named like a task id that carry Agent Room's marker, never symlinks or the user's own files,
+/// and never a folder whose marker names a process that is still running (another `serve` using
+/// the same lending folder). Returns what was removed. Call before any lending run starts.
 pub fn sweep_lending_dirs(folder: &Path) -> Vec<PathBuf> {
     let mut removed = Vec::new();
     let Ok(rd) = std::fs::read_dir(folder) else { return removed };
@@ -417,7 +440,8 @@ pub fn sweep_lending_dirs(folder: &Path) -> Vec<PathBuf> {
         let name = e.file_name();
         let ours = name.to_str().is_some_and(proto::is_safe_id)
             && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir())
-            && std::fs::symlink_metadata(path.join(LENDING_MARKER)).is_ok_and(|m| m.is_file());
+            && std::fs::symlink_metadata(path.join(LENDING_MARKER)).is_ok_and(|m| m.is_file())
+            && !marker_owner_alive(&path.join(LENDING_MARKER));
         if ours && std::fs::remove_dir_all(&path).is_ok() {
             removed.push(path);
         }

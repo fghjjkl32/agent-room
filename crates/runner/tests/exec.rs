@@ -924,13 +924,26 @@ fn sweep_removes_only_marked_task_folders() {
     let d = tempfile::tempdir().unwrap();
     let lend = d.path();
     std::fs::create_dir_all(lend.join("01OLDTASK/agent-room-out")).unwrap();
-    std::fs::write(lend.join("01OLDTASK/.agent-room-task"), "01OLDTASK").unwrap();
+    // Written by a process that has exited.
+    let dead = std::process::Command::new("true").spawn().unwrap();
+    let dead_pid = dead.id();
+    let _ = { let mut d = dead; d.wait() };
+    std::fs::write(lend.join("01OLDTASK/.agent-room-task"), format!("01OLDTASK\n{dead_pid}\n")).unwrap();
+    // A run of a live process (here: this test process) is kept.
+    std::fs::create_dir_all(lend.join("01LIVETASK")).unwrap();
+    std::fs::write(lend.join("01LIVETASK/.agent-room-task"), format!("01LIVETASK\n{}\n", std::process::id())).unwrap();
+    // An old marker without a pid counts as left behind.
+    std::fs::create_dir_all(lend.join("01NOPID")).unwrap();
+    std::fs::write(lend.join("01NOPID/.agent-room-task"), "01NOPID").unwrap();
     std::fs::write(lend.join("01OLDTASK/agent-room-out/x.txt"), "x").unwrap();
     std::fs::create_dir_all(lend.join("01USERDIR")).unwrap();
     std::fs::write(lend.join("01USERDIR/photo.png"), "p").unwrap();
     std::fs::write(lend.join("notes.txt"), "n").unwrap();
     let removed = sweep_lending_dirs(lend);
-    assert_eq!(removed, [lend.join("01OLDTASK")]);
+    let mut removed = removed;
+    removed.sort();
+    assert_eq!(removed, [lend.join("01NOPID"), lend.join("01OLDTASK")]);
+    assert!(lend.join("01LIVETASK").exists(), "live run kept");
     assert!(lend.join("01USERDIR/photo.png").exists() && lend.join("notes.txt").exists());
     assert!(sweep_lending_dirs(&lend.join("missing")).is_empty());
 }

@@ -220,7 +220,7 @@ impl PrPostRun {
         if summary.is_none() {
             // Edits the AI did not commit are not on the branch; never delete them (R27).
             // `agent-room-out/` is excluded in the repo, so it does not count as dirty.
-            let dirty = git_status(&wt.path)?;
+            let dirty = wt.git(&["status", "--porcelain"]).context("작업 복사본 상태를 확인하지 못했습니다")?;
             if !dirty.trim().is_empty() {
                 return Ok(format!("{}\n\n커밋되지 않은 변경이 있어 작업 복사본을 남겨 두었습니다: {}", result.trim(), wt.path.display()));
             }
@@ -237,20 +237,16 @@ impl PrPostRun {
             );
         }
         // Everything that can say "no PR possible" comes before the push, so nothing is pushed in vain.
-        let remote = git::origin_url(&wt.path).await?;
+        let remote = git::origin_url(wt).await?;
         let host = git::detect_host(&remote).ok_or_else(|| anyhow!("origin 이 GitHub 또는 Bitbucket 저장소가 아니어서 PR 을 만들 수 없습니다 ({}).", redact(&strip_userinfo(&remote))))?;
         let creds = self.creds.get(HostKind::of(&host))?.ok_or_else(|| anyhow!(MISSING_CREDS_MESSAGE))?;
-        let base = git::default_branch(&wt.path).await;
-        git::push_branch(&wt.path, &wt.branch).await.map_err(|e| anyhow!("브랜치 {} 를 푸시하지 못했습니다: {}", wt.branch, redact(&format!("{e:#}"))))?;
+        let base = git::default_branch(wt).await;
+        git::push_branch(wt, &wt.branch).await.map_err(|e| anyhow!("브랜치 {} 를 푸시하지 못했습니다: {}", wt.branch, redact(&format!("{e:#}"))))?;
         let pr_body = format!("{}\n\n---\nAgent Room 에서 {} 에이전트가 요청한 작업입니다 (작업 {}).", result.trim(), self.requester, task.id);
         let url = open_pr(&self.api, &host, &creds, &wt.branch, &base, &pr_title(task), &pr_body).await?;
         let _ = worktree::remove(wt);
         Ok(format!("{}\n\nPR: {url}", result.trim()))
     }
-}
-
-fn git_status(dir: &std::path::Path) -> Result<String> {
-    worktree::git(dir, &["status", "--porcelain"]).context("작업 복사본 상태를 확인하지 못했습니다")
 }
 
 /// Drops `user:password@` from an https remote before it is shown.

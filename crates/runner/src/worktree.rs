@@ -18,10 +18,14 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
 
 /// Runs git in `dir` with optional stdin, returning raw stdout.
 pub fn git_bytes(dir: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>> {
+    git_run(dir, &[], args, stdin)
+}
+
+fn git_run(dir: &Path, pre: &[String], args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>> {
     use std::io::Write;
     use std::process::Stdio;
     let mut cmd = Command::new("git");
-    cmd.args(SAFE_GIT).arg("-C").arg(dir).args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(SAFE_GIT).arg("-C").arg(dir).args(pre).args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
     let mut child = cmd.spawn().context("git 을 실행하지 못했습니다")?;
     if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
@@ -115,14 +119,33 @@ fn exclude_run_dirs(worktree: &Path) -> Result<()> {
     std::fs::write(&file, text).with_context(|| format!("{} 를 쓰지 못했습니다", file.display()))
 }
 
+impl Worktree {
+    /// `--git-dir` and `--work-tree` pinned to this worktree, for every git command the runner
+    /// runs in it after the AI: git then never looks at the worktree's `.git` file again, so a
+    /// change made to it after [`verify`] cannot redirect the command.
+    pub fn pinned(&self) -> [String; 2] {
+        [format!("--git-dir={}", self.git_dir.display()), format!("--work-tree={}", self.path.display())]
+    }
+
+    /// [`git`] with [`Worktree::pinned`].
+    pub fn git(&self, args: &[&str]) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.git_bytes(args, None)?).trim_end().to_string())
+    }
+
+    /// [`git_bytes`] with [`Worktree::pinned`].
+    pub fn git_bytes(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>> {
+        git_run(&self.path, &self.pinned(), args, stdin)
+    }
+}
+
 /// `git log --oneline` and `git diff --stat` of `base..HEAD`; `None` when nothing was committed.
 pub fn change_summary(wt: &Worktree) -> Result<Option<String>> {
     let range = format!("{}..HEAD", wt.base);
-    let log = git(&wt.path, &["log", "--oneline", &range])?;
+    let log = wt.git(&["log", "--oneline", &range])?;
     if log.trim().is_empty() {
         return Ok(None);
     }
-    let stat = git(&wt.path, &["diff", "--stat", &range])?;
+    let stat = wt.git(&["diff", "--stat", &range])?;
     Ok(Some(format!("커밋:\n{log}\n\n바뀐 파일:\n{stat}")))
 }
 
@@ -165,43 +188,77 @@ pub struct CommitOutcome {
 }
 
 /// New files (not in `HEAD`) staged in the index, with the reason each must not be committed.
-fn staged_secrets(dir: &Path) -> Result<Vec<(String, String)>> {
-    let names = git_bytes(dir, &["diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD"], None)?;
+fn staged_secrets(wt: &Worktree) -> Result<Vec<(String, String)>> {
+    let names = wt.git_bytes(&["diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD"], None)?;
     let mut out = Vec::new();
-    for p in String::from_utf8_lossy(&names).split('\0').filter(|p| !p.is_empty()) {
-        let blob = git_bytes(dir, &["cat-file", "blob", &format!(":{p}")], None).ok();
-        if let Some(r) = crate::secrets::reason(p, blob.as_deref()) {
-            out.push((p.to_string(), r));
+    for p in split_z(&names) {
+        let blob = wt.git_bytes(&["cat-file", "blob", &format!(":{p}")], None).ok();
+        if let Some(r) = crate::secrets::reason(&p, blob.as_deref()) {
+            out.push((p, r));
         }
     }
     Ok(out)
 }
 
+fn split_z(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes).split('\0').filter(|p| !p.is_empty()).map(String::from).collect()
+}
+
 /// Removes paths from the index only (literal paths, passed on stdin).
-fn unstage(dir: &Path, paths: &[String]) -> Result<()> {
+fn unstage(wt: &Worktree, paths: &[String]) -> Result<()> {
     let mut input = Vec::new();
     for p in paths {
         input.extend_from_slice(p.as_bytes());
         input.push(0);
     }
-    git_bytes(dir, &["--literal-pathspecs", "rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(&input)).map(|_| ())
+    wt.git_bytes(&["--literal-pathspecs", "rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(&input)).map(|_| ())
 }
 
-/// New files added on the branch (`base..HEAD`, in any of its commits) that must not be pushed:
-/// `(path, reason)`, in commit order, each path once.
+/// The `+` lines of a unified diff (without the `+++` headers).
+fn added_lines(patch: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for line in patch.split(|b| *b == b'\n') {
+        if line.starts_with(b"+") && !line.starts_with(b"+++") {
+            out.extend_from_slice(&line[1..]);
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+/// Files on the branch that must not be pushed: `(path, reason)`, each path once. Covers
+/// everything the push carries (`base..HEAD`):
+/// - every file added in any commit, by name and by the contents it was added with, and every
+///   file added on the branch by its contents at `HEAD`;
+/// - the lines each commit added to any file, also files that existed at the base, so a token
+///   written into an existing file, or added and removed again later, is caught.
 pub fn pushed_secrets(wt: &Worktree) -> Result<Vec<(String, String)>> {
-    let commits = git(&wt.path, &["rev-list", "--reverse", &format!("{}..HEAD", wt.base)])?;
     let mut out: Vec<(String, String)> = Vec::new();
-    for c in commits.lines().filter(|c| !c.is_empty()) {
-        let names = git_bytes(&wt.path, &["diff-tree", "--no-commit-id", "-r", "--root", "--no-renames", "--diff-filter=A", "--name-only", "-z", c], None)?;
-        for p in String::from_utf8_lossy(&names).split('\0').filter(|p| !p.is_empty()) {
-            if out.iter().any(|(q, _)| q == p) {
-                continue;
-            }
-            let blob = git_bytes(&wt.path, &["cat-file", "blob", &format!("{c}:{p}")], None).ok();
-            if let Some(r) = crate::secrets::reason(p, blob.as_deref()) {
+    let mut add = |p: &str, r: Option<String>| {
+        if let Some(r) = r {
+            if !out.iter().any(|(q, _)| q == p) {
                 out.push((p.to_string(), r));
             }
+        }
+    };
+    // Files present at HEAD that the branch added.
+    let added = wt.git_bytes(&["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", &wt.base, "HEAD"], None)?;
+    for p in split_z(&added) {
+        let blob = wt.git_bytes(&["cat-file", "blob", &format!("HEAD:{p}")], None).ok();
+        add(&p, crate::secrets::reason(&p, blob.as_deref()));
+    }
+    // Every commit on the branch.
+    let commits = wt.git(&["rev-list", "--reverse", &format!("{}..HEAD", wt.base)])?;
+    for c in commits.lines().filter(|c| !c.is_empty()) {
+        let names = wt.git_bytes(&["diff-tree", "--no-commit-id", "-r", "--root", "--no-renames", "--diff-filter=A", "--name-only", "-z", c], None)?;
+        for p in split_z(&names) {
+            let blob = wt.git_bytes(&["cat-file", "blob", &format!("{c}:{p}")], None).ok();
+            add(&p, crate::secrets::reason(&p, blob.as_deref()));
+        }
+        let changed = wt.git_bytes(&["diff-tree", "--no-commit-id", "-r", "--root", "--no-renames", "--diff-filter=AM", "--name-only", "-z", c], None)?;
+        for p in split_z(&changed) {
+            let patch = wt.git_bytes(&["--literal-pathspecs", "diff-tree", "-p", "-U0", "--root", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-commit-id", c, "--", &p], None)?;
+            add(&p, crate::secrets::content_reason(&added_lines(&patch)));
         }
     }
     Ok(out)
@@ -214,26 +271,26 @@ pub fn pushed_secrets(wt: &Worktree) -> Result<Vec<(String, String)>> {
 /// key). New files that look like secrets (see `secrets`) are left out of the commit.
 pub fn commit_all(wt: &Worktree, message: &str) -> Result<CommitOutcome> {
     let mut outcome = CommitOutcome::default();
-    if git(&wt.path, &["status", "--porcelain"])?.trim().is_empty() {
+    if wt.git(&["status", "--porcelain"])?.trim().is_empty() {
         return Ok(outcome);
     }
-    git(&wt.path, &["-c", "core.hooksPath=/dev/null", "add", "-A"])?;
+    wt.git(&["-c", "core.hooksPath=/dev/null", "add", "-A"])?;
     // Secret-looking new files stay in the worktree but out of the commit (and so out of the PR).
-    outcome.held_back = staged_secrets(&wt.path)?;
+    outcome.held_back = staged_secrets(wt)?;
     if !outcome.held_back.is_empty() {
         let paths: Vec<String> = outcome.held_back.iter().map(|(p, _)| p.clone()).collect();
-        unstage(&wt.path, &paths)?;
+        unstage(wt, &paths)?;
     }
-    if git(&wt.path, &["diff", "--cached", "--name-only"])?.trim().is_empty() {
+    if wt.git(&["diff", "--cached", "--name-only"])?.trim().is_empty() {
         return Ok(outcome);
     }
     let mut args: Vec<&str> = vec!["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"];
-    let has_identity = git(&wt.path, &["config", "user.email"]).is_ok_and(|e| !e.trim().is_empty());
+    let has_identity = wt.git(&["config", "user.email"]).is_ok_and(|e| !e.trim().is_empty());
     if !has_identity {
         args.extend(["-c", "user.name=Agent Room", "-c", "user.email=agent-room@localhost"]);
     }
     args.extend(["commit", "-q", "--no-verify", "-m", message]);
-    git(&wt.path, &args)?;
+    wt.git(&args)?;
     outcome.committed = true;
     Ok(outcome)
 }

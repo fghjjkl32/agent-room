@@ -484,3 +484,56 @@ async fn push_uses_the_origin_url_not_repo_local_remote_settings() {
     assert!(!marker.exists());
     assert!(!e.user_home.join("receivepack-ran.cred").exists());
 }
+
+/// Runs the fake agent after `prelude` (shell run in the worktree) and returns the finished run.
+async fn run_with_prelude(e: &Env, prelude: &str) -> RunReport {
+    let mut ctx = e.ctx(github_creds());
+    ctx.agent.command_template = Some(format!("{prelude} && sh '{}' {{prompt_file}}", fake_agent().display()));
+    let cap = e.cfg.agent[0].capability[0].clone();
+    let id = e
+        .client
+        .create_task(&NewTask { from_agent: e.requester.clone(), target: Target::Capability(CAP.into()), kind: "code".into(), body: "x".into(), autonomy: None, attachments: vec![] })
+        .await
+        .unwrap();
+    let task = e.client.task(&id).await.unwrap();
+    let RunOutcome::Finished(r) = run_task(&cap, &task, &e.client, &ctx).await.unwrap() else { panic!() };
+    r
+}
+
+const COMMIT: &str = "git -c user.name=a -c user.email=a@x -c commit.gpgsign=false commit -qm";
+
+#[tokio::test]
+async fn token_written_into_an_added_file_by_a_later_commit_blocks_the_push() {
+    let e = env("https://github.com/exampleco/web.git").await;
+    let r = run_with_prelude(
+        &e,
+        &format!("printf 'clean\\n' > config.txt && git add config.txt && {COMMIT} a && printf 'k = ghp_0123456789abcdefghijABCDEFGHIJ012345\\n' >> config.txt && {COMMIT} b -a"),
+    )
+    .await;
+    assert_eq!(r.state, TaskState::Failed, "{}", r.result);
+    assert!(r.result.contains("config.txt: 내용에 GitHub 토큰"), "{}", r.result);
+    assert!(e.mock.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn token_written_into_an_existing_file_blocks_the_push() {
+    let e = env("https://github.com/exampleco/web.git").await;
+    let r = run_with_prelude(&e, &format!("printf 'AKIAABCDEFGHIJKLMNOP\\n' >> README.md && {COMMIT} c -a")).await;
+    assert_eq!(r.state, TaskState::Failed, "{}", r.result);
+    assert!(r.result.contains("README.md: 내용에 AWS 키"), "{}", r.result);
+    assert!(!r.result.contains("AKIAABCD"), "{}", r.result);
+    let branch = format!("agent-room/{}", r.task_id);
+    assert!(git(&e.bare, &["branch", "--list", &branch]).is_empty(), "nothing pushed");
+}
+
+#[tokio::test]
+async fn token_added_then_removed_in_an_existing_file_still_blocks() {
+    let e = env("https://github.com/exampleco/web.git").await;
+    let r = run_with_prelude(
+        &e,
+        &format!("cp README.md /tmp/agent-room-readme.$$ && printf 'xoxb-1234567890-abcdef\\n' >> README.md && {COMMIT} c -a && cp /tmp/agent-room-readme.$$ README.md && rm /tmp/agent-room-readme.$$ && {COMMIT} d -a"),
+    )
+    .await;
+    assert_eq!(r.state, TaskState::Failed, "{}", r.result);
+    assert!(r.result.contains("README.md: 내용에 Slack 토큰"), "{}", r.result);
+}

@@ -59,9 +59,34 @@ fn split_remote(url: &str) -> Option<(&str, &str)> {
     Some((host, path))
 }
 
-async fn run_git(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
+/// Where a git command runs: a folder, plus (for a task worktree) `--git-dir`/`--work-tree`
+/// pinned to it (see [`crate::worktree::Worktree::pinned`]).
+pub struct At<'a> {
+    dir: &'a Path,
+    pinned: Vec<String>,
+}
+
+impl<'a> From<&'a Path> for At<'a> {
+    fn from(dir: &'a Path) -> At<'a> {
+        At { dir, pinned: vec![] }
+    }
+}
+
+impl<'a> From<&'a std::path::PathBuf> for At<'a> {
+    fn from(dir: &'a std::path::PathBuf) -> At<'a> {
+        At { dir, pinned: vec![] }
+    }
+}
+
+impl<'a> From<&'a crate::worktree::Worktree> for At<'a> {
+    fn from(wt: &'a crate::worktree::Worktree) -> At<'a> {
+        At { dir: &wt.path, pinned: wt.pinned().to_vec() }
+    }
+}
+
+async fn run_git(at: &At<'_>, args: &[&str], limit: Duration) -> Result<String> {
     let mut cmd = Command::new("git");
-    cmd.args(crate::worktree::SAFE_GIT).arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).kill_on_drop(true);
+    cmd.args(crate::worktree::SAFE_GIT).arg("-C").arg(at.dir).args(&at.pinned).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).kill_on_drop(true);
     // ssh must not wait for a password or host-key question either.
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
@@ -78,8 +103,8 @@ async fn run_git(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
 }
 
 /// The URL `origin` is configured with (as written in the config, before `insteadOf` rewriting).
-pub async fn origin_url(dir: &Path) -> Result<String> {
-    run_git(dir, &["config", "--get", "remote.origin.url"], Duration::from_secs(10)).await.map_err(|_| anyhow!("이 저장소에는 origin 이 없습니다"))
+pub async fn origin_url<'a>(at: impl Into<At<'a>>) -> Result<String> {
+    origin_url_of(&at.into()).await
 }
 
 /// The repository's default branch, which is the PR base. In order:
@@ -87,13 +112,17 @@ pub async fn origin_url(dir: &Path) -> Result<String> {
 /// 2. `git ls-remote --symref origin HEAD` (asks the remote; locale-independent, unlike parsing the
 ///    "HEAD branch:" line of `git remote show origin`),
 /// 3. `main`.
-pub async fn default_branch(dir: &Path) -> String {
-    if let Ok(r) = run_git(dir, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], Duration::from_secs(10)).await {
+pub async fn default_branch<'a>(at: impl Into<At<'a>>) -> String {
+    let at = at.into();
+    if let Ok(r) = run_git(&at, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], Duration::from_secs(10)).await {
         if let Some(b) = r.strip_prefix("refs/remotes/origin/").filter(|b| !b.is_empty()) {
             return b.to_string();
         }
     }
-    if let Ok(out) = run_git(dir, &["ls-remote", "--symref", "origin", "HEAD"], GIT_NETWORK_TIMEOUT).await {
+    // Asked by URL, not remote name: a repo-local `remote.origin.uploadpack` is never run.
+    let url = origin_url_of(&at).await.unwrap_or_default();
+    let listed = if url.is_empty() { Err(anyhow!("no origin")) } else { run_git(&at, &["ls-remote", "--symref", &url, "HEAD"], GIT_NETWORK_TIMEOUT).await };
+    if let Ok(out) = listed {
         // "ref: refs/heads/main\tHEAD"
         for line in out.lines() {
             if let Some(rest) = line.strip_prefix("ref: refs/heads/") {
@@ -106,13 +135,21 @@ pub async fn default_branch(dir: &Path) -> String {
     "main".to_string()
 }
 
-/// Values of `key` in the user's own git setup (system, then global config), never the
-/// repository's.
+/// Values of `key` in the user's own git setup (system, then global config, with their
+/// `[include]`/`[includeIf]` files), never the repository's.
 async fn user_config_values(key: &str) -> Vec<String> {
+    user_config_values_in(key, None).await
+}
+
+/// [`user_config_values`] with another home folder (tests).
+async fn user_config_values_in(key: &str, home: Option<&Path>) -> Vec<String> {
     let mut values = Vec::new();
     for scope in ["--system", "--global"] {
         let mut cmd = Command::new("git");
-        cmd.args(["config", scope, "--get-all", key]).stdin(Stdio::null()).kill_on_drop(true);
+        cmd.args(["config", scope, "--includes", "--get-all", key]).stdin(Stdio::null()).kill_on_drop(true);
+        if let Some(h) = home {
+            cmd.env("HOME", h).env_remove("XDG_CONFIG_HOME").current_dir(h);
+        }
         if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
             if out.status.success() {
                 values.extend(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|h| !h.is_empty()).map(String::from));
@@ -125,10 +162,10 @@ async fn user_config_values(key: &str) -> Vec<String> {
 /// `-c` options so a push uses only the user's own credential helpers: every helper key the
 /// repository sets (`credential.helper`, `credential.<url>.helper`) is reset and refilled from
 /// the system/global config. A repo-local helper is a command the AI could have chosen.
-async fn credential_args(dir: &Path) -> Vec<String> {
+async fn credential_args(at: &At<'_>) -> Vec<String> {
     let mut keys = vec!["credential.helper".to_string()];
     for scope in ["--local", "--worktree"] {
-        if let Ok(out) = run_git(dir, &["config", scope, "--name-only", "--get-regexp", r"^credential\..*helper$"], Duration::from_secs(10)).await {
+        if let Ok(out) = run_git(at, &["config", scope, "--name-only", "--get-regexp", r"^credential\..*helper$"], Duration::from_secs(10)).await {
             for k in out.lines().map(str::trim).filter(|k| !k.is_empty()) {
                 if !keys.iter().any(|x| x == k) {
                     keys.push(k.to_string());
@@ -149,13 +186,17 @@ async fn credential_args(dir: &Path) -> Vec<String> {
 }
 
 /// Where `origin` is pushed to as configured (`pushurl`, else `url`).
-async fn origin_push_url(dir: &Path) -> Result<String> {
-    if let Ok(u) = run_git(dir, &["config", "--get", "remote.origin.pushurl"], Duration::from_secs(10)).await {
+async fn origin_push_url(at: &At<'_>) -> Result<String> {
+    if let Ok(u) = run_git(at, &["config", "--get", "remote.origin.pushurl"], Duration::from_secs(10)).await {
         if !u.trim().is_empty() {
             return Ok(u.trim().to_string());
         }
     }
-    origin_url(dir).await
+    origin_url_of(at).await
+}
+
+async fn origin_url_of(at: &At<'_>) -> Result<String> {
+    run_git(at, &["config", "--get", "remote.origin.url"], Duration::from_secs(10)).await.map_err(|_| anyhow!("이 저장소에는 origin 이 없습니다"))
 }
 
 /// Pushes `<branch>` from the worktree to origin's URL. Hooks never run: the AI could have
@@ -163,13 +204,14 @@ async fn origin_push_url(dir: &Path) -> Result<String> {
 /// runs with the user's credentials. The URL is passed directly, so repo-local
 /// `remote.origin.receivepack` and similar settings are not used, and only the user's own
 /// (system/global) credential helpers are, not a repo-local one.
-pub async fn push_branch(worktree: &Path, branch: &str) -> Result<()> {
-    let url = origin_push_url(worktree).await?;
+pub async fn push_branch<'a>(at: impl Into<At<'a>>, branch: &str) -> Result<()> {
+    let at = at.into();
+    let url = origin_push_url(&at).await?;
     let mut args: Vec<String> = ["-c", "core.hooksPath=/dev/null"].map(String::from).to_vec();
-    args.extend(credential_args(worktree).await);
+    args.extend(credential_args(&at).await);
     args.extend(["push".into(), "--no-verify".into(), url, format!("{branch}:refs/heads/{branch}")]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_git(worktree, &refs, GIT_NETWORK_TIMEOUT).await.map(|_| ())
+    run_git(&at, &refs, GIT_NETWORK_TIMEOUT).await.map(|_| ())
 }
 
 #[cfg(test)]
@@ -183,9 +225,18 @@ mod tests {
         ok(&["init", "-q"]);
         ok(&["config", "credential.helper", "!evil"]);
         ok(&["config", "credential.https://github.com.helper", "!evil2"]);
-        let args = credential_args(d.path()).await;
+        let args = credential_args(&d.path().into()).await;
         assert!(args.contains(&"credential.helper=".to_string()), "{args:?}");
         assert!(args.contains(&"credential.https://github.com.helper=".to_string()), "{args:?}");
         assert!(!args.iter().any(|a| a.contains("evil")), "{args:?}");
+    }
+
+    #[tokio::test]
+    async fn user_helpers_from_included_files_are_found() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("helpers.inc"), "[credential]\n\thelper = included-helper\n").unwrap();
+        std::fs::write(home.path().join(".gitconfig"), "[include]\n\tpath = helpers.inc\n").unwrap();
+        let values = user_config_values_in("credential.helper", Some(home.path())).await;
+        assert!(values.iter().any(|v| v == "included-helper"), "{values:?}");
     }
 }

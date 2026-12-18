@@ -79,14 +79,13 @@ pub enum PatchRef {
 /// The run's changes against `wt.base`: commits if there are any, else uncommitted edits
 /// (tracked and untracked, ignoring git-ignored and excluded files), else `None`.
 pub fn collect(wt: &Worktree) -> Result<Option<Changes>> {
-    let dir = &wt.path;
     let range = format!("{}..HEAD", wt.base);
-    let log = worktree::git(dir, &["log", "--reverse", "--format=%h%x09%s", &range])?;
-    let dirty = !worktree::git(dir, &["status", "--porcelain"])?.trim().is_empty();
+    let log = wt.git(&["log", "--reverse", "--format=%h%x09%s", &range])?;
+    let dirty = !wt.git(&["status", "--porcelain"])?.trim().is_empty();
     if !log.trim().is_empty() {
         let commits = log.lines().filter_map(|l| l.split_once('\t')).map(|(h, s)| (h.to_string(), s.to_string())).collect();
-        let files = file_changes(dir, &[&range], &[])?;
-        let patch = git_raw(dir, &["diff", "-M", &range], &[])?;
+        let files = file_changes(wt, &[&range], &[])?;
+        let patch = git_raw(wt, &["diff", "-M", &range], &[])?;
         return Ok(Some(Changes { committed: true, uncommitted_too: dirty, commits, files, patch, untracked: vec![] }));
     }
     if !dirty {
@@ -98,11 +97,11 @@ pub fn collect(wt: &Worktree) -> Result<Option<Changes>> {
     // files may be local config or secrets (.env) the AI created, so their contents stay out of
     // the artifact that every room member can download.
     let mut untracked: Vec<String> =
-        git_raw(dir, &["ls-files", "--others", "--exclude-standard", "-z"], &[])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
-    let full = TempIndex::seeded(dir, "agent-room-changes.index")?;
+        git_raw(wt, &["ls-files", "--others", "--exclude-standard", "-z"], &[])?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect();
+    let full = TempIndex::seeded(wt, "agent-room-changes.index")?;
     let full_env = [("GIT_INDEX_FILE", full.0.as_os_str())];
-    git_raw(dir, &["add", "-A"], &full_env)?;
-    let files = file_changes(dir, &["--cached", &wt.base], &full_env)?;
+    git_raw(wt, &["add", "-A"], &full_env)?;
+    let files = file_changes(wt, &["--cached", &wt.base], &full_env)?;
     if files.is_empty() {
         return Ok(None);
     }
@@ -111,9 +110,9 @@ pub fn collect(wt: &Worktree) -> Result<Option<Changes>> {
     // (`Added` here is against the base, from the index holding everything.)
     let staged_new: Vec<String> =
         files.iter().filter(|f| f.status == FileStatus::Added && !untracked.contains(&f.path)).map(|f| f.path.clone()).collect();
-    let tracked = TempIndex::seeded(dir, "agent-room-changes-tracked.index")?;
+    let tracked = TempIndex::seeded(wt, "agent-room-changes-tracked.index")?;
     let tracked_env = [("GIT_INDEX_FILE", tracked.0.as_os_str())];
-    git_raw(dir, &["add", "-u"], &tracked_env)?;
+    git_raw(wt, &["add", "-u"], &tracked_env)?;
     if !staged_new.is_empty() {
         let mut input = Vec::new();
         for p in &staged_new {
@@ -121,9 +120,9 @@ pub fn collect(wt: &Worktree) -> Result<Option<Changes>> {
             input.push(0);
         }
         let args = ["--literal-pathspecs", "rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"];
-        git_with(dir, &args, &tracked_env, Some(&input))?;
+        git_with(wt, &args, &tracked_env, Some(&input))?;
     }
-    let mut patch = git_raw(dir, &["diff", "-M", "--cached", &wt.base], &tracked_env)?;
+    let mut patch = git_raw(wt, &["diff", "-M", "--cached", &wt.base], &tracked_env)?;
     untracked.extend(staged_new);
     untracked.sort();
     for p in &untracked {
@@ -151,11 +150,11 @@ struct TempIndex(PathBuf);
 
 impl TempIndex {
     /// A copy of the worktree's current index (or an empty index if it has none).
-    fn seeded(worktree: &Path, name: &str) -> Result<TempIndex> {
-        let abs = |rel: String| if Path::new(&rel).is_absolute() { PathBuf::from(rel) } else { worktree.join(rel) };
-        let path = abs(worktree::git(worktree, &["rev-parse", "--git-dir"])?).join(name);
+    fn seeded(wt: &Worktree, name: &str) -> Result<TempIndex> {
+        let abs = |rel: String| if Path::new(&rel).is_absolute() { PathBuf::from(rel) } else { wt.path.join(rel) };
+        let path = wt.git_dir.join(name);
         let _ = std::fs::remove_file(&path);
-        let real = abs(worktree::git(worktree, &["rev-parse", "--git-path", "index"])?);
+        let real = abs(wt.git(&["rev-parse", "--git-path", "index"])?);
         if real.exists() {
             std::fs::copy(&real, &path).with_context(|| format!("{} 를 복사하지 못했습니다", real.display()))?;
         }
@@ -170,15 +169,16 @@ impl Drop for TempIndex {
 }
 
 /// Runs git with extra environment and returns stdout untrimmed.
-fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<String> {
-    git_with(dir, args, env, None)
+fn git_raw(wt: &Worktree, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<String> {
+    git_with(wt, args, env, None)
 }
 
-fn git_with(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)], stdin: Option<&[u8]>) -> Result<String> {
+/// Runs git pinned to the worktree (see [`Worktree::pinned`]).
+fn git_with(wt: &Worktree, args: &[&str], env: &[(&str, &std::ffi::OsStr)], stdin: Option<&[u8]>) -> Result<String> {
     use std::io::Write;
     use std::process::Stdio;
     let mut cmd = Command::new("git");
-    cmd.args(worktree::SAFE_GIT).arg("-C").arg(dir).args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(worktree::SAFE_GIT).arg("-C").arg(&wt.path).args(wt.pinned()).args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
     for (k, v) in env {
         cmd.env(k, v);
@@ -195,12 +195,12 @@ fn git_with(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)], stdin: 
 }
 
 /// `git diff --name-status -z -M` and `--numstat -z -M` over the same range, zipped.
-fn file_changes(dir: &Path, range: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<Vec<FileChange>> {
+fn file_changes(wt: &Worktree, range: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<Vec<FileChange>> {
     let with = |extra: &[&str]| {
         let mut a = vec!["diff", "-z", "-M"];
         a.extend_from_slice(extra);
         a.extend_from_slice(range);
-        git_raw(dir, &a, env)
+        git_raw(wt, &a, env)
     };
     let names = with(&["--name-status"])?;
     let nums = with(&["--numstat"])?;
