@@ -84,6 +84,7 @@ fn task_from_row(r: &rusqlite::Row<'_>) -> Result<TaskView> {
         claimed_by: r.get::<_, Option<String>>(10)?.map(AgentId),
         result: r.get(11)?,
         created_at: r.get(12)?,
+        workspace_id: None,
     })
 }
 

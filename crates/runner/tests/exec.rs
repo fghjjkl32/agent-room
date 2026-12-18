@@ -452,6 +452,7 @@ fn prompt_mentions_scope_and_no_push() {
         claimed_by: None,
         result: None,
         created_at: 0,
+        workspace_id: None,
     };
     let p = build_prompt(&task, Autonomy::A, Path::new("/w/tree"), false);
     for needle in ["다른 에이전트", "/w/tree", "push", "커밋", "reply", "비밀", "User 에 birthYear 추가", "agent-room-out", "A"] {

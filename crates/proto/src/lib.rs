@@ -60,7 +60,7 @@ macro_rules! id_type {
     )*};
 }
 
-id_type!(RoomId, MemberId, AgentId, TaskId, MessageId, ArtifactId);
+id_type!(RoomId, MemberId, AgentId, TaskId, MessageId, ArtifactId, WorkspaceId);
 
 /// Whether an id is safe to use in file paths and git branch names: 1–64 characters of
 /// `[0-9A-Za-z_-]`. Host ids are ULIDs; anything else from the wire is refused by clients.
@@ -146,6 +146,9 @@ pub struct TaskView {
     pub result: Option<String>,
     /// Unix milliseconds.
     pub created_at: i64,
+    /// Set when this task is an item of a shared workspace. Absent in JSON from older hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
 }
 
 /// A file uploaded for a task (`GET /v1/tasks/{id}/artifacts`), oldest first.
@@ -412,6 +415,230 @@ pub enum Event {
     ThreadPaused { task_id: TaskId },
     /// Room scope rules changed; members should refresh their registered capabilities.
     ScopeChanged,
+    /// A shared workspace changed. Sent to its participants only.
+    WorkspaceChanged { workspace_id: WorkspaceId, seq: u64 },
+}
+
+/// `POST /v1/workspaces`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewWorkspace {
+    pub agent_id: AgentId,
+    pub capability: String,
+    pub title: String,
+    pub members: Vec<MemberId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceState {
+    Open,
+    Finishing,
+    Finished,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspacePhase {
+    Idle,
+    Queued,
+    Running,
+    WaitingAnswer,
+    Finishing,
+    Finished,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceRole {
+    Owner,
+    Participant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMember {
+    pub member_id: MemberId,
+    pub name: String,
+    pub role: WorkspaceRole,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceItem {
+    pub id: TaskId,
+    pub requested_by: MemberId,
+    pub body: String,
+    pub state: ItemState,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
+    /// Result sentence of a finished item (Done, Failed), secrets redacted.
+    pub result: Option<String>,
+    /// The commit after this item finished (Done only).
+    pub commit: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WsMsgKind {
+    Chat,
+    Request,
+    Question,
+    Answer,
+    Result,
+    Failure,
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMessage {
+    pub id: MessageId,
+    pub kind: WsMsgKind,
+    pub by_member: Option<MemberId>,
+    pub item_id: Option<TaskId>,
+    pub reply_to: Option<MessageId>,
+    pub body: String,
+    /// Meaningful for `question` only.
+    pub answered: bool,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceFileChange {
+    /// Value that went through `changes::escape_path`.
+    pub path: String,
+    /// added | modified | deleted | renamed
+    pub status: String,
+    /// `None` for binary files.
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceCommit {
+    pub sha: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceChanges {
+    pub head: String,
+    /// Up to 50.
+    pub files: Vec<WorkspaceFileChange>,
+    pub files_omitted: u32,
+    pub total_added: u64,
+    pub total_removed: u64,
+    /// Up to 20.
+    pub commits: Vec<WorkspaceCommit>,
+    pub patch_artifact_id: Option<ArtifactId>,
+    pub patch_truncated: bool,
+    /// Why the upload failed.
+    pub patch_error: Option<String>,
+    /// The item after which this report was made.
+    pub after_item: TaskId,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceSnapshot {
+    pub id: WorkspaceId,
+    pub room_id: RoomId,
+    pub seq: u64,
+    pub title: String,
+    pub state: WorkspaceState,
+    pub phase: WorkspacePhase,
+    pub owner: WorkspaceMember,
+    pub agent_id: AgentId,
+    pub agent_name: String,
+    pub capability: String,
+    pub repo: Option<String>,
+    pub folder_name: String,
+    pub branch: String,
+    pub base_commit: Option<String>,
+    /// Owner included, remaining participants only, in join order.
+    pub members: Vec<WorkspaceMember>,
+    pub current: Option<WorkspaceItem>,
+    pub queue: Vec<WorkspaceItem>,
+    /// Last 50, oldest first.
+    pub history: Vec<WorkspaceItem>,
+    /// The current item's log, or the last finished item's when there is none.
+    pub worklog: Vec<WorklogEntry>,
+    pub worklog_item: Option<TaskId>,
+    pub worklog_truncated: bool,
+    /// Last 300.
+    pub conversation: Vec<WorkspaceMessage>,
+    pub conversation_truncated: bool,
+    pub changes: Option<WorkspaceChanges>,
+    pub pr_url: Option<String>,
+    pub end_note: Option<String>,
+    pub created_at: i64,
+    pub ended_at: Option<i64>,
+}
+
+/// One line of `GET /v1/workspaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceSummary {
+    pub id: WorkspaceId,
+    pub title: String,
+    pub owner_name: String,
+    pub phase: WorkspacePhase,
+    pub seq: u64,
+    pub member_count: u32,
+    pub queue_len: u32,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceRequest {
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspacePost {
+    pub body: String,
+    #[serde(default)]
+    pub reply_to: Option<MessageId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceStop {
+    pub item_id: TaskId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceInvite {
+    pub members: Vec<MemberId>,
+}
+
+/// `PUT /v1/workspaces/{id}/changes`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceChangesReport {
+    pub changes: WorkspaceChanges,
+}
+
+/// `POST /v1/workspaces/{id}/base`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceBase {
+    pub base_commit: String,
+}
+
+/// `POST /v1/workspaces/{id}/finished`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceFinished {
+    pub pr_url: Option<String>,
+    pub error: Option<String>,
 }
 
 mod hex32 {
@@ -559,5 +786,114 @@ mod tests {
         assert_eq!(effective_autonomy(C, B, None), B);
         assert_eq!(effective_autonomy(C, C, Some(A)), A);
         assert_eq!(effective_autonomy(A, C, Some(C)), A);
+    }
+
+    #[test]
+    fn workspace_snapshot_roundtrips() {
+        let ws = WorkspaceId("w1".into());
+        let member = WorkspaceMember {
+            member_id: MemberId("m1".into()),
+            name: "건우".into(),
+            role: WorkspaceRole::Owner,
+            online: true,
+        };
+        let item = WorkspaceItem {
+            id: TaskId("t1".into()),
+            requested_by: MemberId("m1".into()),
+            body: "요청".into(),
+            state: ItemState::Done,
+            created_at: 1,
+            started_at: Some(2),
+            ended_at: Some(3),
+            result: Some("끝".into()),
+            commit: Some("abc".into()),
+        };
+        let snap = WorkspaceSnapshot {
+            id: ws.clone(),
+            room_id: RoomId("r1".into()),
+            seq: 7,
+            title: "제목".into(),
+            state: WorkspaceState::Open,
+            phase: WorkspacePhase::WaitingAnswer,
+            owner: member.clone(),
+            agent_id: AgentId("a1".into()),
+            agent_name: "에이전트".into(),
+            capability: "code".into(),
+            repo: Some("github.com/o/r".into()),
+            folder_name: "r".into(),
+            branch: "agent-room/ws-w1".into(),
+            base_commit: Some("base".into()),
+            members: vec![member],
+            current: Some(item.clone()),
+            queue: vec![item.clone()],
+            history: vec![item],
+            worklog: vec![WorklogEntry { at: 1, kind: WorklogKind::Changes, text: "x".into() }],
+            worklog_item: Some(TaskId("t1".into())),
+            worklog_truncated: true,
+            conversation: vec![WorkspaceMessage {
+                id: MessageId("g1".into()),
+                kind: WsMsgKind::Question,
+                by_member: Some(MemberId("m1".into())),
+                item_id: Some(TaskId("t1".into())),
+                reply_to: Some(MessageId("g0".into())),
+                body: "?".into(),
+                answered: true,
+                at: 5,
+            }],
+            conversation_truncated: true,
+            changes: Some(WorkspaceChanges {
+                head: "h".into(),
+                files: vec![WorkspaceFileChange {
+                    path: "a.rs".into(),
+                    status: "modified".into(),
+                    added: Some(1),
+                    removed: Some(2),
+                }],
+                files_omitted: 3,
+                total_added: 1,
+                total_removed: 2,
+                commits: vec![WorkspaceCommit { sha: "s".into(), subject: "sub".into() }],
+                patch_artifact_id: Some(ArtifactId("x1".into())),
+                patch_truncated: true,
+                patch_error: Some("err".into()),
+                after_item: TaskId("t1".into()),
+                at: 9,
+            }),
+            pr_url: Some("https://x/pr/1".into()),
+            end_note: Some("note".into()),
+            created_at: 1,
+            ended_at: Some(10),
+        };
+        let back: WorkspaceSnapshot = serde_json::from_slice(&serde_json::to_vec(&snap).unwrap()).unwrap();
+        assert_eq!(back, snap);
+    }
+
+    #[test]
+    fn workspace_changed_event_json() {
+        let e = Event::WorkspaceChanged { workspace_id: WorkspaceId("w1".into()), seq: 42 };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"type":"workspace_changed","workspace_id":"w1","seq":42}"#
+        );
+    }
+
+    #[test]
+    fn old_task_view_without_workspace_id_parses() {
+        let json = r#"{"id":"t","room_id":"r","from_agent":"a","target":{"agent":"b"},"kind":"k","body":"b","autonomy":"A","attachments":[],"state":"queued","claimed_by":null,"result":null,"created_at":1}"#;
+        let v: TaskView = serde_json::from_str(json).unwrap();
+        assert_eq!(v.workspace_id, None);
+        assert!(!serde_json::to_string(&v).unwrap().contains("workspace_id"));
+    }
+
+    #[test]
+    fn phase_and_item_state_snake_case() {
+        assert_eq!(serde_json::to_value(WorkspacePhase::WaitingAnswer).unwrap(), "waiting_answer");
+        assert_eq!(serde_json::to_value(ItemState::Cancelled).unwrap(), "cancelled");
+    }
+
+    #[test]
+    fn workspace_post_reply_to_defaults() {
+        let p: WorkspacePost = serde_json::from_str(r#"{"body":"x"}"#).unwrap();
+        assert_eq!(p.reply_to, None);
     }
 }

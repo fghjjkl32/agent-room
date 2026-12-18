@@ -690,7 +690,8 @@ impl Room {
                     me.register_or_retry().await;
                 }));
             }
-            Event::MemberPending { .. } => {}
+            // Handled when workspace support lands in serve.
+            Event::MemberPending { .. } | Event::WorkspaceChanged { .. } => {}
         }
     }
 
@@ -869,6 +870,7 @@ mod tests {
             claimed_by: Some(worker.clone()),
             result: None,
             created_at: 1,
+            workspace_id: None,
         };
         let msg = |at, kind, from: &AgentId, by| Message {
             id: proto::MessageId(format!("m{at}")),

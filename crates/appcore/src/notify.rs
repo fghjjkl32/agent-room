@@ -194,7 +194,7 @@ fn event_task(e: &Event) -> Option<&TaskId> {
     match e {
         Event::NewMessage(m) => Some(&m.task_id),
         Event::TaskAvailable { task_id } | Event::TaskStateChanged { task_id, .. } | Event::ThreadPaused { task_id } => Some(task_id),
-        Event::MemberPending { .. } | Event::ScopeChanged => None,
+        Event::MemberPending { .. } | Event::ScopeChanged | Event::WorkspaceChanged { .. } => None,
     }
 }
 
@@ -444,6 +444,7 @@ mod tests {
             claimed_by: claimed.map(|c| AgentId(c.into())),
             result: None,
             created_at: 1,
+            workspace_id: None,
         }
     }
 
