@@ -1,0 +1,175 @@
+#!/usr/bin/env node
+// Screenshots of every desktop-app screen in the mock build, light and dark.
+//
+// Run from app/: `npm run shots` (builds the mock app into dist-mock, then runs this).
+// Starts `vite preview` on port 4318 and a headless Chrome, captures each state at 1100x720
+// (device scale 2) into $APP_SHOTS_DIR, then stops both processes it started (by PID).
+
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..", "app");
+const OUT = process.env.APP_SHOTS_DIR ?? "<tmp>";
+const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const PORT = 4318;
+const DEBUG_PORT = 9334;
+const WIDTH = 1100;
+const HEIGHT = 720;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// In-page helpers, sent as source text with each action.
+const HELPERS = `
+  const setValue = (sel, v) => {
+    const el = document.querySelector(sel);
+    if (!el) throw new Error("no element " + sel);
+    el.value = v;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const submit = () => document.querySelector('button[type="submit"]').click();
+  const clickText = (text) => {
+    const b = [...document.querySelectorAll("button, a")].find((e) => e.textContent.trim().startsWith(text));
+    if (!b) throw new Error("no button " + text);
+    b.click();
+  };
+`;
+
+/** name, hash route, optional ?scenario=, optional in-page action. */
+const SHOTS = [
+  { name: "rooms", route: "rooms" },
+  { name: "rooms-empty", route: "rooms", scenario: "empty" },
+  { name: "create", route: "createRoom" },
+  { name: "create-error", route: "createRoom", action: "submit();" },
+  { name: "create-done", route: "createRoom", action: `setValue("#room-name", "모바일팀"); submit();` },
+  { name: "join", route: "joinRoom" },
+  { name: "join-waiting", route: "joinRoom", action: `setValue("#invite", "ar1_example"); setValue("#member-name", "김개발"); submit();` },
+  { name: "join-connect-failed", route: "joinRoom", action: `setValue("#invite", "offline"); setValue("#member-name", "김개발"); submit();` },
+  { name: "room-host", route: "room/r-web" },
+  { name: "room-member", route: "room/r-design" },
+  { name: "thread-done", route: "thread/r-web/t-done" },
+  { name: "thread-done-result", route: "thread/r-web/t-done", action: `clickText("결과");` },
+  { name: "thread-paused", route: "thread/r-web/t-paused" },
+  { name: "thread-claimed", route: "thread/r-web/t-claimed" },
+  { name: "agents", route: "agents" },
+  { name: "activity", route: "activity" },
+  { name: "activity-unreachable", route: "activity", scenario: "unreachable" },
+];
+
+async function waitFor(url, tries = 100) {
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return res;
+    } catch {
+      // not up yet
+    }
+    await sleep(100);
+  }
+  throw new Error(`${url} did not answer`);
+}
+
+class Cdp {
+  constructor(ws) {
+    this.ws = ws;
+    this.id = 0;
+    this.pending = new Map();
+    this.events = new Map();
+    ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { ok, fail } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) fail(new Error(msg.error.message));
+        else ok(msg.result);
+      } else if (msg.method && this.events.has(msg.method)) {
+        this.events.get(msg.method)();
+        this.events.delete(msg.method);
+      }
+    });
+  }
+  static async open(url) {
+    const ws = new WebSocket(url);
+    await new Promise((ok, fail) => {
+      ws.addEventListener("open", ok, { once: true });
+      ws.addEventListener("error", fail, { once: true });
+    });
+    return new Cdp(ws);
+  }
+  send(method, params = {}) {
+    const id = ++this.id;
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return new Promise((ok, fail) => this.pending.set(id, { ok, fail }));
+  }
+  once(method) {
+    return new Promise((ok) => this.events.set(method, ok));
+  }
+}
+
+async function main() {
+  mkdirSync(OUT, { recursive: true });
+  const procs = [];
+  const profile = mkdtempSync(join(tmpdir(), "app-shots-chrome-"));
+  try {
+    const preview = spawn(join(APP, "node_modules", ".bin", "vite"), ["preview", "--outDir", "dist-mock", "--port", String(PORT), "--strictPort"], { cwd: APP, stdio: "ignore" });
+    procs.push(preview);
+    await waitFor(`http://localhost:${PORT}/`);
+
+    const chrome = spawn(
+      CHROME,
+      ["--headless=new", "--mute-audio", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${profile}`, `--remote-debugging-port=${DEBUG_PORT}`, `--window-size=${WIDTH},${HEIGHT}`, "about:blank"],
+      { stdio: "ignore" },
+    );
+    procs.push(chrome);
+    await waitFor(`http://127.0.0.1:${DEBUG_PORT}/json/version`);
+    const targets = await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`)).json();
+    const page = targets.find((t) => t.type === "page");
+    const cdp = await Cdp.open(page.webSocketDebuggerUrl);
+    await cdp.send("Page.enable");
+    await cdp.send("Runtime.enable");
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 2, mobile: false });
+
+    let count = 0;
+    for (const theme of ["light", "dark"]) {
+      await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
+      for (const shot of SHOTS) {
+        const query = shot.scenario ? `?scenario=${shot.scenario}` : "";
+        // A fresh load per shot, so the mock starts from its fixture every time.
+        await cdp.send("Page.navigate", { url: "about:blank" });
+        const loaded = cdp.once("Page.loadEventFired");
+        await cdp.send("Page.navigate", { url: `http://localhost:${PORT}/${query}#${shot.route}` });
+        await loaded;
+        await sleep(500);
+        if (shot.action) {
+          const r = await cdp.send("Runtime.evaluate", { expression: `(() => { ${HELPERS} ${shot.action} })()`, awaitPromise: true });
+          if (r.exceptionDetails) throw new Error(`${shot.name}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+          await sleep(800);
+        }
+        const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
+        const file = join(OUT, `${shot.name}-${theme}.png`);
+        writeFileSync(file, Buffer.from(data, "base64"));
+        count++;
+      }
+    }
+    cdp.ws.close();
+    console.log(`${count} screenshots in ${OUT}`);
+  } finally {
+    // Stop Chrome first, then the preview server, and wait until each has exited.
+    for (const p of procs.reverse()) {
+      if (p.exitCode !== null) continue;
+      const exited = new Promise((ok) => p.once("exit", ok));
+      p.kill("SIGTERM");
+      const gone = await Promise.race([exited.then(() => true), sleep(5000).then(() => false)]);
+      if (!gone) p.kill("SIGKILL");
+    }
+    await sleep(1000); // Chrome's helper processes leave shortly after the browser process.
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
