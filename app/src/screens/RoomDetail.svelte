@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import CreateWorkspace from "../components/CreateWorkspace.svelte";
   import AgentList from "../components/AgentList.svelte";
   import Button from "../components/Button.svelte";
   import Icon from "../components/Icon.svelte";
@@ -9,9 +10,10 @@
   import PendingList from "../components/PendingList.svelte";
   import ScopeEditor from "../components/ScopeEditor.svelte";
   import Spinner from "../components/Spinner.svelte";
-  import { ipc, onEvent, toAppError } from "../lib/ipc";
+  import { ipc, onEvent, onWorkspaceUpdated, toAppError } from "../lib/ipc";
   import { navigate } from "../lib/router";
-  import type { RoomDetail, TaskRow } from "../lib/types";
+  import type { RoomDetail, TaskRow, WorkspaceChoices, WorkspaceSummary } from "../lib/types";
+  import { NO_CODE_CAPABILITY, phaseLabel } from "../lib/workspaceText";
 
   // 방 상세 (spec addendum §5.4): members, agents with what they can do, connection state and the
   // room's threads; the host also gets join approvals, scope rules and new invite codes.
@@ -25,6 +27,10 @@
   let invite: string | null = $state(null);
   let inviteBusy = $state(false);
   let inviteError: string | null = $state(null);
+  let workspaces: WorkspaceSummary[] | null = $state(null);
+  let workspacesError: string | null = $state(null);
+  let choices: WorkspaceChoices | null = $state(null);
+  let creating = $state(false);
   let copied: "idle" | "done" | "failed" = $state("idle");
 
   const connectedLabel = { online: "연결됨", offline: "연결 끊김", connecting: "연결 중" } as const;
@@ -47,6 +53,20 @@
     } catch (e) {
       threadsError = toAppError(e).message;
     }
+  }
+
+  async function loadWorkspaces(): Promise<void> {
+    try {
+      [workspaces, choices] = await Promise.all([ipc.listWorkspaces(roomId), ipc.workspaceChoices(roomId)]);
+      workspacesError = null;
+    } catch (e) {
+      workspacesError = toAppError(e).message;
+    }
+  }
+
+  function workspaceCreated(workspaceId: string): void {
+    creating = false;
+    navigate({ name: "workspace", roomId, workspaceId });
   }
 
   async function decide(memberId: string, approve: boolean): Promise<void> {
@@ -97,7 +117,11 @@
   onMount(() => {
     void loadDetail();
     void loadThreads();
+    void loadWorkspaces();
     const offs = [
+      onWorkspaceUpdated((p) => {
+        if (p.roomId === roomId) void loadWorkspaces();
+      }),
       onEvent("rooms-changed", () => void loadDetail()),
       onEvent("member-pending", (p) => {
         if (p.roomId === roomId) void loadDetail();
@@ -198,6 +222,45 @@
       {#if inviteError}<p class="note error" role="alert">{inviteError}</p>{/if}
     </section>
   {/if}
+
+  <section aria-labelledby="workspaces-title">
+    <h2 class="section-title" id="workspaces-title">공동 작업 공간</h2>
+    {#if workspacesError}
+      <Notice tone="error" text={workspacesError}>
+        <div><Button onclick={() => void loadWorkspaces()}>다시 시도</Button></div>
+      </Notice>
+    {:else if workspaces === null || choices === null}
+      <div class="group"><div class="row muted"><Spinner /> 공동 작업 공간을 불러오는 중입니다.</div></div>
+    {:else}
+      {#if workspaces.length === 0}
+        <div class="group"><div class="row muted">참여 중인 공동 작업 공간이 없습니다.</div></div>
+      {:else}
+        <ul class="group" role="list" aria-label="공동 작업 공간">
+          {#each workspaces as w (w.id)}
+            <li class="row thread">
+              <button type="button" class="thread-link" onclick={() => navigate({ name: "workspace", roomId, workspaceId: w.id })}>
+                <span class="thread-text">
+                  <span class="thread-title">{w.title}</span>
+                  <span class="thread-meta">주인 {w.ownerName} · 참여 {w.memberCount}명</span>
+                </span>
+                {#if w.queueLen > 0}<span class="state">대기 {w.queueLen}개</span>{/if}
+                <span class="state {w.phase}">{phaseLabel(w.phase)}</span>
+                <span class="chev"><Icon name="chevron" /></span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if creating}
+        <CreateWorkspace {roomId} {choices} oncreated={workspaceCreated} oncancel={() => (creating = false)} />
+      {:else}
+        <div class="create">
+          <Button icon="plus" disabled={choices.capabilities.length === 0} onclick={() => (creating = true)}>공동 작업 공간 만들기</Button>
+        </div>
+        {#if choices.capabilities.length === 0}<p class="note">{NO_CODE_CAPABILITY}</p>{/if}
+      {/if}
+    {/if}
+  </section>
 
   <section aria-labelledby="threads-title">
     <h2 class="section-title" id="threads-title">스레드</h2>
@@ -358,6 +421,9 @@
   }
   .state.paused {
     color: var(--warn);
+  }
+  .create {
+    margin-top: var(--space-2);
   }
   .chev {
     color: var(--text-tertiary);

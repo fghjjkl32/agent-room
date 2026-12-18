@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import Sidebar from "./Sidebar.svelte";
+import * as mock from "../lib/mock";
 import { route } from "../lib/router";
 import type { RoomSummary } from "../lib/types";
 
@@ -39,6 +40,26 @@ describe("Sidebar", () => {
     expect(get(route)).toEqual({ name: "activity" });
     await fireEvent.click(screen.getByRole("button", { name: /디자인팀/ }));
     expect(get(route)).toEqual({ name: "room", roomId: "r-design" });
+  });
+
+  it("shows open workspaces under their room and opens one", async () => {
+    render(Sidebar, { rooms, current: { name: "rooms" } });
+    const item = await screen.findByRole("button", { name: "결제 화면 개편" });
+    expect(item.closest("li")?.textContent).toContain("웹팀");
+    expect(within(screen.getByRole("navigation", { name: "참여한 방" })).getAllByRole("button", { name: "결제 화면 개편" })).toHaveLength(1);
+    await fireEvent.click(item);
+    expect(get(route)).toEqual({ name: "workspace", roomId: "r-web", workspaceId: "w-payment" });
+  });
+
+  it("hides finished and closed workspaces", async () => {
+    window.history.replaceState(null, "", "/?ws=closed");
+    mock.reset();
+    render(Sidebar, { rooms, current: { name: "rooms" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: /웹팀/ })).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("button", { name: "결제 화면 개편" })).toBeNull();
+    window.history.replaceState(null, "", "/");
+    mock.reset();
   });
 
   it("says when no room is joined yet", () => {

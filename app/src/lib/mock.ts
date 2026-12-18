@@ -16,7 +16,12 @@ import type {
   TaskRow,
   ThreadDetail,
   UnreachableRoom,
+  WorkspaceChoices,
+  WorkspaceSummary,
+  WorkspaceView,
+  WorkspaceViewer,
 } from "./types";
+import { WS_PATCH_ARTIFACT, WS_PATCH_TEXT, WS_ROOM, derivePhase, pickFromQuery, workspaceFixture } from "./mockWorkspace";
 
 /** Copied from `crates/member/src/net.rs` (test `network_notice_copy_is_exact`). */
 export const NETWORK_NOTICES: Record<NetHint, string> = {
@@ -47,6 +52,9 @@ interface State {
   found: DiscoveredRoomDto[];
   /** Rooms the activity log reports as not answering (scenario `unreachable`). */
   unreachable: UnreachableRoom[];
+  /** Shared workspaces of room `WS_ROOM`, and who is looking (`?ws=`, `?viewer=`). */
+  workspaces: WorkspaceView[];
+  viewer: WorkspaceViewer;
   seq: number;
 }
 
@@ -99,6 +107,7 @@ function doneSteps(): ThreadDetail["steps"] {
 }
 
 function fixture(): State {
+  const picked = pickFromQuery(typeof location === "undefined" ? "" : location.search);
   const web: RoomSummary = { roomId: "r-web", name: "웹팀", isHost: true, connected: "online", memberCount: 3, pendingCount: 1 };
   const design: RoomSummary = { roomId: "r-design", name: "디자인팀", isHost: false, connected: "online", memberCount: 2, pendingCount: 0 };
   const agents = [
@@ -191,6 +200,8 @@ function fixture(): State {
     serveLines: ["러너를 시작했습니다.", "로컬 MCP: http://127.0.0.1:7421/mcp"],
     found: [{ name: "모바일팀", addr: "192.168.0.23", port: 7420 }],
     unreachable: [],
+    workspaces: [workspaceFixture(picked.phase)],
+    viewer: picked.viewer,
     seq: 0,
   };
 }
@@ -269,6 +280,145 @@ function next(prefix: string): string {
 
 function invite(): string {
   return `AR1-${next("invite")}-mock`;
+}
+
+function workspace(roomId: string, id: string): WorkspaceView {
+  if (roomId !== WS_ROOM) fail("공동 작업 공간을 찾지 못했습니다.");
+  return state.workspaces.find((w) => w.id === id) ?? fail("공동 작업 공간을 찾지 못했습니다.");
+}
+
+/** A change to a workspace: bumps `seq`, re-derives the phase and tells the screens. */
+function touch(roomId: string, w: WorkspaceView): void {
+  w.seq += 1;
+  w.phase = derivePhase(w);
+  emit("workspace-updated", { roomId, workspaceId: w.id, seq: w.seq });
+}
+
+function workspaceChoices(roomId: string): WorkspaceChoices {
+  const code = state.settings.agents.flatMap((a) => a.capabilities.filter((c) => c.kind === "code").map((c) => ({ agent: a, cap: c })));
+  return {
+    capabilities: roomId === WS_ROOM ? code.map(({ agent, cap }) => ({ agentId: "a-web", agentName: agent.name, capability: cap.name, folderName: cap.workdir.split("/").pop() ?? cap.workdir })) : [],
+    members: [
+      { memberId: "m-junho", name: "준호" },
+      { memberId: "m-seoyeon", name: "서연" },
+      { memberId: "m-taemin", name: "태민" },
+      { memberId: "m-dahee", name: "다희" },
+    ],
+  };
+}
+
+function summary(w: WorkspaceView): WorkspaceSummary {
+  return { id: w.id, title: w.title, ownerName: w.owner.name, phase: w.phase, seq: w.seq, memberCount: w.members.length, queueLen: w.queue.length, createdAt: 0 };
+}
+
+function workspaceCommand(cmd: string, args: Record<string, unknown>): unknown {
+  const roomId = str(args, "roomId");
+  switch (cmd) {
+    case "list_workspaces":
+      return roomId === WS_ROOM ? state.workspaces.map(summary) : [];
+    case "workspace_choices":
+      return workspaceChoices(roomId);
+    case "create_workspace": {
+      const title = str(args, "title").trim();
+      if (title.length < 1 || [...title].length > 80) fail("제목은 1자 이상 80자 이하로 적어 주세요.");
+      const w = workspaceFixture("idle");
+      w.id = next("w");
+      w.title = title;
+      state.workspaces.push(w);
+      emit("workspace-updated", { roomId, workspaceId: w.id, seq: w.seq });
+      return w.id;
+    }
+    case "workspace_patch":
+      if (str(args, "artifactId") !== WS_PATCH_ARTIFACT) fail("결과물을 찾지 못했습니다.");
+      return { text: WS_PATCH_TEXT, truncated: false };
+    default:
+      break;
+  }
+  const w = workspace(roomId, str(args, "workspaceId"));
+  const open = w.state === "open";
+  const mine = state.viewer;
+  switch (cmd) {
+    case "workspace_detail":
+      return { view: w, viewer: mine };
+    case "workspace_request": {
+      const body = str(args, "body").trim();
+      if (!body) fail("요청 내용을 적어 주세요.");
+      if (!open) fail("이미 마무리했거나 닫은 공동 작업 공간입니다.");
+      const me = w.members.find((m) => m.memberId === mine.memberId);
+      w.queue.push({ id: next("wi"), requesterName: me?.name ?? "나", requesterId: mine.memberId, body, state: "queued", createdAt: Date.now(), startedAt: null, endedAt: null, result: null });
+      touch(roomId, w);
+      return undefined;
+    }
+    case "workspace_cancel": {
+      const id = str(args, "itemId");
+      const it = w.queue.find((i) => i.id === id) ?? fail("대기 중인 요청이 아닙니다.");
+      if (!mine.isOwner && it.requesterId !== mine.memberId) fail("내 요청만 취소할 수 있습니다.");
+      w.queue = w.queue.filter((i) => i.id !== id);
+      w.history.push({ ...it, state: "cancelled", endedAt: Date.now(), result: "취소되었습니다." });
+      touch(roomId, w);
+      return undefined;
+    }
+    case "workspace_post": {
+      const body = str(args, "body").trim();
+      if (!body) fail("내용을 적어 주세요.");
+      const replyTo = typeof args.replyTo === "string" ? args.replyTo : null;
+      const me = w.members.find((m) => m.memberId === mine.memberId);
+      if (replyTo) {
+        if (w.openQuestionId !== replyTo) fail("이미 답한 질문입니다.");
+        const q = w.conversation.find((m) => m.id === replyTo);
+        if (q) q.answered = true;
+        w.openQuestionId = null;
+      }
+      w.conversation.push({ id: next("wm"), kind: replyTo ? "answer" : "chat", authorName: me?.name ?? "나", authorId: mine.memberId, itemId: null, replyTo, body, answered: false, at: Date.now() });
+      touch(roomId, w);
+      return undefined;
+    }
+    case "workspace_stop": {
+      if (!mine.isOwner) fail("주인만 작업을 중단할 수 있습니다.");
+      const cur = w.current ?? fail("실행 중인 요청이 없습니다.");
+      w.history.push({ ...cur, state: "stopped", endedAt: Date.now(), result: "주인이 작업을 중단했습니다." });
+      w.current = null;
+      w.openQuestionId = null;
+      touch(roomId, w);
+      return undefined;
+    }
+    case "workspace_invite": {
+      if (!mine.isOwner) fail("주인만 참여자를 초대할 수 있습니다.");
+      const ids = Array.isArray(args.memberIds) ? args.memberIds.filter((x): x is string => typeof x === "string") : [];
+      for (const c of workspaceChoices(roomId).members) {
+        if (ids.includes(c.memberId) && !w.members.some((m) => m.memberId === c.memberId)) w.members.push({ memberId: c.memberId, name: c.name, role: "participant", online: true });
+      }
+      touch(roomId, w);
+      return undefined;
+    }
+    case "workspace_remove_member": {
+      if (!mine.isOwner) fail("주인만 참여자를 내보낼 수 있습니다.");
+      const id = str(args, "memberId");
+      if (id === w.owner.memberId) fail("주인은 내보낼 수 없습니다.");
+      w.members = w.members.filter((m) => m.memberId !== id);
+      w.queue = w.queue.filter((i) => i.requesterId !== id);
+      touch(roomId, w);
+      return undefined;
+    }
+    case "workspace_leave": {
+      if (mine.isOwner) fail("주인은 나갈 수 없습니다. 공동 작업 공간을 닫아 주세요.");
+      state.workspaces = state.workspaces.filter((x) => x.id !== w.id);
+      emit("workspace-updated", { roomId, workspaceId: w.id, seq: w.seq + 1 });
+      return undefined;
+    }
+    case "workspace_finish":
+    case "workspace_close": {
+      if (!mine.isOwner) fail("주인만 할 수 있습니다.");
+      if (w.current) fail("실행 중인 요청이 있어 지금은 할 수 없습니다.");
+      w.state = cmd === "workspace_finish" ? "finishing" : "closed";
+      if (cmd === "workspace_close") w.endNote = "주인이 공동 작업 공간을 닫았습니다.";
+      w.queue = [];
+      touch(roomId, w);
+      return undefined;
+    }
+    default:
+      return fail(`알 수 없는 명령입니다: ${cmd}`);
+  }
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -396,6 +546,7 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
       state.autostart = args.enabled === true;
       return undefined;
     default:
+      if (cmd.includes("workspace")) return workspaceCommand(cmd, args);
       return fail(`알 수 없는 명령입니다: ${cmd}`);
   }
 }

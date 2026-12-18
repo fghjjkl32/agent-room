@@ -7,6 +7,7 @@ export type Route =
   | { name: "joinRoom" }
   | { name: "room"; roomId: string }
   | { name: "thread"; roomId: string; taskId: string }
+  | { name: "workspace"; roomId: string; workspaceId: string }
   | { name: "agents" }
   | { name: "activity" };
 
@@ -22,6 +23,7 @@ export function parseRoute(path: string): Route {
   }
   if (head === "room" && parts.length === 2) return { name: "room", roomId: a };
   if (head === "thread" && parts.length === 3) return { name: "thread", roomId: a, taskId: b };
+  if (head === "workspace" && parts.length === 3) return { name: "workspace", roomId: a, workspaceId: b };
   return { name: "rooms" };
 }
 
@@ -31,6 +33,8 @@ export function routePath(r: Route): string {
       return `room/${encodeURIComponent(r.roomId)}`;
     case "thread":
       return `thread/${encodeURIComponent(r.roomId)}/${encodeURIComponent(r.taskId)}`;
+    case "workspace":
+      return `workspace/${encodeURIComponent(r.roomId)}/${encodeURIComponent(r.workspaceId)}`;
     default:
       return r.name;
   }

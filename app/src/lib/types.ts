@@ -203,12 +203,151 @@ export interface AppError {
   message: string;
 }
 
+/** A member of a shared workspace. */
+export interface WsMemberDto {
+  memberId: string;
+  name: string;
+  role: "owner" | "participant";
+  online: boolean;
+}
+
+export type WsItemState = "queued" | "running" | "done" | "failed" | "cancelled" | "stopped";
+
+export interface WsItemDto {
+  id: string;
+  requesterName: string;
+  requesterId: string;
+  body: string;
+  state: WsItemState;
+  createdAt: number;
+  startedAt: number | null;
+  endedAt: number | null;
+  result: string | null;
+}
+
+export interface WsMessageDto {
+  id: string;
+  kind: "chat" | "request" | "question" | "answer" | "result" | "failure" | "system";
+  authorName: string;
+  authorId: string | null;
+  itemId: string | null;
+  replyTo: string | null;
+  body: string;
+  answered: boolean;
+  at: number;
+}
+
+export interface WsFileDto {
+  path: string;
+  status: "added" | "modified" | "deleted" | "renamed";
+  added: number | null;
+  removed: number | null;
+}
+
+export interface WsCommitDto {
+  sha: string;
+  subject: string;
+}
+
+export interface WsChangesDto {
+  files: WsFileDto[];
+  filesOmitted: number;
+  totalAdded: number;
+  totalRemoved: number;
+  commits: WsCommitDto[];
+  patchArtifactId: string | null;
+  patchTruncated: boolean;
+  patchError: string | null;
+  afterItem: string;
+  at: number;
+}
+
+export type WorkspacePhase = "idle" | "queued" | "running" | "waiting_answer" | "finishing" | "finished" | "closed";
+
+export interface WorkspaceView {
+  id: string;
+  seq: number;
+  title: string;
+  phase: WorkspacePhase;
+  state: "open" | "finishing" | "finished" | "closed";
+  owner: WsMemberDto;
+  members: WsMemberDto[];
+  agentName: string;
+  capability: string;
+  repo: string | null;
+  folderName: string;
+  branch: string;
+  current: WsItemDto | null;
+  queue: WsItemDto[];
+  history: WsItemDto[];
+  steps: StepDto[];
+  stepsTruncated: boolean;
+  conversation: WsMessageDto[];
+  conversationTruncated: boolean;
+  changes: WsChangesDto | null;
+  prUrl: string | null;
+  endNote: string | null;
+  openQuestionId: string | null;
+}
+
+/** Who is looking: the only values that differ between participants. */
+export interface WorkspaceViewer {
+  memberId: string;
+  isOwner: boolean;
+}
+
+export interface WorkspaceDetail {
+  view: WorkspaceView;
+  viewer: WorkspaceViewer;
+}
+
+export interface WorkspaceSummary {
+  id: string;
+  title: string;
+  ownerName: string;
+  phase: WorkspacePhase;
+  seq: number;
+  memberCount: number;
+  queueLen: number;
+  createdAt: number;
+}
+
+export interface WsCapabilityChoice {
+  agentId: string;
+  agentName: string;
+  capability: string;
+  folderName: string;
+}
+
+export interface WsMemberChoice {
+  memberId: string;
+  name: string;
+}
+
+export interface WorkspaceChoices {
+  capabilities: WsCapabilityChoice[];
+  members: WsMemberChoice[];
+}
+
+export interface PatchText {
+  text: string;
+  truncated: boolean;
+}
+
+/** The shell's `workspace-updated` event: the workspace's snapshot reached `seq`. */
+export interface WorkspaceUpdatedEvent {
+  roomId: string;
+  workspaceId: string;
+  seq: number;
+}
+
 export interface EventPayloads {
   "rooms-changed": null;
   "join-progress": JoinProgress;
   "member-pending": { roomId: string; memberId: string; name: string };
   "thread-updated": { roomId: string; taskId: string };
   "serve-line": string;
+  "workspace-updated": WorkspaceUpdatedEvent;
   navigate: { route: string };
 }
 

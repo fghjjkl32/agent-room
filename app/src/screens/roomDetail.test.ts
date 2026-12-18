@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RoomDetail from "./RoomDetail.svelte";
+import CreateWorkspace from "../components/CreateWorkspace.svelte";
 import { ipc, IpcError } from "../lib/ipc";
 import * as mock from "../lib/mock";
 import { route } from "../lib/router";
@@ -91,5 +92,58 @@ describe("RoomDetail", () => {
   it("shows the error for a room this PC has not joined", async () => {
     render(RoomDetail, { roomId: "r-missing" });
     expect((await screen.findByRole("alert")).textContent).toContain("이 PC 가 참여한 방이 아닙니다.");
+  });
+});
+
+describe("RoomDetail workspaces", () => {
+  it("shows_workspace_section_and_disabled_create", async () => {
+    vi.spyOn(ipc, "workspaceChoices").mockResolvedValue({ capabilities: [], members: [] });
+    render(RoomDetail, { roomId: "r-web" });
+    expect(await screen.findByRole("heading", { name: "공동 작업 공간" })).toBeTruthy();
+    const list = await screen.findByRole("list", { name: "공동 작업 공간" });
+    const row = within(list).getByRole("button", { name: /결제 화면 개편/ });
+    expect(row.textContent).toContain("민지");
+    expect(row.textContent).toContain("작업 중");
+    expect(row.textContent).toContain("대기 1개");
+    const create = screen.getByRole("button", { name: "공동 작업 공간 만들기" }) as HTMLButtonElement;
+    expect(create.disabled).toBe(true);
+    expect(screen.getByText("코드 작업을 등록해야 만들 수 있습니다.")).toBeTruthy();
+    await fireEvent.click(row);
+    expect(get(route)).toEqual({ name: "workspace", roomId: "r-web", workspaceId: "w-payment" });
+  });
+
+  it("enables creating when a code capability exists and opens the new workspace", async () => {
+    render(RoomDetail, { roomId: "r-web" });
+    const create = (await screen.findByRole("button", { name: "공동 작업 공간 만들기" })) as HTMLButtonElement;
+    await waitFor(() => expect(create.disabled).toBe(false));
+    expect(screen.queryByText("코드 작업을 등록해야 만들 수 있습니다.")).toBeNull();
+    await fireEvent.click(create);
+    await fireEvent.input(screen.getByLabelText("제목"), { target: { value: "  새 작업  " } });
+    await fireEvent.click(screen.getByLabelText("준호"));
+    await fireEvent.click(screen.getByRole("button", { name: "만들기" }));
+    await waitFor(() => expect(get(route).name).toBe("workspace"));
+  });
+
+  it("create_workspace_limits_three_members", async () => {
+    const created = vi.spyOn(ipc, "createWorkspace");
+    const choices = await ipc.workspaceChoices("r-web");
+    expect(choices.members.length).toBeGreaterThanOrEqual(4);
+    render(CreateWorkspace, { roomId: "r-web", choices, oncreated: () => {}, oncancel: () => {} });
+    const boxes = () => screen.getAllByRole("checkbox") as HTMLInputElement[];
+    for (const b of boxes().slice(0, 3)) await fireEvent.click(b);
+    expect(boxes().map((b) => b.checked)).toEqual([true, true, true, false]);
+    expect(boxes().map((b) => b.disabled)).toEqual([false, false, false, true]);
+    await fireEvent.click(boxes()[0]);
+    expect(boxes()[3].disabled).toBe(false);
+
+    const submit = screen.getByRole("button", { name: "만들기" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    await fireEvent.input(screen.getByLabelText("제목"), { target: { value: "가".repeat(81) } });
+    expect(submit.disabled).toBe(true);
+    await fireEvent.input(screen.getByLabelText("제목"), { target: { value: "가".repeat(80) } });
+    expect(submit.disabled).toBe(false);
+    await fireEvent.click(submit);
+    await waitFor(() => expect(created).toHaveBeenCalledTimes(1));
+    expect(created).toHaveBeenCalledWith("r-web", "a-web", "웹 프론트 수정", "가".repeat(80), ["m-seoyeon", "m-taemin"]);
   });
 });

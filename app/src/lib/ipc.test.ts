@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { IpcError, ipc, ipcMode, NO_SHELL, onEvent, toAppError, usesMock } from "./ipc";
+import { IpcError, ipc, ipcMode, NO_SHELL, onEvent, onWorkspaceUpdated, toAppError, usesMock } from "./ipc";
 import { reset } from "./mock";
 import { parseRoute, routePath } from "./router";
 
@@ -87,5 +87,72 @@ describe("ipc mode", () => {
     const stop = onEvent("rooms-changed", () => {});
     expect(typeof stop).toBe("function");
     stop();
+  });
+});
+
+describe("mock workspace", () => {
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+    reset();
+  });
+
+  it("defaults to the running phase for the owner", async () => {
+    const { view, viewer } = await ipc.workspaceDetail("r-web", "w-payment");
+    expect(view.title).toBe("결제 화면 개편");
+    expect(view.phase).toBe("running");
+    expect(viewer.isOwner).toBe(true);
+    expect(view.changes).toMatchObject({ totalAdded: 42, totalRemoved: 7 });
+    expect(view.changes?.files).toHaveLength(3);
+    expect(view.changes?.commits).toHaveLength(2);
+    expect(view.steps.length).toBeGreaterThanOrEqual(6);
+    expect((await ipc.workspacePatch("r-web", view.changes!.patchArtifactId!)).text).toContain("diff --git");
+  });
+
+  it("workspaceDetail honors ?ws=running&viewer=participant", async () => {
+    window.history.replaceState(null, "", "/?ws=running&viewer=participant");
+    reset();
+    const { view, viewer } = await ipc.workspaceDetail("r-web", "w-payment");
+    expect(view.phase).toBe("running");
+    expect(viewer).toEqual({ memberId: "m-junho", isOwner: false });
+    await expect(ipc.workspaceStop("r-web", "w-payment", "wi-1")).rejects.toBeInstanceOf(IpcError);
+  });
+
+  it("has a fixture for every phase", async () => {
+    for (const phase of ["idle", "queued", "running", "waiting_answer", "finishing", "finished", "closed"]) {
+      window.history.replaceState(null, "", `/?ws=${phase}`);
+      reset();
+      const { view } = await ipc.workspaceDetail("r-web", "w-payment");
+      expect(view.phase).toBe(phase);
+    }
+    window.history.replaceState(null, "", "/?ws=waiting_answer");
+    reset();
+    const { view } = await ipc.workspaceDetail("r-web", "w-payment");
+    expect(view.conversation.find((m) => m.id === view.openQuestionId)?.body).toBe("#3B5BDB 와 #4C6EF5 중 무엇인가요?");
+    window.history.replaceState(null, "", "/?ws=finished");
+    reset();
+    expect((await ipc.workspaceDetail("r-web", "w-payment")).view.prUrl).toMatch(/^https:\/\//);
+  });
+
+  it("mutations update the fixture, bump seq and emit workspace-updated", async () => {
+    const seen: number[] = [];
+    const stop = onWorkspaceUpdated((e) => seen.push(e.seq));
+    const before = (await ipc.workspaceDetail("r-web", "w-payment")).view.seq;
+    await ipc.workspaceRequest("r-web", "w-payment", "버튼 모서리를 둥글게");
+    const after = (await ipc.workspaceDetail("r-web", "w-payment")).view;
+    expect(after.seq).toBe(before + 1);
+    expect(after.queue.map((i) => i.body)).toContain("버튼 모서리를 둥글게");
+    expect(seen).toEqual([before + 1]);
+    stop();
+  });
+
+  it("answering the open question clears it and returns to running", async () => {
+    window.history.replaceState(null, "", "/?ws=waiting_answer");
+    reset();
+    const { view } = await ipc.workspaceDetail("r-web", "w-payment");
+    await ipc.workspacePost("r-web", "w-payment", "#4C6EF5", view.openQuestionId!);
+    const next = (await ipc.workspaceDetail("r-web", "w-payment")).view;
+    expect(next.phase).toBe("running");
+    expect(next.openQuestionId).toBeNull();
+    await expect(ipc.workspacePost("r-web", "w-payment", "또", view.openQuestionId!)).rejects.toBeInstanceOf(IpcError);
   });
 });

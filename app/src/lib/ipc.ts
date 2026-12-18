@@ -18,11 +18,16 @@ import type {
   JoinTicket,
   MessageDto,
   NetHint,
+  PatchText,
   RoomDetail,
   RoomSummary,
   SaveResult,
   TaskRow,
   ThreadDetail,
+  WorkspaceChoices,
+  WorkspaceDetail,
+  WorkspaceSummary,
+  WorkspaceUpdatedEvent,
 } from "./types";
 
 /** Where calls go: the mock, the Tauri shell, or nowhere (a real build opened outside the app). */
@@ -106,7 +111,27 @@ export const ipc = {
   mcpConfigText: () => call<string>("mcp_config_text"),
   appStatus: () => call<AppStatus>("app_status"),
   setAutostart: (enabled: boolean) => call<void>("set_autostart", { enabled }),
+  listWorkspaces: (roomId: string) => call<WorkspaceSummary[]>("list_workspaces", { roomId }),
+  workspaceChoices: (roomId: string) => call<WorkspaceChoices>("workspace_choices", { roomId }),
+  createWorkspace: (roomId: string, agentId: string, capability: string, title: string, memberIds: string[]) =>
+    call<string>("create_workspace", { roomId, agentId, capability, title, memberIds }),
+  workspaceDetail: (roomId: string, workspaceId: string) => call<WorkspaceDetail>("workspace_detail", { roomId, workspaceId }),
+  workspaceRequest: (roomId: string, workspaceId: string, body: string) => call<void>("workspace_request", { roomId, workspaceId, body }),
+  workspaceCancel: (roomId: string, workspaceId: string, itemId: string) => call<void>("workspace_cancel", { roomId, workspaceId, itemId }),
+  workspacePost: (roomId: string, workspaceId: string, body: string, replyTo?: string) => call<void>("workspace_post", { roomId, workspaceId, body, replyTo }),
+  workspaceStop: (roomId: string, workspaceId: string, itemId: string) => call<void>("workspace_stop", { roomId, workspaceId, itemId }),
+  workspaceInvite: (roomId: string, workspaceId: string, memberIds: string[]) => call<void>("workspace_invite", { roomId, workspaceId, memberIds }),
+  workspaceRemoveMember: (roomId: string, workspaceId: string, memberId: string) => call<void>("workspace_remove_member", { roomId, workspaceId, memberId }),
+  workspaceLeave: (roomId: string, workspaceId: string) => call<void>("workspace_leave", { roomId, workspaceId }),
+  workspaceFinish: (roomId: string, workspaceId: string) => call<void>("workspace_finish", { roomId, workspaceId }),
+  workspaceClose: (roomId: string, workspaceId: string) => call<void>("workspace_close", { roomId, workspaceId }),
+  workspacePatch: (roomId: string, artifactId: string) => call<PatchText>("workspace_patch", { roomId, artifactId }),
 };
+
+/** Calls `cb` whenever a shared workspace's snapshot changed (`{ roomId, workspaceId, seq }`). */
+export function onWorkspaceUpdated(cb: (e: WorkspaceUpdatedEvent) => void): () => void {
+  return onEvent("workspace-updated", cb);
+}
 
 /** Calls `cb` for each `name` event until the returned function is called. */
 export function onEvent<K extends EventName>(name: K, cb: (payload: EventPayloads[K]) => void): () => void {

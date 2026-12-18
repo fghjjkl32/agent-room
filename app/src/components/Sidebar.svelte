@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import Icon, { type IconName } from "./Icon.svelte";
+  import { ipc, onEvent, onWorkspaceUpdated } from "../lib/ipc";
   import { navigate, type Route } from "../lib/router";
-  import type { RoomSummary } from "../lib/types";
+  import type { RoomSummary, WorkspaceSummary } from "../lib/types";
+  import { isOpenPhase } from "../lib/workspaceText";
 
   let { rooms, current }: { rooms: RoomSummary[]; current: Route } = $props();
 
@@ -10,6 +13,34 @@
     { route: "activity", label: "활동 기록", icon: "activity" },
     { route: "agents", label: "내 에이전트 설정", icon: "agent" },
   ];
+
+  // The open shared workspaces under each room, loaded here so every screen shows them.
+  let workspaces: Record<string, WorkspaceSummary[]> = $state({});
+
+  async function loadWorkspaces(roomId: string): Promise<void> {
+    try {
+      const list = await ipc.listWorkspaces(roomId);
+      workspaces[roomId] = list.filter((w) => isOpenPhase(w.phase));
+    } catch {
+      // The room screen shows the failure; the sidebar keeps what it had.
+    }
+  }
+
+  $effect(() => {
+    for (const r of rooms) void loadWorkspaces(r.roomId);
+  });
+
+  onMount(() => {
+    const offs = [
+      onWorkspaceUpdated((p) => void loadWorkspaces(p.roomId)),
+      onEvent("rooms-changed", () => rooms.forEach((r) => void loadWorkspaces(r.roomId))),
+    ];
+    return () => offs.forEach((off) => off());
+  });
+
+  function workspaceActive(roomId: string, id: string): boolean {
+    return current.name === "workspace" && current.roomId === roomId && current.workspaceId === id;
+  }
 
   const statusLabel = { online: "연결됨", offline: "연결 끊김", connecting: "연결 중" } as const;
 
@@ -58,6 +89,16 @@
               {/if}
               {#if room.isHost}<span class="badge">방장</span>{/if}
             </button>
+            {#each workspaces[room.roomId] ?? [] as w (w.id)}
+              <button
+                type="button"
+                class="item sub"
+                aria-current={workspaceActive(room.roomId, w.id) ? "page" : undefined}
+                onclick={() => navigate({ name: "workspace", roomId: room.roomId, workspaceId: w.id })}
+              >
+                <span class="label">{w.title}</span>
+              </button>
+            {/each}
           </li>
         {/each}
       </ul>
@@ -111,6 +152,11 @@
     text-align: left;
     font-size: var(--text-body);
     cursor: default;
+  }
+  .item.sub {
+    min-height: 28px;
+    padding-left: 32px;
+    color: var(--text-secondary);
   }
   .item:hover {
     background: var(--bg-hover);
