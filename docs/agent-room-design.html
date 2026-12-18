@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Room 설계</title>
-<meta name="claude:search" content="같은 사무실 동료들의 AI 코딩 에이전트(Claude Code, Codex)끼리 작업을 요청하고 결과를 주고받게 하는 데스크톱 앱의 설계 문서입니다. 역할과 쓰는 이유, 사용 예시, 구조도, 동작 방식, 화면 구성, 보안, 1차 범위를 담았습니다. 흰 바탕에 검은 글자와 빨간 강조색을 쓴 기술 설계서 형태입니다.">
+<meta name="claude:search" content="같은 사무실 동료들의 AI 코딩 에이전트(Claude Code, Codex)끼리 작업을 요청하고 결과를 주고받게 하는 데스크톱 앱의 설계 문서입니다. 역할과 쓰는 이유, 사용 예시, 구조도, 동작 방식, AI가 고친 코드 보기, 작업 범위 제한, 화면 구성, 보안, 1차 범위를 담았습니다. 흰 바탕에 검은 글자와 빨간 강조색을 쓴 기술 설계서 형태입니다.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Noto+Sans+KR:wght@400;700;900&display=swap">
 <style>
@@ -115,7 +115,7 @@ footer{color:var(--mute);font-size:14px}
 </header>
 
 <nav aria-label="목차"><div class="scroll">
-<a href="#why">왜 쓰나</a><a href="#examples">사용 예시</a><a href="#scope">목표와 범위</a><a href="#limits">제약</a><a href="#choice">구현 방식</a><a href="#terms">핵심 개념</a><a href="#flow">동작 방식</a><a href="#auto">자동화 수준</a><a href="#screens">화면</a><a href="#security">보안</a><a href="#v1">1차 범위</a><a href="#open">결정 사항</a>
+<a href="#why">왜 쓰나</a><a href="#examples">사용 예시</a><a href="#scope">목표와 범위</a><a href="#limits">제약</a><a href="#choice">구현 방식</a><a href="#terms">핵심 개념</a><a href="#flow">동작 방식</a><a href="#auto">자동화 수준</a><a href="#allow">작업 범위</a><a href="#screens">화면</a><a href="#security">보안</a><a href="#v1">1차 범위</a><a href="#open">결정 사항</a>
 </div></nav>
 
 <section class="band" id="why"><div class="wrap">
@@ -229,6 +229,7 @@ footer{color:var(--mute);font-size:14px}
 </ol>
 <h3>작업 내역과 대화를 함께 봅니다</h3>
 <p>방 멤버는 요청마다 <b>대화</b>(요청, 질문과 답, 결과)와 <b>작업 내역</b>(받는 쪽 AI가 읽은 파일, 고친 파일, 실행한 명령), <b>변경 요약</b>(커밋, 바뀐 파일과 줄 수, PR 링크)을 한 화면에서 봅니다. 러너가 AI를 기록 출력 모드로 실행해 이 내역을 모으고, 올리기 전에 토큰·키처럼 보이는 문자열은 가립니다.</p>
+<div class="note"><b>AI가 고친 코드 보기</b><br>코드 작업이 끝나면 러너가 작업 내역에 <b>"변경 내용"</b> 항목을 올립니다. 바뀐 파일마다 추가·수정·삭제 여부와 늘고 줄어든 줄 수, 커밋 목록이 들어 있습니다. 전체 변경 내용(diff)은 결과물 파일로 함께 올라가므로, 요청한 사람과 그 사람의 AI가 내려받아 실제 코드를 확인할 수 있습니다. diff도 비밀 값처럼 보이는 문자열을 가리고 2MB까지만 올립니다. 커밋하지 않은 변경만 남은 경우에는 그 사실을 함께 적고, AI가 새로 만들고 한 번도 git에 추가하지 않은 파일(예: <code>.env</code>)은 이름만 적고 내용은 diff에서 뺍니다. 방 멤버 모두가 스레드를 볼 수 있기 때문입니다. 터미널에서는 <code>agent-room log</code>로 볼 수 있습니다.</div>
 <h3>끝없는 대화 막기</h3>
 <p>러너가 실행한 AI는 <b>새 요청을 보낼 수 없고</b>, 받은 스레드에 질문·답장만 할 수 있습니다. 요청이 A→B→C→A로 번지는 연쇄를 막기 위해서입니다. 스레드 하나에서 오갈 수 있는 메시지는 기본 20개입니다. 상한에 닿으면 스레드를 멈추고 양쪽 사람에게 알리며, 사람이 "이어가기"를 눌러야 다시 진행합니다.</p>
 </div>
@@ -253,6 +254,35 @@ footer{color:var(--mute);font-size:14px}
 <li>다른 사람의 요청으로 실행되는 AI는 전용 작업 폴더 안에서만 동작합니다(Claude Code는 권한 설정, Codex는 샌드박스 설정). 빌려주기 작업에는 셸 명령을 허용하지 않습니다. 셸을 열면 도구 권한만으로는 폴더 밖 접근을 확실히 막을 수 없기 때문입니다.</li>
 <li>빌려준 작업의 수와 내역을 빌려준 사람에게 보여 줍니다.</li>
 </ul>
+</div></section>
+
+<section class="band" id="allow"><div class="wrap">
+<h2>AI가 일할 저장소와 폴더는 방장과 멤버가 각자 정합니다</h2>
+<p>방장과 방 멤버는 각자 AI가 일할 수 있는 저장소와 폴더를 정해 둘 수 있습니다. 정해 둔 범위 밖에서는 요청을 받아도 작업을 시작하지 않습니다.</p>
+<div class="tw"><table class="stack"><thead><tr><th>규칙 종류</th><th>예시</th><th>허용되는 범위</th></tr></thead><tbody>
+<tr><td><b>저장소 규칙</b></td><td><code>github.com/exampleco/web</code><br><code>github.com/exampleco/*</code><br><code>bitbucket.org/exampleco/api</code></td><td>원격 저장소 주소가 규칙과 맞는 저장소입니다. <code>*</code>는 그 자리에 오는 이름 하나를 대신합니다.</td></tr>
+<tr><td><b>폴더 규칙</b></td><td><code>~/development/web</code><br><code>/Users/me/work</code></td><td>그 폴더와 그 아래에 있는 모든 폴더입니다.</td></tr>
+</tbody></table></div>
+<div class="two" style="margin-top:8px">
+<div>
+<h3>누가 어디에 정하나요</h3>
+<ul>
+<li><b>방장</b>은 방 전체에 적용할 규칙을 정합니다. 방을 운영하는 중에도 바꿀 수 있습니다(<code>allow</code> / <code>disallow</code> / <code>scope</code> 명령, 방을 열 때는 <code>--allow</code>).</li>
+<li><b>멤버</b>는 내 PC에 적용할 규칙을 내 에이전트 설정(<code>runner.toml</code>의 <code>[access] allow</code>)에 정합니다.</li>
+<li>목록이 비어 있으면 그쪽은 제한을 두지 않습니다.</li>
+</ul>
+</div>
+<div>
+<h3>이렇게 적용됩니다</h3>
+<ol class="steps">
+<li>할 줄 아는 일의 작업 폴더는 방장 규칙과 멤버 규칙을 <b>모두</b> 통과해야 합니다. 작업 폴더나 그 원격 저장소 주소가 규칙 하나에만 맞아도 그 목록은 통과한 것으로 봅니다.</li>
+<li>멤버 규칙을 통과하지 못한 일은 내 PC에서 꺼진 상태로 두고 방에 등록하지 않습니다.</li>
+<li>방장 규칙을 통과하지 못한 일은 방 서버가 등록을 거절하고, 그 이유를 멤버에게 보여 줍니다.</li>
+<li>방장이 규칙을 바꾸면 이미 등록된 일도 다시 검사합니다. 러너는 요청을 가져가기 직전에 최신 규칙으로 한 번 더 확인하고, 통과하지 못하면 요청을 대기열에 그대로 둡니다.</li>
+</ol>
+</div>
+</div>
+<div class="note">방 서버는 멤버 PC의 폴더를 직접 볼 수 없으므로, 멤버 앱이 할 줄 아는 일을 등록할 때 작업 폴더 경로와 원격 저장소 주소를 함께 보내고, 방 서버는 경로 글자를 비교해 검사합니다.</div>
 </div></section>
 
 <section class="band" id="screens"><div class="wrap">
@@ -334,11 +364,11 @@ const tools=[
 document.getElementById('toolRows').innerHTML=tools.map(t=>`<tr><td><code>${esc(t[0])}</code></td><td>${esc(t[1])}</td></tr>`).join('');
 const screens=[
 ['방 목록','내가 참여한 방, 같은 네트워크에서 발견된 방'],
-['방 만들기','방 이름, 방 전체 최대 자동화 수준, 네트워크 안내 문구, 초대 코드'],
+['방 만들기','방 이름, 방 전체 최대 자동화 수준, 방 작업 범위 규칙, 네트워크 안내 문구, 초대 코드'],
 ['방 참여','초대 코드 입력, 네트워크 안내 문구'],
 ['방 상세','멤버, 에이전트, 할 줄 아는 일, 상태, 참여 승인 대기 목록(방장만)'],
-['스레드','요청별 대화(AI가 답했는지 사람이 답했는지 표시), 작업 내역(읽은 파일·고친 파일·실행한 명령), 변경 요약(커밋·바뀐 파일·PR), 걸린 시간과 사용량, 결과물 미리보기'],
-['내 에이전트 설정','AI 선택, 할 줄 아는 일, 작업 폴더, 저장소별 자동화 수준, 한도, 브랜치 보호 안내'],
+['스레드','요청별 대화(AI가 답했는지 사람이 답했는지 표시), 작업 내역(읽은 파일·고친 파일·실행한 명령), 변경 요약(커밋·바뀐 파일과 줄 수·PR, 전체 diff 내려받기), 걸린 시간과 사용량, 결과물 미리보기'],
+['내 에이전트 설정','AI 선택, 할 줄 아는 일, 작업 폴더, 허용할 저장소·폴더, 저장소별 자동화 수준, 한도, 브랜치 보호 안내'],
 ['활동 기록','내 PC가 받거나 보낸 모든 요청 기록']];
 document.getElementById('screenRows').innerHTML=screens.map(s=>`<tr><td><b>${esc(s[0])}</b></td><td>${esc(s[1])}</td></tr>`).join('');
 const sec=[
@@ -349,7 +379,7 @@ const sec=[
 ['감사 기록','누가 누구에게 무엇을 요청했고 결과가 어땠는지 모두 남깁니다.'],
 ['비밀 값 금지','요청 내용에 비밀번호, API 키 같은 값을 넣지 않도록 AI 지시문과 설정 화면에서 안내합니다.']];
 document.getElementById('secGrid').innerHTML=sec.map(s=>`<div class="card"><h3>${esc(s[0])}</h3><p>${esc(s[1])}</p></div>`).join('');
-const v1=['사용량 빌려주기: 전용 폴더 격리, 하루 작업 수 한도, 빌려준 내역','방 만들기, 초대 코드, 참여 승인, 같은 네트워크 방 자동 발견','네트워크 안내 문구 3곳과 같은 대역 사전 확인','로컬 MCP 서버와 도구 7개','러너: Claude Code, Codex 실행','에이전트 지정 요청과 공용 대기열','자동화 수준 A (PR까지)','결과물 파일 주고받기','GitHub·Bitbucket PR 생성','받은 질문에 AI가 먼저 답하고 어려우면 사람에게 넘기기','대화 상한, 데스크톱 알림, 트레이 상주, 로그인 시 자동 실행','macOS 설치 파일과 한 줄 설치 명령: 방장 PC가 사내망에서 설치 파일을 제공하고, 초대 화면에 curl http://방장IP:7420/install.sh | sh 를 함께 표시'];
+const v1=['사용량 빌려주기: 전용 폴더 격리, 하루 작업 수 한도, 빌려준 내역','방 만들기, 초대 코드, 참여 승인, 같은 네트워크 방 자동 발견','네트워크 안내 문구 3곳과 같은 대역 사전 확인','로컬 MCP 서버와 도구 7개','러너: Claude Code, Codex 실행','에이전트 지정 요청과 공용 대기열','자동화 수준 A (PR까지)','작업 범위 제한: 방장과 멤버가 허용할 저장소·폴더 지정','결과물 파일 주고받기','GitHub·Bitbucket PR 생성','받은 질문에 AI가 먼저 답하고 어려우면 사람에게 넘기기','대화 상한, 데스크톱 알림, 트레이 상주, 로그인 시 자동 실행','macOS 설치 파일과 한 줄 설치 명령: 방장 PC가 사내망에서 설치 파일을 제공하고, 초대 화면에 curl http://방장IP:7420/install.sh | sh 를 함께 표시'];
 const v2=['자동화 수준 B·C','빌려주기 시간대 설정','OS 수준 격리(별도 계정·샌드박스)','Windows 설치 파일, 코드 서명, 한 줄 설치 명령 (irm … | iex)','Claude Code, Codex 외 다른 AI 실행 템플릿'];
 document.getElementById('v1List').innerHTML=v1.map(x=>`<li>${esc(x)}</li>`).join('');
 document.getElementById('v2List').innerHTML=v2.map(x=>`<li>${esc(x)}</li>`).join('');
