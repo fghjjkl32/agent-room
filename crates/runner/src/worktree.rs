@@ -108,6 +108,12 @@ pub fn workspace_branch(id: &WorkspaceId) -> String {
     format!("agent-room/ws-{id}")
 }
 
+/// Whether `source`'s repo still has the workspace branch ([`open_workspace`] re-attaches it).
+pub fn workspace_branch_exists(source: &Path, id: &WorkspaceId) -> bool {
+    proto::is_safe_id(id.as_str())
+        && git(source, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", workspace_branch(id))]).is_ok()
+}
+
 /// Opens the shared workspace's worktree `<home>/workspaces/<id>/wt` on [`workspace_branch`]:
 /// created from `base` (or `source`'s `HEAD`) when missing, reused as it is when present.
 /// `Worktree.base` is `base`, else the new `HEAD` (a reused worktree: its current `HEAD`).

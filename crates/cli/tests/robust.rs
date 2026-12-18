@@ -541,6 +541,35 @@ async fn serve_runs_workspace_items_in_order() {
     r.h.shutdown().await;
 }
 
+/// With two run slots the next item is announced while the previous one still reports its
+/// changes. Serve keeps one item of a workspace in flight, report included: every item builds on
+/// the one before, so no done item's commit is dropped by the next item's reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_slots_never_drop_a_done_items_commit() {
+    let r = WsRoom::new().await;
+    let toml = r.web_home.path().join("runner.toml");
+    let cfg = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{cfg}max_concurrent = 2\n")).unwrap();
+    let served = r.serve().await;
+    let ws = r.create().await;
+    let mut ids = Vec::new();
+    for (i, who) in ["가", "나", "다", "라", "마"].iter().enumerate() {
+        let client = if i % 2 == 0 { &r.app } else { &r.design };
+        ids.push(client.workspace_request(&ws, &format!("{who}\nTOUCH f{i}.txt")).await.unwrap().id);
+    }
+    let last = ids.last().unwrap().clone();
+    let s = r.wait_snap("five items done and reported", &ws, |s| done(s, 5) && s.changes.as_ref().is_some_and(|c| c.after_item == last)).await;
+    let base = s.base_commit.clone().unwrap();
+    let log = git(&r.repo, &["log", "--format=%s", &format!("{base}..agent-room/ws-{ws}")]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), vec!["agent-room: 마", "agent-room: 라", "agent-room: 다", "agent-room: 나", "agent-room: 가"], "{log}");
+    assert_eq!(s.changes.as_ref().map(|c| c.commits.len()), Some(5), "{:#?}", s.changes);
+    let refused = r.lines.lock().unwrap().iter().filter(|l| l.contains("가져오지 않았습니다")).count();
+    assert_eq!(refused, 0, "{:#?}", r.lines.lock().unwrap());
+
+    served.shutdown().await;
+    r.h.shutdown().await;
+}
+
 /// The host's stop sends no task event: serve learns it from `workspace_changed`, wakes the
 /// item's heartbeat (30 s interval here), gets `stale_lease` and stops the AI at once. The next
 /// item can only run once that run ended (one run at a time), long before the 30 s sleep or beat.
@@ -780,9 +809,41 @@ async fn host_restart_mid_item_keeps_seq_and_reruns() {
     r.h.shutdown().await;
 }
 
-/// The last done item was never reported and its worktree is gone: nothing can report it, so
-/// serve says so once. Finishing is refused (`changes_pending`) until the next item's report
-/// arrives; that report covers the branch, and finishing works again.
+/// The last done item was never reported and its worktree is gone, its branch left: serve
+/// re-attaches the branch and reports it, then runs the next item on top of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_reports_from_the_branch_when_the_worktree_is_gone() {
+    let r = WsRoom::new().await;
+    let served = r.serve().await;
+    let ws = r.create().await;
+    served.shutdown().await;
+
+    let first = r.app.workspace_request(&ws, "첫째").await.unwrap();
+    let agent = r.web.agents().await.unwrap().into_iter().find(|a| a.name == "web-agent").unwrap().id;
+    let lease = r.web.claim(&first.id, &agent).await.unwrap().lease_id;
+    let wt = runner::worktree::open_workspace(&r.repo, r.web_home.path(), &ws, None).unwrap();
+    r.web.workspace_set_base(&ws, &wt.base).await.unwrap();
+    std::fs::write(wt.workdir.join("first.txt"), "first\n").unwrap();
+    git(&wt.workdir, &["add", "first.txt"]);
+    git(&wt.workdir, &["commit", "-q", "-m", "agent-room: 첫째"]);
+    r.web.finish(&first.id, TaskState::Done, "끝", &lease).await.unwrap();
+    runner::workspace::discard_workspace(r.web_home.path(), &r.repo, &ws, false).unwrap();
+    let second = r.design.workspace_request(&ws, "둘째\nTOUCH second.txt").await.unwrap();
+
+    let served = r.serve().await;
+    let s = r.wait_snap("second item reported", &ws, |s| s.changes.as_ref().is_some_and(|c| c.after_item == second.id)).await;
+    let log = git(&r.repo, &["log", "--format=%s", &format!("{}..agent-room/ws-{ws}", wt.base)]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), vec!["agent-room: 둘째", "agent-room: 첫째"], "{log}");
+    assert_eq!(s.changes.as_ref().map(|c| c.commits.len()), Some(2), "{:#?}", s.changes);
+    assert!(!r.lines.lock().unwrap().iter().any(|l| l.contains("알릴 수 없습니다")), "{:#?}", r.lines.lock().unwrap());
+
+    served.shutdown().await;
+    r.h.shutdown().await;
+}
+
+/// The last done item was never reported and its worktree and branch are gone: nothing can
+/// report it, so serve says so once. Neither the next item (`changes_pending` on claim) nor
+/// finishing can go on; closing still ends the workspace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn serve_says_once_when_an_unreported_item_cannot_be_reported() {
     let r = WsRoom::new().await;
@@ -796,12 +857,12 @@ async fn serve_says_once_when_an_unreported_item_cannot_be_reported() {
     let wt = runner::worktree::open_workspace(&r.repo, r.web_home.path(), &ws, None).unwrap();
     r.web.workspace_set_base(&ws, &wt.base).await.unwrap();
     r.web.finish(&first.id, TaskState::Done, "끝", &lease).await.unwrap();
-    runner::workspace::discard_workspace(r.web_home.path(), &r.repo, &ws, false).unwrap();
+    runner::workspace::discard_workspace(r.web_home.path(), &r.repo, &ws, true).unwrap();
     let e = r.web.workspace_finish(&ws).await.unwrap_err();
     assert_eq!(e.code(), Some("changes_pending"), "{e}");
 
     let served = r.serve().await;
-    let said = "이 PC 에 작업 복사본이 없습니다";
+    let said = "이 PC 에 작업 복사본과 브랜치가 없습니다";
     wait_until("serve says the report is impossible", &r.lines, || {
         let n = r.lines.lock().unwrap().iter().filter(|l| l.contains(said)).count();
         async move { n > 0 }
@@ -813,10 +874,14 @@ async fn serve_says_once_when_an_unreported_item_cannot_be_reported() {
     assert_eq!(r.lines.lock().unwrap().iter().filter(|l| l.contains(said)).count(), 1, "{:#?}", r.lines.lock().unwrap());
     let e = r.web.workspace_finish(&ws).await.unwrap_err();
     assert_eq!(e.code(), Some("changes_pending"), "{e}");
-    // The next item runs and its report unblocks finishing.
+    // The next item is not taken (serve does not try; the host would refuse it).
     let second = r.design.workspace_request(&ws, "둘째\nTOUCH second.txt").await.unwrap();
-    r.wait_snap("second item reported", &ws, |s| s.changes.as_ref().is_some_and(|c| c.after_item == second.id)).await;
-    r.web.workspace_finish(&ws).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let s = r.app.workspace(&ws).await.unwrap();
+    assert!(s.current.is_none() && s.queue.first().map(|i| &i.id) == Some(&second.id), "{s:#?}");
+    assert_eq!(r.web.claim(&second.id, &agent).await.unwrap_err().code(), Some("changes_pending"));
+    assert!(!r.lines.lock().unwrap().iter().any(|l| l.contains("가져오지 않았습니다")), "{:#?}", r.lines.lock().unwrap());
+    r.web.workspace_close(&ws).await.unwrap();
 
     served.shutdown().await;
     r.h.shutdown().await;

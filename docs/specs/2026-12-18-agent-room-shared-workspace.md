@@ -370,7 +370,7 @@ pub struct WorkspaceFinished { pub pr_url: Option<String>, pub error: Option<Str
 동작 세부 사항은 다음과 같습니다.
 
 - **요청 추가**: `create_task` 와 같은 함수로 요청 행을 만듭니다. `from_agent` 와 `target` 은 주인의 에이전트, `kind` 는 `capability` 이름, `autonomy` 는 `A`, `attachments` 는 비어 있습니다. 같은 트랜잭션에서 `workspace_items` 와 공동 대화의 `request` 글을 추가합니다. 새 항목이 대기열 맨 앞이면 `TaskAvailable` 을 주인 멤버에게만 보냅니다.
-- **가져가기 제한**: `queue.rs` 의 `claim_task` 는 `workspace_id` 가 있으면 두 가지를 더 확인합니다. 가져가는 에이전트가 `workspaces.agent_id` 인지(`403 not_workspace_agent`), 그 항목이 실행 중인 항목 없이 대기열 맨 앞인지(`409 not_your_turn`)입니다.
+- **가져가기 제한**: `queue.rs` 의 `claim_task` 는 `workspace_id` 가 있으면 두 가지를 더 확인합니다. 가져가는 에이전트가 `workspaces.agent_id` 인지(`403 not_workspace_agent`), 그 항목이 실행 중인 항목 없이 대기열 맨 앞인지(`409 not_your_turn`)입니다. 마지막으로 끝난(`done`) 항목의 변경 보고가 아직 오지 않았으면 `409 changes_pending` 으로 거절합니다. 다음 항목은 보고된 `head` 로 되돌린 뒤 시작하므로, 보고 전에 시작하면 그 항목의 커밋이 사라지기 때문입니다. 러너의 `serve` 도 한 공동 작업 공간의 항목을 변경 보고가 끝날 때까지 하나만 실행합니다(`max_concurrent` 가 2 이상이어도 같습니다).
 - **다음 항목 알림**: 항목이 끝나거나 취소되어 맨 앞이 바뀌면 새 맨 앞 항목에 `TaskAvailable` 을 보냅니다. `available_for_member`(재연결 시 다시 알리기)도 공동 작업 공간마다 맨 앞 항목 하나만 돌려줍니다.
 - **질문 미러링**: `threads.rs` 의 `post_message` 는 요청 행에 `workspace_id` 가 있고 종류가 `question` 이면 공동 대화에 `question` 글을 추가하고 `thread_msg` 에 원본 id 를 적습니다. 질문의 `needs_human` 은 항상 참으로 저장합니다.
 - **답하기**: `POST .../messages` 에 `reply_to` 가 있으면 그 글이 열린 질문인지 확인한 뒤, 같은 트랜잭션에서 (1) 질문의 `answered` 를 1 로 바꾸고, (2) 항목 스레드에 `kind = answer`, `from = 주인 에이전트`, `answered_by = human` 인 메시지를 넣고(기존 `insert_message`, 스레드 상한 검사 포함), (3) 공동 대화에 `answer` 글을 추가합니다. AI 쪽은 기존 `wait_for_update` 로 이 답을 받습니다. 스레드 상한에 걸리면 `423 thread_paused` 를 돌려주고, 방장이 기존 `resume_thread` 로 풀 수 있습니다.
@@ -649,7 +649,7 @@ pub async fn workspace_close(&self, id: &WorkspaceId) -> Result<()>;
 - **proto** (`crates/proto/src/lib.rs` 테스트): `WorkspaceSnapshot`, `Event::WorkspaceChanged` 의 JSON 왕복. `workspace_id` 가 없는 옛 `TaskView` JSON 을 읽을 수 있는지. 옛 버전이 `workspace_changed` 이벤트를 받아도 다른 이벤트 처리에 영향이 없는지.
 - **host** (`crates/host/tests/workspaces.rs`, 공용 도구는 `tests/common/mod.rs`):
   - 만들기 권한(남의 에이전트, 빌려주기 "할 줄 아는 일", 같은 "할 줄 아는 일"에 두 번째 공동 작업 공간, 4명 초과)
-  - 순서: 맨 앞이 아닌 항목 가져가기 `409 not_your_turn`, 다른 에이전트 `403 not_workspace_agent`, 실행 중 두 번째 가져가기 거절
+  - 순서: 맨 앞이 아닌 항목 가져가기 `409 not_your_turn`, 다른 에이전트 `403 not_workspace_agent`, 실행 중 두 번째 가져가기 거절, 마지막 `done` 항목의 보고 전 가져가기 `409 changes_pending`
   - 취소 권한(본인, 주인, 다른 참여자 거절), 대기열 상한
   - 질문 미러링, 아무 참여자의 첫 답 성공, 두 번째 답 `409 already_answered`, 답이 항목 스레드에 `answer` 로 들어가는지
   - 중단 후 작업 중 신호와 완료가 `409 stale_lease`

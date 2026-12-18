@@ -485,6 +485,11 @@ pub(crate) async fn claim_task(
             if !is_next_item(&store, ws, &id).map_err(internal)? {
                 return Err(ApiError(StatusCode::CONFLICT, "not_your_turn"));
             }
+            // The run resets to the reported `head`: before the last done item's change report
+            // arrives, that item's commit would be dropped (spec §6.1, final review I1).
+            if store.changes_pending(ws).map_err(internal)? {
+                return Err(ApiError(StatusCode::CONFLICT, "changes_pending"));
+            }
         }
         match &task.target {
             Target::Agent(a) if a != &req.agent_id => return Err(ApiError(FORBIDDEN, "not_target")),

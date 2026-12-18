@@ -622,59 +622,25 @@ async fn base_and_changes() {
         Some("b0")
     );
 
+    let put = |token: &str, c: WorkspaceChanges| {
+        let (fx, token, path) = (&fx, token.to_string(), format!("/v1/workspaces/{id}/changes"));
+        async move { send(fx, reqwest::Method::PUT, &token, &path, Some(json!({ "changes": c }))).await }
+    };
     let one = request(&fx, a, &id, "하나").await;
     let two = request(&fx, a, &id, "둘").await;
-    for item in [&one, &two] {
+    // Each item's report arrives before the next item starts (claim waits for it).
+    for (item, head) in [(&one, "c1"), (&two, "c2")] {
         let lease = start_item(&fx, &item.id).await;
-        assert_eq!(
-            finish(
-                &fx.host,
-                &fx.c,
-                owner,
-                &item.id,
-                TaskState::Done,
-                "완료",
-                &lease
-            )
-            .await
-            .status(),
-            200
-        );
+        assert_eq!(finish(&fx.host, &fx.c, owner, &item.id, TaskState::Done, "완료", &lease).await.status(), 200);
+        assert_eq!(err(put(&a.token, changes(head, &item.id)).await).await, (403, "owner_only".into()));
+        ok(put(owner, changes(head, &item.id)).await).await;
     }
-    let put = |token: &str, c: WorkspaceChanges| {
-        let (fx, token, path) = (
-            &fx,
-            token.to_string(),
-            format!("/v1/workspaces/{id}/changes"),
-        );
-        async move {
-            send(
-                fx,
-                reqwest::Method::PUT,
-                &token,
-                &path,
-                Some(json!({ "changes": c })),
-            )
-            .await
-        }
-    };
-    assert_eq!(
-        err(put(&a.token, changes("c2", &two.id)).await).await,
-        (403, "owner_only".into())
-    );
-    ok(put(owner, changes("c2", &two.id)).await).await;
-    assert_eq!(
-        err(put(owner, changes("c1", &one.id)).await).await,
-        (409, "stale_report".into())
-    );
+    assert_eq!(err(put(owner, changes("c1", &one.id)).await).await, (409, "stale_report".into()));
     let s = snap(&fx, owner, &id).await;
     assert_eq!(s.changes.as_ref().map(|c| c.head.as_str()), Some("c2"));
     let h2 = s.history.iter().find(|i| i.id == two.id).unwrap();
     assert_eq!(h2.commit.as_deref(), Some("c2"));
-    assert_eq!(
-        s.history.iter().find(|i| i.id == one.id).unwrap().commit,
-        None
-    );
+    assert_eq!(s.history.iter().find(|i| i.id == one.id).unwrap().commit.as_deref(), Some("c1"));
 }
 
 #[tokio::test]
@@ -1516,13 +1482,35 @@ async fn finish_waits_for_last_report() {
     let two = request(&fx, a, &id, "둘").await;
     let lease = start_item(&fx, &two.id).await;
     finish_item(&fx, &two.id, &lease, TaskState::Done, "완료").await;
+    assert_eq!(err(post(&fx, owner, &finish_path, json!({})).await).await, (409, "changes_pending".into()));
+    assert_eq!(snap(&fx, owner, &id).await.state, WorkspaceState::Open);
+    ok(send(&fx, reqwest::Method::PUT, owner, &format!("/v1/workspaces/{id}/changes"), Some(json!({"changes": changes("c2", &two.id)}))).await).await;
     // A failed item after it does not need a report.
     let three = request(&fx, a, &id, "셋").await;
     let lease = start_item(&fx, &three.id).await;
     finish_item(&fx, &three.id, &lease, TaskState::Failed, "실패").await;
-    assert_eq!(err(post(&fx, owner, &finish_path, json!({})).await).await, (409, "changes_pending".into()));
-    assert_eq!(snap(&fx, owner, &id).await.state, WorkspaceState::Open);
-    ok(send(&fx, reqwest::Method::PUT, owner, &format!("/v1/workspaces/{id}/changes"), Some(json!({"changes": changes("c2", &two.id)}))).await).await;
     ok(post(&fx, owner, &finish_path, json!({})).await).await;
     assert_eq!(snap(&fx, owner, &id).await.state, WorkspaceState::Finishing);
+}
+
+/// The next item cannot start before the change report of the last done item arrived: its run
+/// resets to the reported `head` and would drop that item's commit (`409 changes_pending`).
+#[tokio::test]
+async fn claim_waits_for_last_report() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let owner = &fx.owner.token;
+    let one = request(&fx, a, &id, "하나").await;
+    let lease = start_item(&fx, &one.id).await;
+    finish_item(&fx, &one.id, &lease, TaskState::Done, "완료").await;
+    let two = request(&fx, a, &id, "둘").await;
+    assert_eq!(err(claim(&fx.host, &fx.c, owner, &two.id, &fx.agent_id).await).await, (409, "changes_pending".into()));
+    ok(post(&fx, owner, &format!("/v1/workspaces/{id}/base"), json!({"base_commit": "b0"})).await).await;
+    ok(send(&fx, reqwest::Method::PUT, owner, &format!("/v1/workspaces/{id}/changes"), Some(json!({"changes": changes("c1", &one.id)}))).await).await;
+    let lease = start_item(&fx, &two.id).await;
+    // A failed item needs no report: the item after it may start at once.
+    finish_item(&fx, &two.id, &lease, TaskState::Failed, "실패").await;
+    let three = request(&fx, a, &id, "셋").await;
+    start_item(&fx, &three.id).await;
 }

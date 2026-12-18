@@ -1222,6 +1222,14 @@ impl Store {
         )?)
     }
 
+    /// Whether the last done item's change report has not arrived yet (its commit is not in
+    /// `head`): finishing and the next claim wait for it.
+    pub(crate) fn changes_pending(&self, ws: &WorkspaceId) -> Result<bool> {
+        let done = self.last_done_position(ws)?;
+        let reported = self.last_reported_position(ws)?;
+        Ok(done.is_some_and(|d| reported.is_none_or(|r| r < d)))
+    }
+
     /// Raises the `seq` of every open or finishing workspace (host start: presence was lost).
     pub(crate) fn bump_open_workspaces(&mut self) -> Result<usize> {
         let tx = self.conn.transaction()?;
@@ -1904,9 +1912,7 @@ pub(crate) async fn ws_finish(
         }
         // The last done item's commit reaches `head` only with its change report: finishing
         // before it would leave that commit out of the PR.
-        let done = store.last_done_position(&id).map_err(internal)?;
-        let reported = store.last_reported_position(&id).map_err(internal)?;
-        if done.is_some_and(|d| reported.is_none_or(|r| r < d)) {
+        if store.changes_pending(&id).map_err(internal)? {
             return Err(fail(StatusCode::CONFLICT, "changes_pending"));
         }
         store.ws_finish(&row, state.now()).map_err(internal)?;

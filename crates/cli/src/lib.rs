@@ -798,18 +798,27 @@ impl Room {
     }
 
     /// [`Room::pick`], and for a shared-workspace item the capability the workspace was made on
-    /// (spec §6.4). A workspace whose last change report failed takes no item.
+    /// (spec §6.4). A workspace takes no item while one of its items runs or reports here (one
+    /// in flight per workspace, whatever `max_concurrent` allows) or while the last done item's
+    /// changes are not reported (the next run resets to the reported `head`).
     async fn pick_task(self: &Arc<Self>, task: &TaskView) -> Option<Picked> {
         let Some(ws) = &task.workspace_id else {
             return self.pick(task).map(|(a, c, id)| (a, c, id, None));
         };
-        if self.workspaces.lock().unwrap().held.contains_key(ws) {
-            return None;
+        {
+            let st = self.workspaces.lock().unwrap();
+            if st.held.contains_key(ws) || st.wakes.contains_key(ws) {
+                return None;
+            }
         }
         let snap = self.client.workspace(ws).await.ok()?;
         if let Some(item) = self.unreported(&snap) {
             self.hold(ws, item, None);
             self.spawn(self.clone().check_boxed(ws.clone()));
+            return None;
+        }
+        if unreported_done(&snap).is_some() {
+            // Running now (it reports its own) or impossible to report (said once).
             return None;
         }
         let (agent, cap, id) = self.workspace_cap(&snap)?;
@@ -835,7 +844,14 @@ impl Room {
     async fn run_item(self: &Arc<Self>, cap: &CapabilityCfg, task: &TaskView, mut ctx: RunContext, ws: WorkspaceId) -> bool {
         let wake = Arc::new(tokio::sync::Notify::new());
         ctx.heartbeat_wake = Some(wake.clone());
-        self.workspaces.lock().unwrap().wakes.insert(ws.clone(), wake);
+        {
+            // Another item of this workspace got here first (two slots, two events).
+            let mut st = self.workspaces.lock().unwrap();
+            if st.wakes.contains_key(&ws) {
+                return false;
+            }
+            st.wakes.insert(ws.clone(), wake);
+        }
         let out = run_workspace_item(cap, task, &self.client, &ctx).await;
         self.workspaces.lock().unwrap().wakes.remove(&ws);
         let ran = match out {
@@ -937,7 +953,8 @@ impl Room {
             }
         }
         if let (Some(item), false) = (&held, snap.state == WorkspaceState::Open) {
-            // The host takes change reports only while the workspace is open.
+            // Finishing starts only after the last report (`changes_pending`), so a hold left
+            // now belongs to an item whose commit can no longer reach the PR.
             self.workspaces.lock().unwrap().held.remove(ws);
             if snap.state == WorkspaceState::Finishing {
                 self.say(&format!("{REPORT_FAILED}: 공동 작업 공간 '{}' 이 마무리 중이라 항목 {item} 의 변경 내용을 더는 알릴 수 없습니다. 그 항목의 커밋은 PR 에 들어가지 않습니다.", snap.title));
@@ -993,24 +1010,28 @@ impl Room {
     }
 
     /// The last done item of an open workspace whose changes the host does not have yet, when its
-    /// worktree is here and no item of it runs here now (a running item reports its own). When the
-    /// worktree is missing it says once that the report is impossible.
+    /// commit is here (worktree, or the workspace branch a report re-attaches) and no item of it
+    /// runs here now (a running item reports its own). When neither is left it says once that the
+    /// report is impossible.
     fn unreported(&self, snap: &WorkspaceSnapshot) -> Option<TaskId> {
         if snap.state != WorkspaceState::Open || self.workspaces.lock().unwrap().wakes.contains_key(&snap.id) {
             return None;
         }
-        let last = snap.history.iter().rev().find(|i| i.state == proto::ItemState::Done)?;
-        if snap.changes.as_ref().is_some_and(|c| c.after_item == last.id) {
-            return None;
-        }
+        let last = unreported_done(snap)?;
         if self.home.join("workspaces").join(snap.id.as_str()).join("wt").exists() {
-            return Some(last.id.clone());
+            return Some(last.clone());
         }
-        // The commit lives only in a worktree that is gone: nothing here can report it.
+        if let Some((_, cap, _)) = self.workspace_cap(snap) {
+            if runner::worktree::workspace_branch_exists(&cap.workdir, &snap.id) {
+                return Some(last.clone());
+            }
+        }
+        // The commit lived only in a worktree and branch that are gone: nothing can report it,
+        // and the host starts no further item before that report.
         if self.workspaces.lock().unwrap().told_lost.insert(snap.id.clone()) {
             self.say(&format!(
-                "공동 작업 공간 '{}' 의 마지막 요청({}) 변경 내용을 알릴 수 없습니다. 이 PC 에 작업 복사본이 없습니다. 다음 요청이 끝나면 함께 알립니다. 그 전에는 마무리할 수 없고, 닫기로 끝낼 수 있습니다(PR 은 만들어지지 않습니다).",
-                snap.title, last.id
+                "공동 작업 공간 '{}' 의 마지막 요청({}) 변경 내용을 알릴 수 없습니다. 이 PC 에 작업 복사본과 브랜치가 없습니다. 다음 요청을 실행할 수 없고 마무리도 할 수 없습니다. 닫기로 끝낼 수 있습니다(PR 은 만들어지지 않습니다).",
+                snap.title, last
             ));
         }
         None
@@ -1125,6 +1146,18 @@ impl Room {
     }
 }
 
+/// The last done item of an open workspace whose change report the host does not have yet.
+fn unreported_done(snap: &WorkspaceSnapshot) -> Option<&TaskId> {
+    if snap.state != WorkspaceState::Open {
+        return None;
+    }
+    let last = snap.history.iter().rev().find(|i| i.state == proto::ItemState::Done)?;
+    if snap.changes.as_ref().is_some_and(|c| c.after_item == last.id) {
+        return None;
+    }
+    Some(&last.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1227,3 +1260,4 @@ mod tests {
         assert!(s.contains("작업 기록 (기타): from a newer version"), "{s}");
     }
 }
+
