@@ -90,6 +90,19 @@ pub fn create(source: &Path, home: &Path, task: &TaskId) -> Result<Worktree> {
     Ok(Worktree { path, branch, base, source: source.to_path_buf(), workdir, git_dir })
 }
 
+/// Whether `s` is a commit hash as the host hands it out (`^[0-9a-fA-F]{7,64}$`), so it can never
+/// be read by git as an option or a revision expression.
+pub fn is_commit_hash(s: &str) -> bool {
+    (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn check_commit(s: &str) -> Result<()> {
+    if !is_commit_hash(s) {
+        bail!("커밋 값 {s:?} 가 올바르지 않습니다");
+    }
+    Ok(())
+}
+
 /// `agent-room/ws-<id>`: the branch of a shared workspace.
 pub fn workspace_branch(id: &WorkspaceId) -> String {
     format!("agent-room/ws-{id}")
@@ -98,9 +111,13 @@ pub fn workspace_branch(id: &WorkspaceId) -> String {
 /// Opens the shared workspace's worktree `<home>/workspaces/<id>/wt` on [`workspace_branch`]:
 /// created from `base` (or `source`'s `HEAD`) when missing, reused as it is when present.
 /// `Worktree.base` is `base`, else the new `HEAD` (a reused worktree: its current `HEAD`).
+/// A reused worktree that is not on the workspace branch is put back on it.
 pub fn open_workspace(source: &Path, home: &Path, id: &WorkspaceId, base: Option<&str>) -> Result<Worktree> {
     if !proto::is_safe_id(id.as_str()) {
         bail!("공동 작업 공간 id '{id}' 가 올바르지 않습니다");
+    }
+    if let Some(b) = base {
+        check_commit(b)?;
     }
     let dir = home.join("workspaces").join(id.as_str());
     let path = dir.join("wt");
@@ -126,6 +143,12 @@ pub fn open_workspace(source: &Path, home: &Path, id: &WorkspaceId, base: Option
             git(source, &["worktree", "add", "--quiet", "-b", &branch, path_s, &start])?;
         }
     }
+    if reuse {
+        let on = git(&path, &["symbolic-ref", "--quiet", "HEAD"]).unwrap_or_default();
+        if on != format!("refs/heads/{branch}") {
+            git(&path, &["checkout", "--quiet", "--force", &branch])?;
+        }
+    }
     exclude_run_dirs(&path)?;
     let head = git(&path, &["rev-parse", "HEAD"])?;
     let base = base.map(str::to_string).unwrap_or(head);
@@ -140,6 +163,7 @@ pub fn open_workspace(source: &Path, home: &Path, id: &WorkspaceId, base: Option
 /// `agent-room-in` and `agent-room-out`, and git-ignored files (build caches such as
 /// `node_modules`; no `-x`), are kept.
 pub fn reset_to(wt: &Worktree, commit: &str) -> Result<()> {
+    check_commit(commit)?;
     wt.git(&["reset", "--hard", "--quiet", commit])?;
     wt.git(&["clean", "-fd", "-q", "-e", crate::prompt::IN_DIR, "-e", crate::prompt::OUT_DIR])?;
     Ok(())
@@ -469,5 +493,28 @@ mod tests {
         assert_eq!(again.branch, wt.branch);
         assert_eq!(again.base, base);
         assert!(wt.path.join("node_modules/a").exists());
+        // A reused worktree that left its branch is put back on it.
+        git_ok(&wt.path, &["checkout", "-q", "-b", "elsewhere"]);
+        open_workspace(&repo, &home, &id, Some(&base)).unwrap();
+        assert_eq!(git(&wt.path, &["symbolic-ref", "HEAD"]).unwrap(), "refs/heads/agent-room/ws-w1");
+    }
+
+    #[test]
+    fn commit_values_are_checked_before_git_sees_them() {
+        assert!(is_commit_hash("0123abc") && is_commit_hash(&"f".repeat(64)) && is_commit_hash("ABCDEF0"));
+        for bad in ["", "012345", "--orphan", "HEAD", "main", "0123abc~1", "0123abc^{commit}", &"a".repeat(65)] {
+            assert!(!is_commit_hash(bad), "{bad}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_ok(&repo, &["init", "-q", "-b", "main"]);
+        git_ok(&repo, &["-c", "user.name=t", "-c", "user.email=t@e", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "i"]);
+        let id = WorkspaceId("w2".into());
+        assert!(open_workspace(&repo, tmp.path(), &id, Some("--help")).is_err());
+        let wt = open_workspace(&repo, tmp.path(), &id, None).unwrap();
+        assert!(reset_to(&wt, "HEAD~1").is_err());
+        assert!(reset_to(&wt, "--hard").is_err());
+        reset_to(&wt, &wt.base).unwrap();
     }
 }

@@ -23,6 +23,9 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
 
+/// Shared-workspace runs flush their worklog at least this often (decision 16, R15).
+const WORKSPACE_WORKLOG_MAX: Duration = Duration::from_secs(2);
+
 /// How long to wait for the AI process to be reaped after it was killed on timeout.
 const KILL_WAIT: Duration = Duration::from_secs(5);
 
@@ -197,6 +200,9 @@ pub struct RunContext {
     /// `sandbox-exec`, or `None` where it is missing (then runs are refused unless
     /// `privacy.unsafe_no_sandbox`). Default: [`sandbox::available`].
     pub sandbox_exec: Option<PathBuf>,
+    /// Notified to make the heartbeat beat now instead of at its next tick (shared workspaces:
+    /// the owner stopped the item, and the next beat answers `stale_lease`). Default `None`.
+    pub heartbeat_wake: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl RunContext {
@@ -217,6 +223,7 @@ impl RunContext {
             finish_retry: [8, 16, 32, 64].map(Duration::from_secs).to_vec(),
             privacy: PrivacyCfg::default(),
             sandbox_exec: sandbox::available(),
+            heartbeat_wake: None,
         }
     }
 }
@@ -264,22 +271,38 @@ pub async fn scope_block(cap: &CapabilityCfg, client: &RoomClient, ctx: &RunCont
     }
 }
 
+/// Checks every run needs before a task is claimed: a safe task id, the scope rules, the OS
+/// sandbox and a Claude login. `Some(reason)` means the task must not be claimed now.
+pub async fn preflight(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient, ctx: &RunContext) -> Option<String> {
+    // The id becomes a folder name, a branch name and a recursive-delete target.
+    if !proto::is_safe_id(task.id.as_str()) {
+        return Some(format!("작업 id {:?} 가 올바르지 않아 가져오지 않았습니다.", task.id.as_str()));
+    }
+    if let Some(reason) = scope_block(cap, client, ctx).await {
+        return Some(reason);
+    }
+    if let Some(reason) = no_sandbox(ctx.sandbox_exec.as_deref(), &ctx.privacy) {
+        return Some(reason);
+    }
+    claude_login_env(&ctx.home, &ctx.agent).err()
+}
+
+/// Where `execute` runs the AI.
+#[derive(Debug, Clone)]
+pub enum RunDir {
+    /// A fresh worktree per code task (or a lending folder), made by `execute`.
+    PerTask,
+    /// A shared workspace's worktree, opened and reset by the caller and never created or removed
+    /// here; the runner commits what the AI left with `commit_message` (R11).
+    Workspace { wt: Worktree, prompt: String, commit_message: String },
+}
+
 /// Claims and runs one task. `Skipped` means nothing was claimed. Once claimed, the task is
 /// always finished: `Failed` with a reason for any error (worktree, spawn, nonzero exit, ...).
 /// Returns `Err` only when the final `finish` call itself fails (e.g. the lease was lost and the
 /// host already requeued the task).
 pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient, ctx: &RunContext) -> Result<RunOutcome> {
-    // The id becomes a folder name, a branch name and a recursive-delete target.
-    if !proto::is_safe_id(task.id.as_str()) {
-        return Ok(RunOutcome::Skipped { reason: format!("작업 id {:?} 가 올바르지 않아 가져오지 않았습니다.", task.id.as_str()) });
-    }
-    if let Some(reason) = scope_block(cap, client, ctx).await {
-        return Ok(RunOutcome::Skipped { reason });
-    }
-    if let Some(reason) = no_sandbox(ctx.sandbox_exec.as_deref(), &ctx.privacy) {
-        return Ok(RunOutcome::Skipped { reason });
-    }
-    if let Err(reason) = claude_login_env(&ctx.home, &ctx.agent) {
+    if let Some(reason) = preflight(cap, task, client, ctx).await {
         return Ok(RunOutcome::Skipped { reason });
     }
     // A request for the owner's personal data is declined before any AI sees it.
@@ -311,10 +334,10 @@ pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient,
 
     let (lost_tx, lost_rx) = watch::channel(false);
     // Aborted when dropped, so a cancelled `run_task` future stops renewing the lease.
-    let heartbeat = AbortOnDrop(tokio::spawn(heartbeat_loop(client.clone(), task.id.clone(), lease.clone(), ctx.heartbeat_interval, lost_tx)));
+    let heartbeat = spawn_heartbeat(client, task, &lease, ctx, lost_tx);
 
     let mut worktree = None;
-    let run = execute(cap, task, client, ctx, lost_rx, &mut worktree).await;
+    let run = execute(cap, task, client, ctx, lost_rx, RunDir::PerTask, &mut worktree).await;
     let (mut state, mut body, artifacts, exit_code) = match run {
         Ok(x) => (x.state, x.body, x.artifacts, x.exit_code),
         Err(e) => (TaskState::Failed, format!("작업을 처리하지 못했습니다: {e:#}"), vec![], None),
@@ -358,7 +381,7 @@ pub fn no_sandbox(sandbox_exec: Option<&Path>, privacy: &PrivacyCfg) -> Option<S
 }
 
 /// Claims the task and finishes it `Failed` with `reason` (no AI runs, no folder is made).
-async fn decline(task: &TaskView, client: &RoomClient, ctx: &RunContext, reason: String) -> Result<RunOutcome> {
+pub(crate) async fn decline(task: &TaskView, client: &RoomClient, ctx: &RunContext, reason: String) -> Result<RunOutcome> {
     let lease = match client.claim(&task.id, &ctx.agent_id).await {
         Ok(c) => c.lease_id,
         Err(e) => return Ok(RunOutcome::Skipped { reason: format!("요청을 가져오지 못했습니다: {e}") }),
@@ -442,9 +465,21 @@ fn git_access(wt: &Worktree) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
     (vec![wt.git_dir.clone(), common.join("objects")], vec![top, common], files)
 }
 
-async fn heartbeat_loop(client: RoomClient, task: TaskId, lease: String, every: Duration, lost: watch::Sender<bool>) {
+/// The lease heartbeat of a claimed task, aborted when the returned guard is dropped (so a
+/// cancelled run stops renewing the lease). Sets `lost` when the host took the task back.
+pub(crate) fn spawn_heartbeat(client: &RoomClient, task: &TaskView, lease: &str, ctx: &RunContext, lost: watch::Sender<bool>) -> AbortOnDrop<()> {
+    AbortOnDrop(tokio::spawn(heartbeat_loop(client.clone(), task.id.clone(), lease.to_string(), ctx.heartbeat_interval, ctx.heartbeat_wake.clone(), lost)))
+}
+
+async fn heartbeat_loop(client: RoomClient, task: TaskId, lease: String, every: Duration, wake: Option<Arc<tokio::sync::Notify>>, lost: watch::Sender<bool>) {
     loop {
-        tokio::time::sleep(every).await;
+        match &wake {
+            Some(w) => tokio::select! {
+                _ = tokio::time::sleep(every) => {}
+                _ = w.notified() => {}
+            },
+            None => tokio::time::sleep(every).await,
+        }
         if let Err(e) = client.heartbeat(&task, &lease).await {
             if matches!(e.code(), Some("stale_lease" | "not_claimed" | "not_claimer")) {
                 let _ = lost.send(true);
@@ -585,11 +620,11 @@ impl Drop for LendingRunDir {
     }
 }
 
-struct Executed {
-    state: TaskState,
-    body: String,
-    artifacts: Vec<ArtifactId>,
-    exit_code: Option<i32>,
+pub(crate) struct Executed {
+    pub(crate) state: TaskState,
+    pub(crate) body: String,
+    pub(crate) artifacts: Vec<ArtifactId>,
+    pub(crate) exit_code: Option<i32>,
 }
 
 /// Unregisters the runner session however the run ends.
@@ -605,7 +640,7 @@ impl Drop for SessionGuard<'_> {
 }
 
 /// Aborts a spawned task when dropped.
-struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+pub(crate) struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
 
 impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
@@ -734,21 +769,36 @@ pub(crate) fn prepare_codex_home(dir: &Path, user_home: &Path, inv: &Invocation)
     Ok(())
 }
 
-async fn execute(
+/// Runs the AI on one claimed task in the folder `dir` names. `PerTask` makes a worktree (or a
+/// lending folder) and hands the worktree back in `worktree_out`; `Workspace` uses the given
+/// worktree (also put in `worktree_out`), prompt and commit message, always commits what the AI
+/// left after a successful run, flushes the worklog at least every 2 s (R15) and leaves the
+/// changes report to its caller.
+pub(crate) async fn execute(
     cap: &CapabilityCfg,
     task: &TaskView,
     client: &RoomClient,
     ctx: &RunContext,
     mut lost: watch::Receiver<bool>,
+    dir: RunDir,
     worktree_out: &mut Option<Worktree>,
 ) -> Result<Executed> {
-    let lending = cap.kind == CapabilityKind::Lending;
+    let (workspace, ws_prompt) = match dir {
+        RunDir::PerTask => (None, None),
+        RunDir::Workspace { wt, prompt, commit_message } => {
+            *worktree_out = Some(wt);
+            (Some(commit_message), Some(prompt))
+        }
+    };
+    let lending = cap.kind == CapabilityKind::Lending && workspace.is_none();
     let runtime = ctx.agent.runtime.as_str();
     let files = RunFiles(ctx.home.join("runs").join(task.id.as_str()));
     std::fs::create_dir_all(&files.0).with_context(|| format!("{} 를 만들지 못했습니다", files.0.display()))?;
 
     let mut _lending_dir = None;
-    let run_dir = if lending {
+    let run_dir = if let (true, Some(wt)) = (workspace.is_some(), worktree_out.as_ref()) {
+        wt.workdir.clone()
+    } else if lending {
         let d = LendingRunDir::create(&cap.workdir, &task.id)?;
         let dir = d.0.clone();
         _lending_dir = Some(d);
@@ -766,8 +816,8 @@ async fn execute(
 
     // Codex's workspace-write sandbox cannot write the main repo's `.git`, so it cannot commit in
     // a linked worktree: the runner commits for it after the run.
-    let runner_commits = runtime == "codex" && !lending;
-    let prompt = build_prompt_with(task, task.autonomy.min(cap.autonomy), &run_dir, lending, runner_commits);
+    let runner_commits = workspace.is_some() || (runtime == "codex" && !lending);
+    let prompt = ws_prompt.unwrap_or_else(|| build_prompt_with(task, task.autonomy.min(cap.autonomy), &run_dir, lending, runner_commits));
     let prompt_file = files.0.join("prompt.md");
     write_private(&prompt_file, &prompt)?;
 
@@ -842,7 +892,8 @@ async fn execute(
     // Stopped by signal, never aborted mid-post: an aborted post would drop the batch it took.
     let (stop_flush, mut flush_stopped) = watch::channel(false);
     let mut flusher = {
-        let (pending, client, id, every) = (pending.clone(), client.clone(), task.id.clone(), ctx.worklog_interval);
+        let every = if workspace.is_some() { ctx.worklog_interval.min(WORKSPACE_WORKLOG_MAX) } else { ctx.worklog_interval };
+        let (pending, client, id) = (pending.clone(), client.clone(), task.id.clone());
         AbortOnDrop(tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -936,7 +987,7 @@ async fn execute(
     let ran_ok = !timed_out && status.success() && !reported_failure;
     let mut commit_note = None;
     if let (true, true, Some(wt)) = (runner_commits, ran_ok, worktree_out.as_ref()) {
-        let (wt, message) = (wt.clone(), runner_commit_message(task));
+        let (wt, message) = (wt.clone(), workspace.clone().unwrap_or_else(|| runner_commit_message(task)));
         let committed = tokio::task::spawn_blocking(move || worktree::commit_all(&wt, &message)).await.unwrap_or_else(|e| Err(anyhow!("{e}")));
         match committed {
             Ok(o) => {
@@ -957,7 +1008,7 @@ async fn execute(
     // a host that does not know it yet reject them too.
     flush(&pending, client, &task.id).await;
     let mut patch_artifact = None;
-    if let Some(wt) = worktree_out.as_ref() {
+    if let (None, Some(wt)) = (&workspace, worktree_out.as_ref()) {
         let (entry, patch) = changes_entry(client, &task.id, wt).await;
         patch_artifact = patch;
         if let Some(entry) = entry {

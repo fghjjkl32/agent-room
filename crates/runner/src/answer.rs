@@ -263,7 +263,7 @@ impl AnswerTracker {
 
 /// Reacts to a room event: a `Question` on a task requested by one of this member's agents is
 /// answered (thread fetched fresh). Returns `None` for anything else, including a question that
-/// was already handled. A failed attempt is forgotten so a later event can retry.
+/// was already handled and any question on a shared-workspace item. A failed attempt is forgotten so a later event can retry.
 pub async fn handle_event(cfg: &AnswerCfg, client: &RoomClient, tracker: &AnswerTracker, event: &Event) -> Result<Option<AnswerOutcome>> {
     let Event::NewMessage(m) = event else { return Ok(None) };
     if m.kind != MsgKind::Question || !tracker.first_time(&m.id) {
@@ -271,6 +271,10 @@ pub async fn handle_event(cfg: &AnswerCfg, client: &RoomClient, tracker: &Answer
     }
     let result = async {
         let task = client.task(&m.task_id).await?;
+        // Shared-workspace questions are answered by the participants, never automatically.
+        if task.workspace_id.is_some() {
+            return Ok(None);
+        }
         let mine = client.agents().await?.into_iter().any(|a| a.id == task.from_agent && &a.member_id == client.member_id());
         if !mine {
             return Ok(None);

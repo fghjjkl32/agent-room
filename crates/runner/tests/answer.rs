@@ -251,3 +251,22 @@ async fn answer_runs_are_refused_without_the_os_sandbox() {
     assert!(!out.ai_replied && out.needs_human, "falls back to the default answer for a person");
     assert!(out.diagnostic.as_deref().unwrap_or("").contains("unsafe_no_sandbox"), "{:?}", out.diagnostic);
 }
+
+#[tokio::test]
+async fn auto_answer_skips_workspace_items() {
+    let e = env().await;
+    // A code agent of the same member, so the workspace item's requester agent is "mine".
+    let dir = e.home.parent().unwrap().canonicalize().unwrap();
+    let cap = CapabilityInfo { name: "코드".into(), kind: "code".into(), workdir: dir.display().to_string(), repo: None, home: dir.display().to_string() };
+    e.client.register_agents(&[AgentRegistration { name: "ws-agent".into(), runtime: "claude".into(), capabilities: vec![cap] }]).await.unwrap();
+    let agent = e.client.agents().await.unwrap().into_iter().find(|a| a.name == "ws-agent").unwrap().id;
+    let snap = e.client.create_workspace(&NewWorkspace { agent_id: agent.clone(), capability: "코드".into(), title: "공동 작업".into(), members: vec![] }).await.unwrap();
+    let item = e.client.workspace_request(&snap.id, "요청").await.unwrap();
+    e.client.claim(&item.id, &agent).await.unwrap();
+    let q = PostMessage { from: agent.clone(), kind: MsgKind::Question, body: "ANSWER_OK 이렇게 할까요?".into(), needs_human: false, answered_by: None };
+    let msg = e.client.post_message(&item.id, &q).await.unwrap();
+    let out = handle_event(&e.cfg(), &e.client, &AnswerTracker::default(), &Event::NewMessage(msg)).await.unwrap();
+    assert!(out.is_none());
+    let thread = e.client.messages(&item.id, None).await.unwrap();
+    assert!(!thread.iter().any(|m| m.kind == MsgKind::Answer), "no auto answer: {thread:?}");
+}
