@@ -881,8 +881,7 @@ async fn seq_bumps_once_per_write_and_reads_do_not() {
         .await
     );
     write!(ok(post(&fx, owner, &ws("/base"), json!({"base_commit": "b0"})).await).await);
-    start_item(&fx, &one.id).await;
-    expect = seq().await;
+    write!(start_item(&fx, &one.id).await);
     let q = write!(ask(&fx, &id, &one.id, "질문").await);
     write!(ok(ws_post(&fx, a, &id, json!({"body": "답", "reply_to": q})).await).await);
     write!(ok(post(&fx, owner, &ws("/stop"), json!({"item_id": one.id})).await).await);
@@ -1022,4 +1021,389 @@ async fn changes_rejects_bad_reports() {
         put(changes("c1", &item.id)).await,
         (409, "workspace_not_open".into())
     );
+}
+
+// ---- Task 4: workspace items in the queue, threads, artifacts and presence ----
+
+/// Text events received within `dur`.
+async fn drain(ws: &mut Ws, dur: std::time::Duration) -> Vec<proto::Event> {
+    use futures_util::StreamExt;
+    let deadline = tokio::time::Instant::now() + dur;
+    let mut out = Vec::new();
+    loop {
+        match tokio::time::timeout_at(deadline, ws.next()).await {
+            Ok(Some(Ok(m))) if m.is_text() => {
+                out.push(serde_json::from_str(m.to_text().unwrap()).unwrap())
+            }
+            Ok(Some(Ok(_))) => {}
+            _ => return out,
+        }
+    }
+}
+
+fn event_task(ev: &proto::Event) -> Option<&TaskId> {
+    use proto::Event as E;
+    match ev {
+        E::TaskAvailable { task_id }
+        | E::TaskStateChanged { task_id, .. }
+        | E::ThreadPaused { task_id } => Some(task_id),
+        E::NewMessage(m) => Some(&m.task_id),
+        _ => None,
+    }
+}
+
+fn available(events: &[proto::Event]) -> Vec<TaskId> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            proto::Event::TaskAvailable { task_id } => Some(task_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn get(fx: &WsFixture, token: &str, path: &str) -> reqwest::Response {
+    send(fx, reqwest::Method::GET, token, path, None).await
+}
+
+async fn upload_for(fx: &WsFixture, token: &str, task: &TaskId) -> String {
+    let form = reqwest::multipart::Form::new()
+        .text("task_id", task.to_string())
+        .part(
+            "file",
+            reqwest::multipart::Part::bytes(b"diff".to_vec()).file_name("changes.patch"),
+        );
+    let r =
+        fx.c.post(url(&fx.host, "/v1/artifacts"))
+            .bearer_auth(token)
+            .multipart(form)
+            .send()
+            .await
+            .unwrap();
+    ok(r).await["artifact_id"].as_str().unwrap().to_string()
+}
+
+async fn post_worklog(fx: &WsFixture, item: &TaskId, texts: &[&str]) {
+    let entries: Vec<Value> = texts
+        .iter()
+        .map(|t| json!({"at": 1, "kind": "note", "text": t}))
+        .collect();
+    ok(post(
+        fx,
+        &fx.owner.token,
+        &format!("/v1/tasks/{item}/worklog"),
+        json!(entries),
+    )
+    .await)
+    .await;
+}
+
+async fn finish_item(fx: &WsFixture, item: &TaskId, lease: &str, state: TaskState, body: &str) {
+    let r = finish(&fx.host, &fx.c, &fx.owner.token, item, state, body, lease).await;
+    assert_eq!(r.status(), 200);
+}
+
+#[tokio::test]
+async fn non_participant_sees_nothing() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let out = &fx.outsider.token;
+    let mut outsider_ws = ws_connect(&fx.host, out).await.unwrap();
+    let id = create_ws(&fx, &[a]).await;
+    let one = request(&fx, a, &id, "하나").await;
+    let two = request(&fx, a, &id, "둘").await;
+    let lease = start_item(&fx, &one.id).await;
+    let q = ask(&fx, &id, &one.id, "어느 색으로 할까요?").await;
+    ok(ws_post(&fx, a, &id, json!({"body": "파란색", "reply_to": q})).await).await;
+    let artifact = upload_for(&fx, &fx.owner.token, &one.id).await;
+    post_worklog(&fx, &one.id, &["읽음"]).await;
+    finish_item(&fx, &one.id, &lease, TaskState::Done, "다 했습니다").await;
+
+    // A participant sees the item and its artifact.
+    assert_eq!(
+        get(&fx, &a.token, &format!("/v1/tasks/{}", one.id))
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        get(&fx, &a.token, &format!("/v1/artifacts/{artifact}"))
+            .await
+            .status(),
+        200
+    );
+
+    let listed: Vec<proto::TaskView> = get(&fx, out, "/v1/tasks?limit=500")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        listed.iter().all(|t| t.id != one.id && t.id != two.id),
+        "items are not listed"
+    );
+    let all: Vec<proto::TaskView> = get(&fx, &fx.owner.token, "/v1/tasks?limit=500")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        all.iter().all(|t| t.workspace_id.is_none()),
+        "not even for the owner"
+    );
+    for item in [&one.id, &two.id] {
+        for rest in ["", "/messages", "/worklog", "/artifacts"] {
+            let path = format!("/v1/tasks/{item}{rest}");
+            assert_eq!(
+                err(get(&fx, out, &path).await).await,
+                (404, "unknown_task".into()),
+                "{path}"
+            );
+        }
+    }
+    assert_eq!(
+        err(get(&fx, out, &format!("/v1/artifacts/{artifact}")).await).await,
+        (404, "unknown_artifact".into())
+    );
+    let events = drain(&mut outsider_ws, std::time::Duration::from_secs(1)).await;
+    let leaked: Vec<_> = events
+        .iter()
+        .filter(|e| event_task(e).is_some_and(|t| t == &one.id || t == &two.id))
+        .collect();
+    assert!(leaked.is_empty(), "outsider heard about items: {leaked:?}");
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, proto::Event::WorkspaceChanged { .. })));
+}
+
+#[tokio::test]
+async fn claim_order_enforced() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    // A second agent of the owner, offering the same capability.
+    let mut lend = cap("lend", "/Users/me/lend", None);
+    lend.kind = "lending".into();
+    let regs = vec![
+        proto::AgentRegistration {
+            name: "코더".into(),
+            runtime: "claude".into(),
+            capabilities: vec![cap("web", "/Users/me/web", Some("github.com/o/web")), lend],
+        },
+        proto::AgentRegistration {
+            name: "코더2".into(),
+            runtime: "claude".into(),
+            capabilities: vec![cap("web", "/Users/me/web2", None)],
+        },
+    ];
+    let r =
+        fx.c.put(url(&fx.host, "/v1/agents"))
+            .bearer_auth(&fx.owner.token)
+            .json(&regs)
+            .send()
+            .await
+            .unwrap();
+    assert_eq!(r.status(), 200);
+    let agents: Vec<proto::AgentInfo> = get(&fx, &fx.owner.token, "/v1/agents")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let second = agents
+        .iter()
+        .find(|x| x.name == "코더2")
+        .unwrap()
+        .id
+        .clone();
+    assert!(
+        agents.iter().any(|x| x.id == fx.agent_id),
+        "first agent keeps its id"
+    );
+
+    let id = create_ws(&fx, &[a]).await;
+    let mut owner_ws = ws_connect(&fx.host, &fx.owner.token).await.unwrap();
+    let mut a_ws = ws_connect(&fx.host, &a.token).await.unwrap();
+    let one = request(&fx, a, &id, "하나").await;
+    let two = request(&fx, a, &id, "둘").await;
+    let owner = &fx.owner.token;
+    assert_eq!(
+        err(claim(&fx.host, &fx.c, owner, &two.id, &fx.agent_id).await).await,
+        (409, "not_your_turn".into())
+    );
+    assert_eq!(
+        err(claim(&fx.host, &fx.c, owner, &one.id, &second).await).await,
+        (403, "not_workspace_agent".into())
+    );
+    let lease = start_item(&fx, &one.id).await;
+    assert_eq!(
+        err(claim(&fx.host, &fx.c, owner, &two.id, &fx.agent_id).await).await,
+        (409, "not_your_turn".into())
+    );
+    let early = drain(&mut owner_ws, std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        available(&early),
+        vec![one.id.clone()],
+        "only the front was announced"
+    );
+    drain(&mut a_ws, std::time::Duration::from_millis(100)).await;
+
+    finish_item(&fx, &one.id, &lease, TaskState::Done, "끝").await;
+    let owner_events = drain(&mut owner_ws, std::time::Duration::from_secs(1)).await;
+    assert_eq!(available(&owner_events), vec![two.id.clone()]);
+    let a_events = drain(&mut a_ws, std::time::Duration::from_millis(300)).await;
+    assert!(
+        available(&a_events).is_empty(),
+        "participants are not told to claim"
+    );
+    assert!(a_events.iter().any(|e| matches!(e, proto::Event::TaskStateChanged { task_id, state: TaskState::Done } if task_id == &one.id)));
+}
+
+#[tokio::test]
+async fn question_mirrored_needs_human() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let one = request(&fx, a, &id, "하나").await;
+    start_item(&fx, &one.id).await;
+    let q = ask(&fx, &id, &one.id, "어느 색으로 할까요?").await;
+    let thread: Vec<Message> = get(&fx, &a.token, &format!("/v1/tasks/{}/messages", one.id))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let stored = thread.iter().find(|m| m.kind == MsgKind::Question).unwrap();
+    assert!(stored.needs_human);
+    let s = snap(&fx, &a.token, &id).await;
+    let mirrored = s.conversation.iter().find(|m| m.id == q).unwrap();
+    assert_eq!(mirrored.item_id.as_ref(), Some(&one.id));
+    assert_eq!(s.phase, WorkspacePhase::WaitingAnswer);
+    ok(ws_post(&fx, a, &id, json!({"body": "파란색", "reply_to": q})).await).await;
+    assert_eq!(
+        snap(&fx, &a.token, &id).await.phase,
+        WorkspacePhase::Running
+    );
+}
+
+#[tokio::test]
+async fn worklog_and_finish_bump_and_mirror() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let one = request(&fx, a, &id, "하나").await;
+    let lease = start_item(&fx, &one.id).await;
+    let s0 = snap(&fx, &a.token, &id).await;
+    assert!(
+        s0.current.as_ref().unwrap().started_at.is_some(),
+        "claim sets started_at"
+    );
+    post_worklog(&fx, &one.id, &["읽음", "고침"]).await;
+    let s1 = snap(&fx, &a.token, &id).await;
+    assert_eq!(s1.seq, s0.seq + 1, "one worklog batch bumps once");
+    assert_eq!(s1.worklog.len(), 2);
+    finish_item(&fx, &one.id, &lease, TaskState::Done, "다 했습니다").await;
+    let s2 = snap(&fx, &a.token, &id).await;
+    assert_eq!(s2.seq, s1.seq + 1);
+    assert!(s2.current.is_none());
+    let result = s2.conversation.last().unwrap();
+    assert_eq!(
+        (result.kind, result.item_id.as_ref(), result.body.as_str()),
+        (WsMsgKind::Result, Some(&one.id), "다 했습니다")
+    );
+    let done = &s2.history[0];
+    assert_eq!(
+        (done.state, done.result.as_deref()),
+        (ItemState::Done, Some("다 했습니다"))
+    );
+    assert!(done.started_at.is_some() && done.ended_at.is_some());
+    assert_eq!(s2.phase, WorkspacePhase::Idle);
+}
+
+#[tokio::test]
+async fn failed_item_mirrors_failure() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let one = request(&fx, a, &id, "하나").await;
+    let lease = start_item(&fx, &one.id).await;
+    finish_item(&fx, &one.id, &lease, TaskState::Failed, "빌드가 깨졌습니다").await;
+    let s = snap(&fx, &a.token, &id).await;
+    let last = s.conversation.last().unwrap();
+    assert_eq!(
+        (last.kind, last.body.as_str()),
+        (WsMsgKind::Failure, "빌드가 깨졌습니다")
+    );
+    assert_eq!(s.history[0].state, ItemState::Failed);
+}
+
+#[tokio::test]
+async fn expired_lease_returns_to_front() {
+    let clock = std::sync::Arc::new(host::ManualClock::starting_now());
+    let fx = ws_setup_with_clock(1, Some(clock.clone() as std::sync::Arc<dyn host::Clock>)).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let one = request(&fx, a, &id, "하나").await;
+    let two = request(&fx, a, &id, "둘").await;
+    start_item(&fx, &one.id).await;
+    let before = snap(&fx, &a.token, &id).await.seq;
+    clock.advance(host::LEASE_MS + 1);
+    assert_eq!(fx.host.sweep_now().unwrap(), 1);
+    let s = snap(&fx, &a.token, &id).await;
+    assert_eq!(s.seq, before + 1);
+    assert!(s.current.is_none());
+    assert_eq!(
+        s.queue.iter().map(|i| &i.id).collect::<Vec<_>>(),
+        vec![&one.id, &two.id]
+    );
+    assert_eq!(s.queue[0].started_at, None);
+    let last = s.conversation.last().unwrap();
+    assert_eq!(
+        (last.kind, last.body.as_str()),
+        (
+            WsMsgKind::System,
+            "주인의 PC 연결이 끊겨 작업을 다시 기다립니다."
+        )
+    );
+    let mut owner_ws = ws_connect(&fx.host, &fx.owner.token).await.unwrap();
+    let events = drain(&mut owner_ws, std::time::Duration::from_secs(1)).await;
+    assert_eq!(
+        available(&events),
+        vec![one.id.clone()],
+        "only the front is re-announced"
+    );
+}
+
+#[tokio::test]
+async fn presence_bumps_seq() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let s0 = snap(&fx, &fx.owner.token, &id).await.seq;
+    let online = |s: &WorkspaceSnapshot| {
+        s.members
+            .iter()
+            .find(|m| m.member_id == a.id)
+            .unwrap()
+            .online
+    };
+    let mut w1 = ws_connect(&fx.host, &a.token).await.unwrap();
+    let s = snap(&fx, &fx.owner.token, &id).await;
+    assert_eq!((s.seq, online(&s)), (s0 + 1, true));
+    let mut w2 = ws_connect(&fx.host, &a.token).await.unwrap();
+    assert_eq!(
+        snap(&fx, &fx.owner.token, &id).await.seq,
+        s0 + 1,
+        "a second socket does not bump"
+    );
+    w1.close(None).await.unwrap();
+    w2.close(None).await.unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let s = snap(&fx, &fx.owner.token, &id).await;
+        if s.seq > s0 + 1 || tokio::time::Instant::now() > deadline {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let s = snap(&fx, &fx.owner.token, &id).await;
+    assert_eq!((s.seq, online(&s)), (s0 + 2, false));
 }

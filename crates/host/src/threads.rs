@@ -6,12 +6,13 @@
 
 use crate::api::{internal, ApiError, Caller, Shared};
 use crate::store::Store;
-use crate::{Audience, HostState};
+use crate::HostState;
 use anyhow::{bail, Result};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
-use crate::workspaces::{append_ws_message, bump_seq};
+use crate::queue::visible_task;
+use crate::workspaces::{append_ws_message, audience_for_task, bump_seq};
 use proto::{AgentId, AnsweredBy, Event, Message, MessageId, MsgKind, PostMessage, TaskId, TaskState, WorklogEntry, WorklogKind, WorkspaceId, WsMsgKind};
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
@@ -235,7 +236,9 @@ impl Store {
         Ok(Some(out))
     }
 
-    pub(crate) fn append_worklog(&mut self, task: &TaskId, entries: &[WorklogEntry]) -> Result<()> {
+    /// Appends entries in order. When the task is the running item of a shared workspace the
+    /// workspace's `seq` goes up once in the same transaction and its id is returned.
+    pub(crate) fn append_worklog(&mut self, task: &TaskId, entries: &[WorklogEntry]) -> Result<Option<WorkspaceId>> {
         let tx = self.conn.transaction()?;
         for e in entries {
             tx.execute(
@@ -243,8 +246,19 @@ impl Store {
                 (task.as_str(), e.at, worklog_kind_str(e.kind), &e.text),
             )?;
         }
+        let running_item: Option<String> = tx
+            .query_row(
+                "SELECT workspace_id FROM tasks WHERE id = ?1 AND workspace_id IS NOT NULL AND state IN ('claimed', 'paused')",
+                [task.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let ws = running_item.filter(|_| !entries.is_empty()).map(WorkspaceId);
+        if let Some(ws) = &ws {
+            bump_seq(&tx, ws)?;
+        }
         tx.commit()?;
-        Ok(())
+        Ok(ws)
     }
 
     pub(crate) fn worklog(&self, task: &TaskId) -> Result<Vec<WorklogEntry>> {
@@ -268,18 +282,29 @@ impl Store {
     }
 }
 
-/// Stores `Event::NewMessage` for the thread's members: every member may read every thread
-/// (spec §12.4), so it goes to all.
-pub(crate) fn announce_message(state: &HostState, m: &Message) {
-    state.publish(Audience::All, Event::NewMessage(m.clone()));
+/// Stores `Event::NewMessage` for the thread's readers: every member may read every thread
+/// (spec §12.4), except shared-workspace items, which only their participants hear about.
+pub(crate) fn announce_message(state: &HostState, m: &Message) -> Result<()> {
+    state.publish(audience_for_task(state, &m.task_id)?, Event::NewMessage(m.clone()));
+    Ok(())
+}
+
+/// The events of a thread that just reached its cap: the host's notice, the paused state.
+pub(crate) fn announce_paused(state: &HostState, notice: &Message) -> Result<()> {
+    let task = &notice.task_id;
+    let audience = audience_for_task(state, task)?;
+    state.publish(audience.clone(), Event::NewMessage(notice.clone()));
+    state.publish(audience.clone(), Event::TaskStateChanged { task_id: task.clone(), state: TaskState::Paused });
+    state.publish(audience, Event::ThreadPaused { task_id: task.clone() });
+    Ok(())
 }
 
 /// Owner API: lets a paused thread continue.
 pub(crate) fn resume(state: &HostState, task: &TaskId) -> Result<()> {
     let out = state.store.lock().unwrap().resume_thread(task, crate::queue::LEASE_MS, state.now())?;
     let Some((restored, note)) = out else { bail!("task {task} is not paused") };
-    announce_message(state, &note);
-    state.publish(Audience::All, Event::TaskStateChanged { task_id: task.clone(), state: restored });
+    announce_message(state, &note)?;
+    state.publish(audience_for_task(state, task)?, Event::TaskStateChanged { task_id: task.clone(), state: restored });
     Ok(())
 }
 
@@ -303,7 +328,7 @@ pub(crate) async fn post_message(
     let id = TaskId(id);
     let outcome = {
         let mut store = state.store.lock().unwrap();
-        let task = store.task(&id).map_err(internal)?.ok_or(ApiError(StatusCode::NOT_FOUND, "unknown_task"))?;
+        let task = visible_task(&store, &id, &member)?;
         match store.agent_row(&m.from).map_err(internal)? {
             Some(a) if a.member == member => {}
             _ => return Err(ApiError(StatusCode::FORBIDDEN, "not_your_agent")),
@@ -318,14 +343,12 @@ pub(crate) async fn post_message(
         PostOutcome::Paused => Err(ApiError(StatusCode::LOCKED, "thread_paused")),
         PostOutcome::Closed => Err(ApiError(StatusCode::CONFLICT, "task_finished")),
         PostOutcome::Stored { message, notice, workspace } => {
-            announce_message(&state, &message);
+            announce_message(&state, &message).map_err(internal)?;
             if let Some(ws) = &workspace {
                 crate::workspaces::publish_changed(&state, ws).map_err(internal)?;
             }
             if let Some(n) = notice {
-                announce_message(&state, &n);
-                state.publish(Audience::All, Event::TaskStateChanged { task_id: id.clone(), state: TaskState::Paused });
-                state.publish(Audience::All, Event::ThreadPaused { task_id: id });
+                announce_paused(&state, &n).map_err(internal)?;
             }
             Ok(Json(message))
         }
@@ -339,15 +362,13 @@ pub(crate) struct AfterQuery {
 
 pub(crate) async fn get_messages(
     State(state): State<Shared>,
-    Extension(_caller): Extension<Caller>,
+    Extension(Caller(member)): Extension<Caller>,
     Path(id): Path<String>,
     Query(q): Query<AfterQuery>,
 ) -> Result<Json<Vec<Message>>, ApiError> {
     let id = TaskId(id);
     let store = state.store.lock().unwrap();
-    if store.task(&id).map_err(internal)?.is_none() {
-        return Err(ApiError(StatusCode::NOT_FOUND, "unknown_task"));
-    }
+    visible_task(&store, &id, &member)?;
     let after = q.after.map(MessageId);
     store
         .messages_after(&id, after.as_ref())
@@ -367,26 +388,29 @@ pub(crate) async fn post_worklog(
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "worklog_batch_too_large"));
     }
     let id = TaskId(id);
-    let mut store = state.store.lock().unwrap();
-    let task = store.task(&id).map_err(internal)?.ok_or(ApiError(StatusCode::NOT_FOUND, "unknown_task"))?;
-    let Some(claimer) = task.claimed_by else { return Err(ApiError(StatusCode::FORBIDDEN, "not_claimer")) };
-    match store.agent_row(&claimer).map_err(internal)? {
-        Some(a) if a.member == member => {}
-        _ => return Err(ApiError(StatusCode::FORBIDDEN, "not_claimer")),
+    let ws = {
+        let mut store = state.store.lock().unwrap();
+        let task = visible_task(&store, &id, &member)?;
+        let Some(claimer) = task.claimed_by else { return Err(ApiError(StatusCode::FORBIDDEN, "not_claimer")) };
+        match store.agent_row(&claimer).map_err(internal)? {
+            Some(a) if a.member == member => {}
+            _ => return Err(ApiError(StatusCode::FORBIDDEN, "not_claimer")),
+        }
+        store.append_worklog(&id, &entries).map_err(internal)?
+    };
+    if let Some(ws) = &ws {
+        crate::workspaces::publish_changed(&state, ws).map_err(internal)?;
     }
-    store.append_worklog(&id, &entries).map_err(internal)?;
     Ok(Json(json!({ "appended": entries.len() })))
 }
 
 pub(crate) async fn get_worklog(
     State(state): State<Shared>,
-    Extension(_caller): Extension<Caller>,
+    Extension(Caller(member)): Extension<Caller>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<WorklogEntry>>, ApiError> {
     let id = TaskId(id);
     let store = state.store.lock().unwrap();
-    if store.task(&id).map_err(internal)?.is_none() {
-        return Err(ApiError(StatusCode::NOT_FOUND, "unknown_task"));
-    }
+    visible_task(&store, &id, &member)?;
     store.worklog(&id).map(Json).map_err(internal)
 }

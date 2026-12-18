@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use proto::{
     AgentId, AnsweredBy, ArtifactId, Autonomy, Event, ItemState, MemberId, Message, MessageId,
-    MsgKind, NewTask, NewWorkspace, RoomId, Target, TaskId, TaskState, WorklogEntry, WorkspaceBase,
+    MsgKind, NewTask, NewWorkspace, RoomId, Target, TaskId, TaskView, WorklogEntry, WorkspaceBase,
     WorkspaceChanges, WorkspaceChangesReport, WorkspaceFinished, WorkspaceId, WorkspaceInvite,
     WorkspaceItem, WorkspaceMember, WorkspaceMessage, WorkspacePhase, WorkspacePost,
     WorkspaceRequest, WorkspaceRole, WorkspaceSnapshot, WorkspaceState, WorkspaceStop,
@@ -270,7 +270,6 @@ impl Store {
     }
 
     /// Open or finishing workspaces the member is present in, oldest first.
-    #[allow(dead_code)] // first caller: claim/presence changes (plan Task 4)
     pub(crate) fn open_workspaces_of(&self, member: &MemberId) -> Result<Vec<WorkspaceId>> {
         let mut stmt = self.conn.prepare(
             "SELECT w.id FROM workspaces w JOIN workspace_members wm ON wm.workspace_id = w.id
@@ -301,7 +300,6 @@ impl Store {
     }
 
     /// The workspace a task is an item of.
-    #[allow(dead_code)] // first caller: claim/presence changes (plan Task 4)
     pub(crate) fn task_workspace(&self, task: &TaskId) -> Result<Option<WorkspaceId>> {
         let id: Option<Option<String>> = self
             .conn
@@ -697,6 +695,48 @@ pub(crate) fn snapshot_bytes(state: &HostState, id: &WorkspaceId) -> Result<Opti
     let online = online_members(state);
     let store = state.store.lock().unwrap();
     Ok(cached(state, &store, id, &online)?.map(|(_, b)| b))
+}
+
+/// Whether the member may see the task: everyone for ordinary tasks, present participants only
+/// for shared-workspace items (spec §3.3 rule 8).
+pub(crate) fn can_see_task(store: &Store, task: &TaskView, member: &MemberId) -> Result<bool> {
+    match &task.workspace_id {
+        None => Ok(true),
+        Some(ws) => store.is_participant(ws, member),
+    }
+}
+
+/// Who hears `TaskStateChanged` / `NewMessage` / `ThreadPaused` for a task: the present
+/// participants for a shared-workspace item, everyone otherwise (spec §5.3).
+pub(crate) fn audience_for_task(state: &HostState, task: &TaskId) -> Result<Audience> {
+    let store = state.store.lock().unwrap();
+    Ok(match store.task_workspace(task)? {
+        None => Audience::All,
+        Some(ws) => Audience::Members(store.participants(&ws)?),
+    })
+}
+
+/// A member's first socket opened or last socket closed: every open workspace they are in
+/// shows their presence, so each gets a `seq` bump and a `WorkspaceChanged` (plan R4). Must be
+/// called without holding `connections` (the snapshot reads it).
+pub(crate) fn presence_changed(state: &HostState, member: &MemberId) -> Result<()> {
+    let ids = {
+        let mut store = state.store.lock().unwrap();
+        let ids = store.open_workspaces_of(member)?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = store.conn.transaction()?;
+        for id in &ids {
+            bump_seq(&tx, id)?;
+        }
+        tx.commit()?;
+        ids
+    };
+    for id in &ids {
+        publish_changed(state, id)?;
+    }
+    Ok(())
 }
 
 /// Builds the snapshot for the new `seq` and tells the present participants it changed.
@@ -1355,6 +1395,19 @@ fn forget_cache(state: &HostState, id: &WorkspaceId) {
     state.ws_cache.lock().unwrap().remove(id);
 }
 
+/// Tells the owner's runner about the workspace's next item, if any (after an item ended).
+pub(crate) fn announce_next(state: &HostState, id: &WorkspaceId) -> Result<()> {
+    let front = {
+        let store = state.store.lock().unwrap();
+        store.workspace_row(id)?.zip(store.ws_front(id)?)
+    };
+    match front {
+        // `announce` itself checks that nothing runs and tells only the owner.
+        Some((row, f)) => queue::announce(state, &f, &Target::Agent(row.agent_id)),
+        None => Ok(()),
+    }
+}
+
 /// Tells the owner's runner about the front item when nothing runs and the front is new.
 fn announce_front(
     state: &HostState,
@@ -1599,18 +1652,9 @@ pub(crate) async fn ws_post(
     changed(&state, &id)?;
     if let Some((thread, notice)) = thread {
         // The AI side picks the answer up from its thread, as with any human answer.
-        threads::announce_message(&state, &thread);
+        threads::announce_message(&state, &thread).map_err(internal)?;
         if let Some(n) = notice {
-            let task = n.task_id.clone();
-            threads::announce_message(&state, &n);
-            state.publish(
-                Audience::All,
-                Event::TaskStateChanged {
-                    task_id: task.clone(),
-                    state: TaskState::Paused,
-                },
-            );
-            state.publish(Audience::All, Event::ThreadPaused { task_id: task });
+            threads::announce_paused(&state, &n).map_err(internal)?;
         }
     }
     Ok(Json(message))

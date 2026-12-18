@@ -188,20 +188,46 @@ struct Presence {
 
 impl Presence {
     fn new(state: Shared, member: MemberId) -> Self {
-        *state.connections.lock().unwrap().entry(member.clone()).or_insert(0) += 1;
+        let first = {
+            let mut conns = state.connections.lock().unwrap();
+            let n = conns.entry(member.clone()).or_insert(0);
+            *n += 1;
+            *n == 1
+        };
+        // The guard is released first: the workspace snapshot reads `connections`.
+        if first {
+            presence_changed(&state, &member);
+        }
         Self { state, member }
     }
 }
 
 impl Drop for Presence {
     fn drop(&mut self) {
-        let mut conns = self.state.connections.lock().unwrap();
-        if let Some(n) = conns.get_mut(&self.member) {
-            *n -= 1;
-            if *n == 0 {
-                conns.remove(&self.member);
+        let last = {
+            let mut conns = self.state.connections.lock().unwrap();
+            match conns.get_mut(&self.member) {
+                Some(n) => {
+                    *n -= 1;
+                    let last = *n == 0;
+                    if last {
+                        conns.remove(&self.member);
+                    }
+                    last
+                }
+                None => false,
             }
+        };
+        if last {
+            presence_changed(&self.state, &self.member);
         }
+    }
+}
+
+/// Shows a member's presence change in their open workspaces; a failure only costs freshness.
+fn presence_changed(state: &HostState, member: &MemberId) {
+    if let Err(e) = ws::presence_changed(state, member) {
+        eprintln!("host presence update failed: {e}");
     }
 }
 

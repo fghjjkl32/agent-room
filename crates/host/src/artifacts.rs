@@ -2,6 +2,8 @@
 //! client's file name is only ever kept as a sanitized display name, never used as a path.
 
 use crate::api::{internal, ApiError, Caller, Shared};
+use crate::queue::visible_task;
+use crate::workspaces::can_see_task;
 use crate::store::Store;
 use anyhow::Result;
 use axum::body::Body;
@@ -59,6 +61,7 @@ pub(crate) fn content_disposition(name: &str) -> String {
 pub(crate) struct ArtifactRow {
     pub name: String,
     pub size: u64,
+    pub task: Option<TaskId>,
 }
 
 impl Store {
@@ -98,9 +101,11 @@ impl Store {
     }
 
     pub(crate) fn artifact(&self, id: &ArtifactId) -> Result<Option<ArtifactRow>> {
-        let mut stmt = self.conn.prepare("SELECT name, size FROM artifacts WHERE id = ?1")?;
+        let mut stmt = self.conn.prepare("SELECT name, size, task_id FROM artifacts WHERE id = ?1")?;
         let mut rows = stmt.query([id.as_str()])?;
-        rows.next()?.map(|r| Ok(ArtifactRow { name: r.get(0)?, size: r.get::<_, i64>(1)? as u64 })).transpose()
+        rows.next()?
+            .map(|r| Ok(ArtifactRow { name: r.get(0)?, size: r.get::<_, i64>(1)? as u64, task: r.get::<_, Option<String>>(2)?.map(TaskId) }))
+            .transpose()
     }
 }
 
@@ -129,9 +134,7 @@ pub(crate) async fn upload(
     let stored = (|| {
         let mut store = state.store.lock().unwrap();
         if let Some(t) = &task {
-            if store.task(t).map_err(internal)?.is_none() {
-                return Err(ApiError(StatusCode::NOT_FOUND, "unknown_task"));
-            }
+            visible_task(&store, t, &member)?;
         }
         store.insert_artifact(&id, &state.room_id, task.as_ref(), &name, size, &member, state.now()).map_err(internal)
     })();
@@ -182,24 +185,33 @@ async fn receive(state: &Shared, multipart: &mut Multipart, path: &std::path::Pa
 /// The files uploaded for a task, oldest first (`GET /v1/tasks/{id}/artifacts`).
 pub(crate) async fn list_for_task(
     State(state): State<Shared>,
-    Extension(_caller): Extension<Caller>,
+    Extension(Caller(member)): Extension<Caller>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<ArtifactInfo>>, ApiError> {
     let id = TaskId(id);
     let store = state.store.lock().unwrap();
-    if store.task(&id).map_err(internal)?.is_none() {
-        return Err(ApiError(StatusCode::NOT_FOUND, "unknown_task"));
-    }
+    visible_task(&store, &id, &member)?;
     store.task_artifacts(&id).map(Json).map_err(internal)
 }
 
 pub(crate) async fn download(
     State(state): State<Shared>,
-    Extension(_caller): Extension<Caller>,
+    Extension(Caller(member)): Extension<Caller>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = ArtifactId(id);
-    let row = state.store.lock().unwrap().artifact(&id).map_err(internal)?.ok_or(ApiError(StatusCode::NOT_FOUND, "unknown_artifact"))?;
+    let row = {
+        let unknown = || ApiError(StatusCode::NOT_FOUND, "unknown_artifact");
+        let store = state.store.lock().unwrap();
+        let row = store.artifact(&id).map_err(internal)?.ok_or_else(unknown)?;
+        // An artifact of a shared-workspace item exists only for the item's participants.
+        if let Some(task) = row.task.as_ref().map(|t| store.task(t)).transpose().map_err(internal)?.flatten() {
+            if !can_see_task(&store, &task, &member).map_err(internal)? {
+                return Err(unknown());
+            }
+        }
+        row
+    };
     let file = tokio::fs::File::open(state.data_dir.join("artifacts").join(id.as_str())).await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ApiError(StatusCode::NOT_FOUND, "artifact_file_missing")

@@ -226,8 +226,16 @@ pub struct WsFixture {
 }
 
 pub async fn ws_setup(n_participants: usize) -> WsFixture {
+    ws_setup_with_clock(n_participants, None).await
+}
+
+/// [`ws_setup`] with an injected clock (`None` = the real one).
+pub async fn ws_setup_with_clock(n_participants: usize, clock: Option<Arc<dyn host::Clock>>) -> WsFixture {
     let dir = tempfile::tempdir().unwrap();
-    let host = start(dir.path()).await;
+    let host = match clock {
+        Some(c) => start_with_clock(dir.path(), c).await,
+        None => start(dir.path()).await,
+    };
     let c = pinned_client(host.fingerprint);
     let member = |id: proto::MemberId, token: String, name: &str| Member { id, token, name: name.to_string() };
     let (id, token) = join_member(&host, &c, "주인").await;
