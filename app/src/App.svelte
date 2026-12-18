@@ -3,6 +3,7 @@
   import Sidebar from "./components/Sidebar.svelte";
   import CreateRoom from "./screens/CreateRoom.svelte";
   import JoinRoom from "./screens/JoinRoom.svelte";
+  import RoomDetail from "./screens/RoomDetail.svelte";
   import RoomList from "./screens/RoomList.svelte";
   import { ipc, onEvent } from "./lib/ipc";
   import { navigate, route } from "./lib/router";
@@ -46,6 +47,8 @@
         <CreateRoom />
       {:else if $route.name === "joinRoom"}
         <JoinRoom />
+      {:else if $route.name === "room"}
+        {#key $route.roomId}<RoomDetail roomId={$route.roomId} />{/key}
       {:else}
         <h1>{titles[$route.name]}</h1>
       {/if}
