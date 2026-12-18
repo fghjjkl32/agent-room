@@ -71,14 +71,14 @@ impl Store {
 
     /// Members waiting for the owner's decision, oldest first: (id, name).
     pub fn pending_members(&self) -> Result<Vec<(MemberId, String)>> {
-        let mut stmt = self.conn.prepare("SELECT id, name FROM members WHERE status = 'pending' ORDER BY created_at, id")?;
+        let mut stmt = self.conn.prepare("SELECT id, name FROM members WHERE status = 'pending' ORDER BY created_at, rowid")?;
         let rows = stmt.query_map([], |r| Ok((MemberId(r.get(0)?), r.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Pending and approved members: (id, name, status), in join order.
     pub fn members(&self) -> Result<Vec<(MemberId, String, String)>> {
-        let mut stmt = self.conn.prepare("SELECT id, name, status FROM members WHERE status IN ('pending','approved') ORDER BY created_at, id")?;
+        let mut stmt = self.conn.prepare("SELECT id, name, status FROM members WHERE status IN ('pending','approved') ORDER BY created_at, rowid")?;
         let rows = stmt.query_map([], |r| Ok((MemberId(r.get(0)?), r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -429,5 +429,24 @@ mod tests {
         assert_eq!((stored.room_max, stored.thread_cap), (Autonomy::A, 30));
         let detail: String = s.conn.query_row("SELECT subject FROM audit WHERE action = 'room_settings_changed'", [], |r| r.get(0)).unwrap();
         assert_eq!(detail, "room_max B -> A, thread_cap 20 -> 30");
+    }
+
+    #[test]
+    fn members_in_the_same_millisecond_keep_join_order() {
+        let mut s = Store::open_in_memory().unwrap();
+        let (room, _) = s.ensure_room("방", Autonomy::B, 20, 1).unwrap();
+        // Ids are random, so the later join may sort first by id; insertion order must win.
+        for (id, status) in [("m-z", "pending"), ("m-a", "pending"), ("m-m", "approved")] {
+            s.conn
+                .execute(
+                    "INSERT INTO members (id, room_id, name, token_hash, status, created_at, poll_hash) VALUES (?1, ?2, ?1, ?1, ?3, 5, '')",
+                    (id, room.id.as_str(), status),
+                )
+                .unwrap();
+        }
+        let pending: Vec<String> = s.pending_members().unwrap().into_iter().map(|(m, _)| m.0).collect();
+        assert_eq!(pending, ["m-z", "m-a"]);
+        let all: Vec<String> = s.members().unwrap().into_iter().map(|(m, _, _)| m.0).collect();
+        assert_eq!(all, ["m-z", "m-a", "m-m"]);
     }
 }

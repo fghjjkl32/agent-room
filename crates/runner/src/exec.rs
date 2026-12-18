@@ -1075,6 +1075,8 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn resolve_ai_command_uses_the_shells_path() {
@@ -1086,9 +1088,6 @@ mod tests {
         // The name is an argument, never shell text.
         assert_eq!(resolve_ai_command("sh; echo hi"), None);
     }
-
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn api(status: u16, code: &str) -> MemberError {
         MemberError::Api { status, code: code.into() }

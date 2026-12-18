@@ -70,6 +70,10 @@ impl Shell {
                 note(&format!("'{name}' 방을 다시 열지 못했습니다: {}", e.message));
             }
         }
+        // Quit while the rooms were reopening: `serve` must not start after shutdown stopped it.
+        if self.is_shutting_down() {
+            return;
+        }
         if let Err(e) = self.app.serve.start().await {
             note(&format!("러너를 시작하지 못했습니다: {}", e.message));
         }
@@ -121,6 +125,10 @@ impl Shell {
     /// the rooms are picked up.
     pub fn memberships_changed(self: Arc<Self>, handle: AppHandle) {
         tauri::async_runtime::spawn(async move {
+            // A restart after shutdown would leave `serve` running past quit.
+            if self.is_shutting_down() {
+                return;
+            }
             if let Err(e) = self.app.serve.restart().await {
                 (self.app.serve.line_sink())(&format!("러너를 다시 시작하지 못했습니다: {}", e.message));
             }
