@@ -15,6 +15,7 @@ import type {
   RoomSummary,
   TaskRow,
   ThreadDetail,
+  UnreachableRoom,
 } from "./types";
 
 /** Copied from `crates/member/src/net.rs` (test `network_notice_copy_is_exact`). */
@@ -41,6 +42,8 @@ interface State {
   autostart: boolean;
   serveLines: string[];
   found: DiscoveredRoomDto[];
+  /** Rooms the activity log reports as not answering (scenario `unreachable`). */
+  unreachable: UnreachableRoom[];
   seq: number;
 }
 
@@ -130,6 +133,7 @@ function fixture(): State {
     autostart: false,
     serveLines: ["러너를 시작했습니다.", "로컬 MCP: http://127.0.0.1:7421/mcp"],
     found: [{ name: "모바일팀", addr: "192.168.0.23", port: 7420 }],
+    unreachable: [],
     seq: 0,
   };
 }
@@ -152,6 +156,22 @@ export function scenario(name: string): void {
     state.threads = {};
     state.found = [];
   }
+  if (name === "unreachable") state.unreachable = [{ roomId: "r-design", roomName: "디자인팀" }];
+}
+
+/** What the folder dialog answers in mock mode. */
+export function pickFolder(): Promise<string | null> {
+  return Promise.resolve("~/work/new-project");
+}
+
+/** The runner's warning for a Codex agent with a lending capability (crates/runner/src/config.rs). */
+function settingsWarnings(s: AgentSettings): string[] {
+  const out: string[] = [];
+  for (const a of s.agents)
+    for (const c of a.capabilities)
+      if (a.runtime === "codex" && c.kind === "lending")
+        out.push(`'${a.name}' 의 할 줄 아는 일 '${c.name}' 을 껐습니다: Codex 는 셸 없이 실행할 수 없어 사용량 빌려주기에 쓸 수 없습니다. Claude Code 에이전트로 등록해 주세요.`);
+  return out;
 }
 
 export function listen<K extends EventName>(name: K, cb: (payload: EventPayloads[K]) => void): () => void {
@@ -288,7 +308,7 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
       return { mime: "image/png", dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=" };
     case "activity": {
       const rows: ActivityRow[] = (state.threads["r-web"] ?? []).map((t, i) => ({ roomId: "r-web", roomName: "웹팀", direction: i % 2 === 0 ? "sent" : "received", task: t.task }));
-      return { rows: rows.sort((a, b) => b.task.createdAt - a.task.createdAt), unreachable: [] };
+      return { rows: rows.sort((a, b) => b.task.createdAt - a.task.createdAt), unreachable: state.unreachable };
     }
     case "agent_settings":
       return structuredClone(state.settings);
@@ -296,7 +316,7 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
       const s = args.settings as AgentSettings | undefined;
       if (!s) fail("설정을 읽을 수 없습니다.");
       state.settings = { ...structuredClone(s), privacy: state.settings.privacy };
-      return { warnings: [] };
+      return { warnings: settingsWarnings(state.settings) };
     }
     case "claude_token_status":
       return { saved: state.tokenSaved };

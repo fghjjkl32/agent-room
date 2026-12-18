@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Sidebar from "./components/Sidebar.svelte";
+  import Activity from "./screens/Activity.svelte";
+  import Agents from "./screens/Agents.svelte";
   import CreateRoom from "./screens/CreateRoom.svelte";
   import JoinRoom from "./screens/JoinRoom.svelte";
   import RoomDetail from "./screens/RoomDetail.svelte";
@@ -49,6 +51,10 @@
         <JoinRoom />
       {:else if $route.name === "room"}
         {#key $route.roomId}<RoomDetail roomId={$route.roomId} />{/key}
+      {:else if $route.name === "agents"}
+        <Agents />
+      {:else if $route.name === "activity"}
+        <Activity />
       {:else}
         <h1>{titles[$route.name]}</h1>
       {/if}
