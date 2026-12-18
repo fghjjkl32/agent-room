@@ -26,6 +26,9 @@ export const NETWORK_NOTICES: Record<NetHint, string> = {
     "방장 PC 에 연결하지 못했습니다. 방장과 같은 사무실 네트워크에 있는지, 게스트 Wi-Fi 나 VPN 에 연결되어 있지 않은지 확인해 주세요. 방장 PC 가 켜져 있는지도 확인해 주세요.",
 };
 
+/** A 480x300 drawing of a login screen, for the result tab preview. */
+const PREVIEW_PNG = "iVBORw0KGgoAAAANSUhEUgAAAeAAAAEsBAMAAADp0H1pAAAAGFBMVEX////3+Pry9Pjh5OrW2uLIzNQrYskoKDBVyr2PAAAC+0lEQVR42u3cMWobQRQG4FlbUSqDcoXUARtUG1LkAGnSq3LtLmdwl9qV+jQ+QAqDa0FCcg8ZVFmWcaoYpTAozjzpreb7i7VAw7Afb2ZndzW4FBERERGRKumePg0n5bIB8MGat5y1BJ48HdoAD9eObVS4lRysj+gWxnSzFQYG3jPw9K8/Krx/4OXasY0KT9sY0eXwz4eHnydNPC2JiIiISFS6cWPgwdwbD2BgYGBgYGBgYGBgYGBgYGBgYGBgYOCwDOp11Y3iTnOeENwdzeLA43m6Id0dfQ8ciLM36cCh3lJmo2TgLtZbyo9k4KPoq+vDyLK0S3D4iK42plU46RSuNolVGBgYGBgYGBgYGBgYuMS+l37K6/MNG17sR4U39pbPhnQvwechTVUYGBg4CPwlpKkK5wHfbVy3iz25tby7cNECBgYGBgYGBgYGBgYGBgYGLv1+xVM+VOpndd0P8GBW+x/nJh/Sp7U6enjfC/Cg3u74X70An9brKqDEliVgYGBgYGBgYGBgYGBgYGDgDXJTr6vD6z6AVyfVunrXjyF9k7jAIS/iV+PGfnko31ylgYGBgYGBge3xsMej2ONhj4c9HpYlYGBgYGBgYGBgYGBgYGBgezyKPR7FHg97POzxcJUGBgYGBgYGBgYGBgYGBgYGLpGveM4q9bOc9qPCw3QdBYMnCXuKBA9TdhUIniTty7IEDAwM3Oit5TO5fH69nexjhZcv+qrH4OkLvzOHgZOCJ9t9LNo9eLjdB98Ey9KZOQwMDAwMvHXwNGlfYeBlyq4ih/Q0cYFDwMvEBY65tbx0lQYGBgYGBgYGBgYufi7993zauOX91T5U+FVI08Tgj0FtzWHgHYGvgtqmBd+HNM28LH01h4GBgYGBtwpexJ/p4a0K7xD8eBJ+psfm8E7Bi55M4Wrg8DF9nG1ZWsSKx7fZwI+h4vG8Vk/d22on1Y3iwPOMz8OP81LcWgIDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA/9/fgP/xGYNxhlbfwAAAABJRU5ErkJggg==";
+
 const T0 = Date.UTC(2026, 11, 18, 1, 0, 0);
 const min = (n: number) => T0 + n * 60_000;
 
@@ -60,6 +63,41 @@ function thread(t: TaskRow, rest: Partial<ThreadDetail> = {}): ThreadDetail {
   return { task: t, autonomy: "A", result: null, messages: [request], steps: [], changes: null, usage: null, elapsedMs: null, paused: false, waitingHumanQuestionId: null, ...rest };
 }
 
+/** A long work log for a thread still in progress (thread screen: grouping, filters). */
+function claimedSteps(): ThreadDetail["steps"] {
+  const at = (sec: number) => min(5) + sec * 1000;
+  const reads = ["src/search/List.tsx", "src/search/useSearch.ts", "src/search/api.ts", "src/components/Spinner.tsx", "src/search/List.test.tsx", "package.json"];
+  return [
+    { at: at(20), kind: "note", text: "검색 목록 구조를 먼저 살펴봅니다." },
+    ...reads.map((text, i) => ({ at: at(25 + i * 6), kind: "read" as const, text })),
+    { at: at(70), kind: "command", text: "rg -n \"pageSize\" src/search" },
+    { at: at(84), kind: "edit", text: "src/search/useSearch.ts" },
+    { at: at(96), kind: "edit", text: "src/search/List.tsx" },
+    { at: at(110), kind: "command", text: "npm test -- src/search" },
+    { at: at(140), kind: "read", text: "src/search/List.test.tsx" },
+    { at: at(152), kind: "edit", text: "src/search/List.test.tsx" },
+    { at: at(170), kind: "command", text: "npm test -- src/search" },
+  ];
+}
+
+function doneSteps(): ThreadDetail["steps"] {
+  const at = (sec: number) => min(10) + sec * 1000;
+  return [
+    { at: at(15), kind: "read", text: "src/login/Button.tsx" },
+    { at: at(18), kind: "read", text: "src/styles/tokens.css" },
+    { at: at(22), kind: "read", text: "docs/design/buttons.md" },
+    { at: at(75), kind: "edit", text: "src/login/Button.tsx" },
+    { at: at(88), kind: "edit", text: "src/styles/tokens.css" },
+    { at: at(102), kind: "edit", text: "src/login/Button.test.tsx" },
+    { at: at(130), kind: "command", text: "npm test -- src/login" },
+    { at: at(160), kind: "note", text: "테스트 1개 실패: 비활성 버튼 색 기대값이 예전 회색입니다. 기대값을 새 규칙으로 고칩니다." },
+    { at: at(170), kind: "edit", text: "src/login/Button.test.tsx" },
+    { at: at(185), kind: "command", text: "npm test -- src/login" },
+    { at: at(200), kind: "command", text: "git commit -m \"로그인 버튼을 브랜드 색으로\"" },
+    { at: at(225), kind: "command", text: "gh pr create --fill" },
+  ];
+}
+
 function fixture(): State {
   const web: RoomSummary = { roomId: "r-web", name: "웹팀", isHost: true, connected: "online", memberCount: 3, pendingCount: 1 };
   const design: RoomSummary = { roomId: "r-design", name: "디자인팀", isHost: false, connected: "online", memberCount: 2, pendingCount: 0 };
@@ -92,20 +130,37 @@ function fixture(): State {
       "r-web": [
         thread(task("t-queued", "queued", "README 오타 고치기", min(1))),
         thread(task("t-claimed", "claimed", "검색 페이지 무한 스크롤", min(5)), {
-          steps: [{ at: min(6), kind: "read", text: "src/search/List.tsx" }],
+          steps: claimedSteps(),
         }),
-        thread(done, {
-          result: "버튼 색을 브랜드 색으로 바꾸고 PR 을 만들었습니다.",
-          messages: [msg("t-done-m1", "web-claude", "request", "요청", done.bodyFirstLine, min(10)), msg("t-done-m2", "design-claude", "result", "결과", "PR #42 를 만들었습니다.", min(14))],
-          steps: [
-            { at: min(11), kind: "read", text: "src/login/Button.tsx" },
-            { at: min(12), kind: "edit", text: "src/login/Button.tsx" },
-            { at: min(13), kind: "command", text: "npm test" },
-          ],
-          changes: { summary: "변경 내용: 파일 1개, +3 −1, 커밋 1개\n- 수정 src/login/Button.tsx (+3 −1)\n전체 diff: 결과물 art-patch (changes.patch)", patchArtifactId: "art-patch" },
-          usage: "입력 1,200 · 출력 340 토큰",
-          elapsedMs: 240_000,
-        }),
+        Object.assign(
+          thread(done, {
+            result: "로그인 버튼 색을 브랜드 색(#2B62C9)으로 바꾸고, 눌렀을 때와 비활성 상태 색도 맞췄습니다. 테스트를 모두 통과했고 PR 을 만들었습니다.\nhttps://github.com/team/web/pull/42",
+            messages: [
+              msg("t-done-m1", "web-claude", "request", "요청", `${done.bodyFirstLine}\n지금 회색인 로그인 버튼을 브랜드 색으로 바꿔 주세요. 다크 모드도 같이 봐 주세요.`, min(10)),
+              msg("t-done-m2", "design-claude", "question", "질문", "비활성 상태 버튼도 브랜드 색 계열로 바꿀까요, 지금처럼 회색으로 둘까요?", min(11)),
+              msg("t-done-m3", "web-claude", "answer", "답변 (AI 자동 답변)", "브랜드 색을 40% 투명도로 써 주세요. 디자인 문서의 버튼 규칙과 같습니다.", min(11) + 20_000, { answeredBy: "ai" }),
+              msg("t-done-m4", "design-claude", "result", "결과", "버튼 색을 바꾸고 PR 을 만들었습니다.\nhttps://github.com/team/web/pull/42", min(14)),
+            ],
+            steps: doneSteps(),
+            changes: {
+              summary: [
+                "변경 내용: 파일 4개, +38 −12, 커밋 2개",
+                "- 수정 src/login/Button.tsx (+14 −6)",
+                "- 수정 src/styles/tokens.css (+9 −2)",
+                "- 추가 src/login/Button.test.tsx (+15 −0)",
+                "- 삭제 src/login/old-button.css (+0 −4)",
+                "커밋:",
+                "- 3f9c2ab 로그인 버튼을 브랜드 색으로",
+                "- 81d04e7 비활성 버튼 색 규칙 추가",
+                "전체 diff: 결과물 art-patch. MCP download_artifact 로 받을 수 있습니다.",
+              ].join("\n"),
+              patchArtifactId: "art-patch",
+            },
+            usage: "토큰 입력 18,240 · 캐시 읽기 52,100 · 출력 3,410",
+            elapsedMs: 252_000,
+          }),
+          { attachments: [{ id: "img-login", name: "login-after.png" }, { id: "art-report", name: "test-report.txt" }] },
+        ),
         thread(paused, {
           messages: [msg("t-paused-m1", "web-claude", "request", "요청", paused.bodyFirstLine, min(20)), question, aiAnswer],
           paused: true,
@@ -304,8 +359,10 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
     case "download_artifact":
       return `~/AgentRoom/받은 파일/${str(args, "artifactId")}.patch`;
     case "preview_artifact":
-      // A 1x1 transparent PNG.
-      return { mime: "image/png", dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=" };
+      // Ids starting with `img-` are images (a small screen drawing); anything else is refused
+      // like the engine refuses a file that is not an image.
+      if (!str(args, "artifactId").startsWith("img-")) fail("미리보기는 10MB 이하 이미지에만 됩니다.");
+      return { mime: "image/png", dataBase64: PREVIEW_PNG };
     case "activity": {
       const rows: ActivityRow[] = (state.threads["r-web"] ?? []).map((t, i) => ({ roomId: "r-web", roomName: "웹팀", direction: i % 2 === 0 ? "sent" : "received", task: t.task }));
       return { rows: rows.sort((a, b) => b.task.createdAt - a.task.createdAt), unreachable: state.unreachable };

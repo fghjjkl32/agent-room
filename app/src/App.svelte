@@ -7,6 +7,7 @@
   import JoinRoom from "./screens/JoinRoom.svelte";
   import RoomDetail from "./screens/RoomDetail.svelte";
   import RoomList from "./screens/RoomList.svelte";
+  import Thread from "./screens/Thread.svelte";
   import { ipc, onEvent } from "./lib/ipc";
   import { navigate, route } from "./lib/router";
   import type { RoomSummary } from "./lib/types";
@@ -20,13 +21,6 @@
       // The room list screen shows the failure; the sidebar keeps the last list it had.
     }
   }
-
-  const titles = {
-    room: "방",
-    thread: "스레드",
-    agents: "내 에이전트 설정",
-    activity: "활동 기록",
-  } as const;
 
   onMount(() => {
     void loadRooms();
@@ -51,12 +45,12 @@
         <JoinRoom />
       {:else if $route.name === "room"}
         {#key $route.roomId}<RoomDetail roomId={$route.roomId} />{/key}
+      {:else if $route.name === "thread"}
+        <Thread roomId={$route.roomId} taskId={$route.taskId} />
       {:else if $route.name === "agents"}
         <Agents />
       {:else if $route.name === "activity"}
         <Activity />
-      {:else}
-        <h1>{titles[$route.name]}</h1>
       {/if}
     </div>
   </main>
@@ -78,11 +72,5 @@
   .content {
     max-width: 720px;
     padding: var(--space-5) var(--space-6) var(--space-6);
-  }
-  h1 {
-    margin: 0;
-    font-size: var(--text-title);
-    font-weight: 700;
-    letter-spacing: -0.01em;
   }
 </style>
