@@ -178,8 +178,82 @@ pub fn redact(text: &str) -> String {
     out
 }
 
+/// Shortens paths in a shared-workspace item's worklog before it leaves this PC: everyone in
+/// the workspace sees it, and the owner's home path carries the user name (spec §3.3 rule 9).
+/// Paths in the worktree become worktree-relative (the worktree itself `.`); other paths under
+/// the user's home (or the Agent Room home) become `~/…/<last name>`.
+#[derive(Debug, Clone, Default)]
+pub struct PathScrub {
+    worktree: Vec<String>,
+    homes: Vec<String>,
+}
+
+fn path_forms(p: &std::path::Path) -> Vec<String> {
+    let mut out = vec![p.display().to_string()];
+    if let Ok(c) = p.canonicalize() {
+        let c = c.display().to_string();
+        if let Some(rest) = c.strip_prefix("/private") {
+            out.push(rest.to_string());
+        }
+        out.push(c);
+    }
+    out.retain(|s| s.len() > 1);
+    out.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    out.dedup();
+    out
+}
+
+fn path_end(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ')' | ']' | '>' | ',' | ';' | '|' | '&')
+}
+
+impl PathScrub {
+    pub fn new(worktree: &std::path::Path, homes: &[&std::path::Path]) -> PathScrub {
+        let mut h: Vec<String> = homes.iter().flat_map(|p| path_forms(p)).collect();
+        h.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        h.dedup();
+        PathScrub { worktree: path_forms(worktree), homes: h }
+    }
+
+    pub fn apply(&self, text: &str) -> String {
+        let mut t = text.to_string();
+        for p in &self.worktree {
+            t = t.replace(&format!("{p}/"), "").replace(p.as_str(), ".");
+        }
+        for h in &self.homes {
+            let prefix = format!("{h}/");
+            let mut out = String::with_capacity(t.len());
+            let mut rest = t.as_str();
+            while let Some(i) = rest.find(&prefix) {
+                out.push_str(&rest[..i]);
+                let tail = &rest[i + prefix.len()..];
+                let end = tail.find(path_end).unwrap_or(tail.len());
+                let seg = tail[..end].trim_end_matches('/');
+                match seg.rsplit_once('/') {
+                    Some((_, last)) => out.push_str(&format!("~/…/{last}")),
+                    None => out.push_str(&format!("~/{seg}")),
+                }
+                rest = &tail[end..];
+            }
+            out.push_str(rest);
+            t = out.replace(h.as_str(), "~");
+        }
+        t
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn path_scrub_shortens_worktree_and_home_paths() {
+        let p = super::PathScrub { worktree: vec!["/Users/me/.agent-room/workspaces/w1/wt".into()], homes: vec!["/Users/me".into()] };
+        assert_eq!(p.apply("/Users/me/.agent-room/workspaces/w1/wt/src/a.ts"), "src/a.ts");
+        assert_eq!(p.apply("cd /Users/me/.agent-room/workspaces/w1/wt && ls"), "cd . && ls");
+        assert_eq!(p.apply("cat \"/Users/me/Documents/secret/plan.txt\" /Users/me/x"), "cat \"~/…/plan.txt\" ~/x");
+        assert_eq!(p.apply("echo /Users/me"), "echo ~");
+        assert_eq!(p.apply("/etc/hosts"), "/etc/hosts");
+    }
+
     use super::*;
 
     #[test]

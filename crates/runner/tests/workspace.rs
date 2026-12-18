@@ -509,3 +509,32 @@ async fn discard_removes_worktree_and_branch() {
     discard_workspace(&e.home, &e.repo, &ws, true).unwrap();
     assert!(discard_workspace(&e.home, &e.repo, &WorkspaceId("../x".into()), true).is_err());
 }
+
+/// The worklog of a workspace item reaches every participant's screen: paths in the worktree
+/// become worktree-relative, other paths under the owner's home `~/…/<name>` (spec §3.3 rule 9).
+#[tokio::test]
+async fn worklog_carries_no_absolute_paths() {
+    let e = env().await;
+    let ws = e.workspace().await;
+    let item = e.request(&ws, "TOUCH a.txt").await;
+    let mut ctx = e.ctx();
+    ctx.agent.runtime = "claude".into();
+    let home = e.user_home.display().to_string();
+    let extra = format!(
+        r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"cat {home}/notes/private/plan.txt"}}}}]}}}}"#
+    );
+    ctx.agent.command_template = Some(format!("sh '{}' {{prompt_file}} claude && printf '%s\\n' '{extra}'", fake_agent().display()));
+    let r = e.run(&ctx, &item).await;
+    assert_eq!(r.state, TaskState::Done, "{}", r.result);
+    let log = e.client.worklog(&item.id).await.unwrap();
+    let texts: Vec<&str> = log.iter().map(|w| w.text.as_str()).collect();
+    let wt = e.wt(&ws);
+    for t in &texts {
+        assert!(!t.contains(&wt.display().to_string()) && !t.contains(&home), "{t}\n{texts:#?}");
+    }
+    assert!(texts.contains(&"agent-room-out/hello.txt"), "{texts:#?}");
+    assert!(texts.contains(&"cat ~/…/plan.txt"), "{texts:#?}");
+    // The prompt file is in the Agent Room home (under the user's home in real use).
+    assert!(texts.contains(&"~/…/prompt.md"), "{texts:#?}");
+    assert!(texts.iter().all(|t| !t.contains("/agent-room/")), "{texts:#?}");
+}

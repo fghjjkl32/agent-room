@@ -7,7 +7,7 @@ use crate::config::{repo_of, AgentCfg, CapabilityCfg, CapabilityKind, PrivacyCfg
 use crate::lending::LendingUsage;
 use crate::prompt::{build_prompt_with, IN_DIR, OUT_DIR};
 use crate::sandbox::{self, SandboxSpec};
-use crate::worklog::{final_message, parse_line, redact, reported_error};
+use crate::worklog::{final_message, parse_line, redact, reported_error, PathScrub};
 use crate::worktree::{self, Worktree};
 use anyhow::{anyhow, Context, Result};
 use mcp::{runner_session_header, RoomRegistry, RunnerSide};
@@ -904,13 +904,18 @@ pub(crate) async fn execute(
     let pending: Arc<Mutex<Vec<WorklogEntry>>> = Arc::default();
     // Stopped by signal, never aborted mid-post: an aborted post would drop the batch it took.
     let (stop_flush, mut flush_stopped) = watch::channel(false);
+    // A workspace item's worklog is on every participant's screen: no absolute paths (I3).
+    let scrub: Option<Arc<PathScrub>> = match (&workspace, worktree_out.as_ref()) {
+        (Some(_), Some(wt)) => Some(Arc::new(PathScrub::new(&wt.path, &[&ctx.user_home, &ctx.home]))),
+        _ => None,
+    };
     let mut flusher = {
         let every = if workspace.is_some() { ctx.worklog_interval.min(WORKSPACE_WORKLOG_MAX) } else { ctx.worklog_interval };
-        let (pending, client, id) = (pending.clone(), client.clone(), task.id.clone());
+        let (pending, client, id, scrub) = (pending.clone(), client.clone(), task.id.clone(), scrub.clone());
         AbortOnDrop(tokio::spawn(async move {
             loop {
                 tokio::select! {
-                    _ = tokio::time::sleep(every) => flush(&pending, &client, &id).await,
+                    _ = tokio::time::sleep(every) => flush(&pending, &client, &id, scrub.as_deref()).await,
                     _ = flush_stopped.changed() => return,
                 }
             }
@@ -992,7 +997,7 @@ pub(crate) async fn execute(
     // Nothing below runs git in the worktree unless it still belongs to the owner's repo.
     if let Some(wt) = worktree_out.as_ref() {
         if let Err(e) = worktree::verify(wt) {
-            flush(&pending, client, &task.id).await;
+            flush(&pending, client, &task.id, scrub.as_deref()).await;
             return Err(e);
         }
     }
@@ -1028,7 +1033,7 @@ pub(crate) async fn execute(
 
     // The AI's own entries go first, in their own batch, so the `changes` entry below cannot make
     // a host that does not know it yet reject them too.
-    flush(&pending, client, &task.id).await;
+    flush(&pending, client, &task.id, scrub.as_deref()).await;
     let mut patch_artifact = None;
     if let (None, Some(wt)) = (&workspace, worktree_out.as_ref()) {
         let (entry, patch) = changes_entry(client, &task.id, wt).await;
@@ -1040,7 +1045,7 @@ pub(crate) async fn execute(
             }
         }
     }
-    flush(&pending, client, &task.id).await;
+    flush(&pending, client, &task.id, scrub.as_deref()).await;
 
     let (mut artifacts, upload_errors) = upload_outputs(client, &task.id, &out_dir).await;
     artifacts.extend(patch_artifact);
@@ -1107,10 +1112,15 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-async fn flush(pending: &Mutex<Vec<WorklogEntry>>, client: &RoomClient, task: &TaskId) {
-    let batch = std::mem::take(&mut *pending.lock().unwrap());
+async fn flush(pending: &Mutex<Vec<WorklogEntry>>, client: &RoomClient, task: &TaskId, scrub: Option<&PathScrub>) {
+    let mut batch = std::mem::take(&mut *pending.lock().unwrap());
     if batch.is_empty() {
         return;
+    }
+    if let Some(scrub) = scrub {
+        for e in &mut batch {
+            e.text = scrub.apply(&e.text);
+        }
     }
     if client.post_worklog(task, &batch).await.is_err() {
         // Keep them for the next tick (put back in front, order preserved).
