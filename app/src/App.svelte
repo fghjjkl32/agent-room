@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Sidebar from "./components/Sidebar.svelte";
+  import CreateRoom from "./screens/CreateRoom.svelte";
+  import JoinRoom from "./screens/JoinRoom.svelte";
+  import RoomList from "./screens/RoomList.svelte";
   import { ipc, onEvent } from "./lib/ipc";
   import { navigate, route } from "./lib/router";
   import type { RoomSummary } from "./lib/types";
@@ -16,9 +19,6 @@
   }
 
   const titles = {
-    rooms: "방 목록",
-    createRoom: "방 만들기",
-    joinRoom: "초대 코드로 참여",
     room: "방",
     thread: "스레드",
     agents: "내 에이전트 설정",
@@ -40,7 +40,15 @@
   <Sidebar {rooms} current={$route} />
   <main>
     <div class="content">
-      <h1>{titles[$route.name]}</h1>
+      {#if $route.name === "rooms"}
+        <RoomList />
+      {:else if $route.name === "createRoom"}
+        <CreateRoom />
+      {:else if $route.name === "joinRoom"}
+        <JoinRoom />
+      {:else}
+        <h1>{titles[$route.name]}</h1>
+      {/if}
     </div>
   </main>
 </div>
