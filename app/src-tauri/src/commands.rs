@@ -5,8 +5,9 @@
 use crate::shell::Shell;
 use appcore::{
     AgentSettings, AppError, AppStatus, ArtifactPreview, CreatedRoom, DetectedCommand, DiscoveredRoomDto, JoinTicket, MemberId, MessageDto, RoomDetail, RoomId, RoomSummary, SaveResult,
-    TaskId, TaskRow, ThreadDetail,
+    PatchText, TaskId, TaskRow, ThreadDetail, WorkspaceChoices, WorkspaceDetail, WorkspaceId, WorkspaceSummaryDto,
 };
+use proto::{AgentId, MessageId};
 use appcore::queries::ActivityReport;
 use serde::Serialize;
 use std::sync::Arc;
@@ -23,6 +24,14 @@ pub struct TokenStatus {
 
 fn room(id: String) -> RoomId {
     RoomId(id)
+}
+
+fn ws(id: String) -> WorkspaceId {
+    WorkspaceId(id)
+}
+
+fn members(ids: Vec<String>) -> Vec<MemberId> {
+    ids.into_iter().map(MemberId).collect()
 }
 
 #[tauri::command]
@@ -185,4 +194,76 @@ pub async fn set_autostart(app: AppHandle, enabled: bool) -> Res<()> {
     crate::shell::set_autostart(&app, enabled)?;
     crate::tray::refresh(app);
     Ok(())
+}
+
+// Shared workspaces (spec §7.3): each command is one `appcore::App` call.
+
+#[tauri::command]
+pub async fn list_workspaces(sh: Sh<'_>, room_id: String) -> Res<Vec<WorkspaceSummaryDto>> {
+    sh.app.list_workspaces(&room(room_id)).await
+}
+
+#[tauri::command]
+pub async fn workspace_choices(sh: Sh<'_>, room_id: String) -> Res<WorkspaceChoices> {
+    sh.app.workspace_choices(&room(room_id)).await
+}
+
+#[tauri::command]
+pub async fn create_workspace(sh: Sh<'_>, room_id: String, agent_id: String, capability: String, title: String, member_ids: Vec<String>) -> Res<String> {
+    sh.app.create_workspace(&room(room_id), &AgentId(agent_id), &capability, &title, &members(member_ids)).await
+}
+
+#[tauri::command]
+pub async fn workspace_detail(sh: Sh<'_>, room_id: String, workspace_id: String) -> Res<WorkspaceDetail> {
+    sh.app.workspace_detail(&room(room_id), &ws(workspace_id)).await
+}
+
+#[tauri::command]
+pub async fn workspace_request(sh: Sh<'_>, room_id: String, workspace_id: String, body: String) -> Res<()> {
+    sh.app.workspace_request(&room(room_id), &ws(workspace_id), &body).await
+}
+
+#[tauri::command]
+pub async fn workspace_cancel(sh: Sh<'_>, room_id: String, workspace_id: String, item_id: String) -> Res<()> {
+    sh.app.workspace_cancel(&room(room_id), &ws(workspace_id), &TaskId(item_id)).await
+}
+
+#[tauri::command]
+pub async fn workspace_post(sh: Sh<'_>, room_id: String, workspace_id: String, body: String, reply_to: Option<String>) -> Res<()> {
+    sh.app.workspace_post(&room(room_id), &ws(workspace_id), &body, reply_to.map(MessageId).as_ref()).await
+}
+
+#[tauri::command]
+pub async fn workspace_stop(sh: Sh<'_>, room_id: String, workspace_id: String, item_id: String) -> Res<()> {
+    sh.app.workspace_stop(&room(room_id), &ws(workspace_id), &TaskId(item_id)).await
+}
+
+#[tauri::command]
+pub async fn workspace_invite(sh: Sh<'_>, room_id: String, workspace_id: String, member_ids: Vec<String>) -> Res<()> {
+    sh.app.workspace_invite(&room(room_id), &ws(workspace_id), &members(member_ids)).await
+}
+
+#[tauri::command]
+pub async fn workspace_remove_member(sh: Sh<'_>, room_id: String, workspace_id: String, member_id: String) -> Res<()> {
+    sh.app.workspace_remove_member(&room(room_id), &ws(workspace_id), &MemberId(member_id)).await
+}
+
+#[tauri::command]
+pub async fn workspace_leave(sh: Sh<'_>, room_id: String, workspace_id: String) -> Res<()> {
+    sh.app.workspace_leave(&room(room_id), &ws(workspace_id)).await
+}
+
+#[tauri::command]
+pub async fn workspace_finish(sh: Sh<'_>, room_id: String, workspace_id: String) -> Res<()> {
+    sh.app.workspace_finish(&room(room_id), &ws(workspace_id)).await
+}
+
+#[tauri::command]
+pub async fn workspace_close(sh: Sh<'_>, room_id: String, workspace_id: String) -> Res<()> {
+    sh.app.workspace_close(&room(room_id), &ws(workspace_id)).await
+}
+
+#[tauri::command]
+pub async fn workspace_patch(sh: Sh<'_>, room_id: String, artifact_id: String) -> Res<PatchText> {
+    sh.app.workspace_patch(&room(room_id), &artifact_id).await
 }

@@ -114,6 +114,20 @@ pub fn run() {
             commands::mcp_config_text,
             commands::app_status,
             commands::set_autostart,
+            commands::list_workspaces,
+            commands::workspace_choices,
+            commands::create_workspace,
+            commands::workspace_detail,
+            commands::workspace_request,
+            commands::workspace_cancel,
+            commands::workspace_post,
+            commands::workspace_stop,
+            commands::workspace_invite,
+            commands::workspace_remove_member,
+            commands::workspace_leave,
+            commands::workspace_finish,
+            commands::workspace_close,
+            commands::workspace_patch,
         ])
         .build(tauri::generate_context!())
         .expect("Agent Room 을 시작하지 못했습니다");

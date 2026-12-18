@@ -24,7 +24,9 @@ name = "agent-room-app"
 version = "0.1.0"
 dependencies = [
  "appcore",
+ "proto",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

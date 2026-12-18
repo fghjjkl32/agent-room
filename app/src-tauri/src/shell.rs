@@ -41,6 +41,14 @@ struct ThreadUpdatedPayload {
 }
 
 #[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceUpdatedPayload {
+    room_id: String,
+    workspace_id: String,
+    seq: u64,
+}
+
+#[derive(Serialize, Clone)]
 struct NavigatePayload {
     route: String,
 }
@@ -49,10 +57,13 @@ pub fn emit_navigate(app: &AppHandle, route: String) {
     let _ = app.emit("navigate", NavigatePayload { route });
 }
 
+/// The screen a notice points at: a workspace's screen wins over a thread's (the workspace's
+/// items are threads too, but their screen is the workspace).
 fn notice_route(n: &Notice) -> String {
-    match (&n.room, &n.task) {
-        (Some(r), Some(t)) => format!("thread/{}/{}", r.0, t.0),
-        (Some(r), None) => format!("room/{}", r.0),
+    match (&n.room, &n.workspace, &n.task) {
+        (Some(r), Some(w), _) => format!("workspace/{}/{}", r.0, w.0),
+        (Some(r), None, Some(t)) => format!("thread/{}/{}", r.0, t.0),
+        (Some(r), None, None) => format!("room/{}", r.0),
         _ => "rooms".into(),
     }
 }
@@ -111,6 +122,9 @@ impl Shell {
             }
             UiEvent::ThreadUpdated { room, task } => {
                 let _ = handle.emit("thread-updated", ThreadUpdatedPayload { room_id: room.0, task_id: task.0 });
+            }
+            UiEvent::WorkspaceUpdated { room, workspace, seq } => {
+                let _ = handle.emit("workspace-updated", WorkspaceUpdatedPayload { room_id: room.0, workspace_id: workspace.0, seq });
             }
         }
     }
@@ -258,5 +272,36 @@ pub fn shutdown_blocking(handle: &AppHandle) {
     let Some(shell) = handle.try_state::<Arc<Shell>>().map(|s| s.inner().clone()) else { return };
     if !shell.is_shutting_down() {
         tauri::async_runtime::block_on(shell.shutdown());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use appcore::{RoomId, TaskId, WorkspaceId};
+
+    fn notice(task: Option<&str>, workspace: Option<&str>) -> Notice {
+        Notice {
+            kind: "workspace_done",
+            title: String::new(),
+            body: String::new(),
+            room: Some(RoomId("r1".into())),
+            task: task.map(|t| TaskId(t.into())),
+            workspace: workspace.map(|w| WorkspaceId(w.into())),
+        }
+    }
+
+    #[test]
+    fn workspace_notice_opens_the_workspace_screen() {
+        assert_eq!(notice_route(&notice(Some("t1"), Some("w1"))), "workspace/r1/w1");
+        assert_eq!(notice_route(&notice(None, Some("w1"))), "workspace/r1/w1");
+        assert_eq!(notice_route(&notice(Some("t1"), None)), "thread/r1/t1");
+        assert_eq!(notice_route(&notice(None, None)), "room/r1");
+    }
+
+    #[test]
+    fn workspace_updated_payload_is_camel_case() {
+        let json = serde_json::to_value(WorkspaceUpdatedPayload { room_id: "r".into(), workspace_id: "w".into(), seq: 7 }).unwrap();
+        assert_eq!(json, serde_json::json!({ "roomId": "r", "workspaceId": "w", "seq": 7 }));
     }
 }
