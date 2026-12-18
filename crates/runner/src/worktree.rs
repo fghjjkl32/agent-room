@@ -170,13 +170,23 @@ pub fn reset_to(wt: &Worktree, commit: &str) -> Result<()> {
     Ok(())
 }
 
-/// Removes the worktree's `index.lock` when no process holds it open: a commit that failed (or an
-/// AI run that was killed mid-`git add`) leaves it behind, and every later `reset`/`commit` in this
-/// worktree would fail. A running git keeps the lock file open until it is done with it, so a
-/// lock that `lsof` finds open is left alone (and the reset then fails as before).
+/// How old a leftover `index.lock` must be before [`reset_to`] removes it.
+pub const STALE_LOCK_AGE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Removes the worktree's `index.lock` when it is at least [`STALE_LOCK_AGE`] old and no process
+/// holds it open: a commit that failed (or an AI run that was killed mid-`git add`) leaves it
+/// behind, and every later `reset`/`commit` in this worktree would fail. A running git keeps the
+/// lock file open until it is done with it, so a lock that `lsof` finds open is left alone (and
+/// the reset then fails as before). Limitation: `lsof` exit 1 means "no open file found" but is
+/// also its exit code for some errors (e.g. a file it may not inspect); the age check guards the
+/// window in which a git that is just starting has created the lock.
 fn remove_stale_index_lock(wt: &Worktree) -> Result<()> {
     let lock = wt.git_dir.join("index.lock");
-    if std::fs::symlink_metadata(&lock).is_err() {
+    let Ok(meta) = std::fs::symlink_metadata(&lock) else {
+        return Ok(());
+    };
+    let age = meta.modified().ok().and_then(|m| m.elapsed().ok()).unwrap_or_default();
+    if age < STALE_LOCK_AGE {
         return Ok(());
     }
     let lsof = if Path::new("/usr/sbin/lsof").exists() { "/usr/sbin/lsof" } else { "lsof" };
@@ -561,7 +571,12 @@ mod tests {
         assert!(reset_to(&wt, &wt.base).is_err());
         assert!(lock.exists());
         drop(held);
-        // Nobody holds it: a leftover of a failed commit, removed before the reset.
+        // Nobody holds it but it is new (a git may just be starting): left alone.
+        assert!(reset_to(&wt, &wt.base).is_err());
+        assert!(lock.exists());
+        // Nobody holds it and it is old: a leftover of a failed commit, removed before the reset.
+        let old = std::time::SystemTime::now() - STALE_LOCK_AGE - std::time::Duration::from_secs(1);
+        std::fs::File::options().write(true).open(&lock).unwrap().set_modified(old).unwrap();
         reset_to(&wt, &wt.base).unwrap();
         assert!(!lock.exists() && !wt.workdir.join("x.txt").exists());
     }

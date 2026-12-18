@@ -363,7 +363,7 @@ pub struct WorkspaceFinished { pub pr_url: Option<String>, pub error: Option<Str
 | `POST /v1/workspaces/{id}/leave` | 참여자(주인 제외) | → `{}` | `422 owner_cannot_leave` |
 | `POST /v1/workspaces/{id}/base` | 주인 멤버(러너) | `WorkspaceBase` → `{}` | `409 base_already_set` |
 | `PUT /v1/workspaces/{id}/changes` | 주인 멤버(러너) | `WorkspaceChangesReport` → `{}` | `409 stale_report`(`after_item` 이 이미 보고된 항목보다 앞섬) |
-| `POST /v1/workspaces/{id}/finish` | 주인 | → `{}` | `409 item_running`, `409 workspace_not_open` |
+| `POST /v1/workspaces/{id}/finish` | 주인 | → `{}` | `409 item_running`, `409 workspace_not_open`, `409 changes_pending` |
 | `POST /v1/workspaces/{id}/finished` | 주인 멤버(러너) | `WorkspaceFinished` → `{}` | `409 not_finishing` |
 | `POST /v1/workspaces/{id}/close` | 주인 | → `{}` | `409 item_running` |
 
@@ -378,7 +378,7 @@ pub struct WorkspaceFinished { pub pr_url: Option<String>, pub error: Option<Str
 - **중단**: 대상 항목의 `lease_id` 를 NULL 로 바꾸고, 요청 상태를 `failed`, 결과를 `"주인이 작업을 중단했습니다."`, `end_reason = stopped` 로 바꿉니다. 러너가 이후 보내는 작업 중 신호와 완료는 `409 stale_lease` 를 받습니다.
 - **취소**: 대기 항목을 `failed`(결과 `"취소되었습니다."`), `end_reason = cancelled` 로 바꾸고 공동 대화에 `system` 글을 남깁니다.
 - **변경 보고**: `changes` 를 저장하고 `head_commit = changes.head` 로 바꿉니다. 러너가 항목마다 보고하므로, 화면의 변경 내용은 항목이 끝날 때마다 바뀝니다.
-- **마무리**: `state = finishing` 으로 바꾸고 대기 항목을 모두 취소합니다. 러너가 `finished` 로 결과를 보내면 PR 이 있으면 `state = finished`, `pr_url` 저장, 공동 대화에 PR 링크를 `system` 글로 남깁니다. `error` 가 오면 `state = open` 으로 되돌리고 `end_note` 에 사유를 적습니다(다시 시도할 수 있게 합니다).
+- **마무리**: `state = finishing` 으로 바꾸고 대기 항목을 모두 취소합니다. 러너가 `finished` 로 결과를 보내면 PR 이 있으면 `state = finished`, `pr_url` 저장, 공동 대화에 PR 링크를 `system` 글로 남깁니다. `error` 가 오면 `state = open` 으로 되돌리고 `end_note` 에 사유를 적습니다(다시 시도할 수 있게 합니다). 마지막으로 끝난(`done`) 항목의 변경 보고가 아직 오지 않았으면 `409 changes_pending` 으로 거절합니다. 그 항목의 커밋은 보고가 와야 `head` 에 들어가므로, 먼저 마무리하면 PR 에서 빠지기 때문입니다(주인은 닫기로 끝낼 수 있습니다).
 - **닫기**: `state = closed`, `ended_at` 를 채우고, 대기 항목을 취소합니다.
 - **결과물 접근**: `artifacts.rs` 의 `download` 와 `list_for_task` 는 결과물이 공동 작업 공간 항목에 딸려 있으면 참여자인지 확인합니다.
 

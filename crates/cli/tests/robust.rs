@@ -773,7 +773,50 @@ async fn host_restart_mid_item_keeps_seq_and_reruns() {
             break;
         }
         assert!(Instant::now() < deadline, "seq kept moving");
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
+
+    served.shutdown().await;
+    r.h.shutdown().await;
+}
+
+/// The last done item was never reported and its worktree is gone: nothing can report it, so
+/// serve says so once. Finishing is refused (`changes_pending`) until the next item's report
+/// arrives; that report covers the branch, and finishing works again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_says_once_when_an_unreported_item_cannot_be_reported() {
+    let r = WsRoom::new().await;
+    let served = r.serve().await;
+    let ws = r.create().await;
+    served.shutdown().await;
+
+    let first = r.app.workspace_request(&ws, "첫째").await.unwrap();
+    let agent = r.web.agents().await.unwrap().into_iter().find(|a| a.name == "web-agent").unwrap().id;
+    let lease = r.web.claim(&first.id, &agent).await.unwrap().lease_id;
+    let wt = runner::worktree::open_workspace(&r.repo, r.web_home.path(), &ws, None).unwrap();
+    r.web.workspace_set_base(&ws, &wt.base).await.unwrap();
+    r.web.finish(&first.id, TaskState::Done, "끝", &lease).await.unwrap();
+    runner::workspace::discard_workspace(r.web_home.path(), &r.repo, &ws, false).unwrap();
+    let e = r.web.workspace_finish(&ws).await.unwrap_err();
+    assert_eq!(e.code(), Some("changes_pending"), "{e}");
+
+    let served = r.serve().await;
+    let said = "이 PC 에 작업 복사본이 없습니다";
+    wait_until("serve says the report is impossible", &r.lines, || {
+        let n = r.lines.lock().unwrap().iter().filter(|l| l.contains(said)).count();
+        async move { n > 0 }
+    })
+    .await;
+    // More events and rescans do not repeat it.
+    r.app.workspace_post(&ws, &WorkspacePost { body: "아직인가요?".into(), reply_to: None }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(r.lines.lock().unwrap().iter().filter(|l| l.contains(said)).count(), 1, "{:#?}", r.lines.lock().unwrap());
+    let e = r.web.workspace_finish(&ws).await.unwrap_err();
+    assert_eq!(e.code(), Some("changes_pending"), "{e}");
+    // The next item runs and its report unblocks finishing.
+    let second = r.design.workspace_request(&ws, "둘째\nTOUCH second.txt").await.unwrap();
+    r.wait_snap("second item reported", &ws, |s| s.changes.as_ref().is_some_and(|c| c.after_item == second.id)).await;
+    r.web.workspace_finish(&ws).await.unwrap();
 
     served.shutdown().await;
     r.h.shutdown().await;

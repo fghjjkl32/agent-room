@@ -252,11 +252,11 @@ impl Env {
 
     /// The fake agent plus test-only markers on their own body line: `BIG` writes a ~3 MB file
     /// (left for the runner to commit), `DOTENV` commits a `.env` file, `LOCKINDEX` leaves the
-    /// worktree's `index.lock` behind so the runner's commit fails.
+    /// worktree's `index.lock` behind (dated 2020, so it counts as stale) so the runner's commit fails.
     fn ctx_extra(&self) -> RunContext {
         let mut ctx = self.ctx();
         ctx.agent.command_template = Some(format!(
-            "sh '{}' {{prompt_file}} && if grep -q '^BIG$' {{prompt_file}}; then seq 1 300000 | sed 's/^/generated line /' > big.txt; fi && if grep -q '^DOTENV$' {{prompt_file}}; then echo API_KEY=abc > .env && git add .env && git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --no-verify -m 'add env'; fi && if grep -q '^LOCKINDEX$' {{prompt_file}}; then : > \"$(git rev-parse --git-dir)/index.lock\"; fi",
+            "sh '{}' {{prompt_file}} && if grep -q '^BIG$' {{prompt_file}}; then seq 1 300000 | sed 's/^/generated line /' > big.txt; fi && if grep -q '^DOTENV$' {{prompt_file}}; then echo API_KEY=abc > .env && git add .env && git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --no-verify -m 'add env'; fi && if grep -q '^LOCKINDEX$' {{prompt_file}}; then : > \"$(git rev-parse --git-dir)/index.lock\" && touch -t 202001010000 \"$(git rev-parse --git-dir)/index.lock\"; fi",
             fake_agent().display()
         ));
         ctx

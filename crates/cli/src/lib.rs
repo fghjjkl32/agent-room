@@ -472,6 +472,9 @@ struct WsState {
     /// Workspaces whose capability is off here and that were already reported as such (the
     /// configuration does not change while serve runs).
     told_off: HashSet<WorkspaceId>,
+    /// Workspaces whose unreported last done item cannot be reported because the worktree is gone
+    /// here, already said once (the host refuses `finish` until that report arrives).
+    told_lost: HashSet<WorkspaceId>,
 }
 
 /// Result text the host gives an item the owner stopped.
@@ -990,7 +993,8 @@ impl Room {
     }
 
     /// The last done item of an open workspace whose changes the host does not have yet, when its
-    /// worktree is here and no item of it runs here now (a running item reports its own).
+    /// worktree is here and no item of it runs here now (a running item reports its own). When the
+    /// worktree is missing it says once that the report is impossible.
     fn unreported(&self, snap: &WorkspaceSnapshot) -> Option<TaskId> {
         if snap.state != WorkspaceState::Open || self.workspaces.lock().unwrap().wakes.contains_key(&snap.id) {
             return None;
@@ -999,7 +1003,17 @@ impl Room {
         if snap.changes.as_ref().is_some_and(|c| c.after_item == last.id) {
             return None;
         }
-        self.home.join("workspaces").join(snap.id.as_str()).join("wt").exists().then(|| last.id.clone())
+        if self.home.join("workspaces").join(snap.id.as_str()).join("wt").exists() {
+            return Some(last.id.clone());
+        }
+        // The commit lives only in a worktree that is gone: nothing here can report it.
+        if self.workspaces.lock().unwrap().told_lost.insert(snap.id.clone()) {
+            self.say(&format!(
+                "공동 작업 공간 '{}' 의 마지막 요청({}) 변경 내용을 알릴 수 없습니다. 이 PC 에 작업 복사본이 없습니다. 다음 요청이 끝나면 함께 알립니다. 그 전에는 마무리할 수 없고, 닫기로 끝낼 수 있습니다(PR 은 만들어지지 않습니다).",
+                snap.title, last.id
+            ));
+        }
+        None
     }
 
     /// Stops taking a workspace's items until `item`'s changes are reported. Says so once per hold:
