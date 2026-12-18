@@ -1,0 +1,323 @@
+//! Local MCP server end to end: in-process host, member clients, and an rmcp client over
+//! streamable HTTP. Nothing touches the real home, keychain or `~/AgentRoom`.
+
+use host::{start_host, HostConfig, HostHandle};
+use mcp::{serve_mcp, McpHandle, RoomRegistry};
+use member::{JoinOptions, MemoryTokenStore, RoomClient, TokenStore};
+use proto::*;
+use rmcp::model::{CallToolRequestParams, CallToolResult};
+use rmcp::service::RunningService;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::{RoleClient, ServiceExt};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const USER_TOKEN: &str = "test-user-token";
+
+async fn start(dir: &Path) -> HostHandle {
+    start_host(HostConfig::new(dir.to_path_buf(), "127.0.0.1:0".parse().unwrap(), "테스트방".into())).await.unwrap()
+}
+
+async fn join(h: &HostHandle, home: &Path, name: &str) -> RoomClient {
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let mut events = h.subscribe();
+    let opts = JoinOptions { allow_loopback: true, home: Some(home.to_path_buf()), tokens: Some(tokens), poll_interval: Duration::from_millis(20), ..JoinOptions::default() };
+    let pending = RoomClient::join_with(&h.create_invite(), name, opts).await.unwrap();
+    let id = pending.member_id().clone();
+    loop {
+        if let Event::MemberPending { member_id, .. } = events.recv().await.unwrap() {
+            if member_id == id {
+                break;
+            }
+        }
+    }
+    h.approve(&id).unwrap();
+    pending.wait_approved().await.unwrap()
+}
+
+fn cap(name: &str) -> CapabilityInfo {
+    CapabilityInfo { name: name.into(), kind: "code".into(), workdir: "/Users/me/proj".into(), repo: None, home: "/Users/me".into() }
+}
+
+fn reg(name: &str, caps: Vec<CapabilityInfo>) -> AgentRegistration {
+    AgentRegistration { name: name.into(), runtime: "claude".into(), capabilities: caps }
+}
+
+/// Host + requester member A ("a-agent") + worker member B ("web" agent, and "b-agent" lending
+/// capabilities "web" and "proj"), each with its own local MCP server.
+struct Fixture {
+    _dirs: Vec<tempfile::TempDir>,
+    _host: HostHandle,
+    a: RoomClient,
+    b: RoomClient,
+    b_reg: Arc<RoomRegistry>,
+    a_mcp: McpHandle,
+    b_mcp: McpHandle,
+    downloads: std::path::PathBuf,
+}
+
+impl Fixture {
+    async fn new() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let dl = tempfile::tempdir().unwrap();
+        let h = start(dir.path()).await;
+        let a = join(&h, home.path(), "민수").await;
+        let b = join(&h, home.path(), "지영").await;
+        a.register_agents(&[reg("a-agent", vec![])]).await.unwrap();
+        // Agent named "web" has no capabilities; another agent offers a capability called "web".
+        b.register_agents(&[reg("web", vec![]), reg("b-agent", vec![cap("web"), cap("proj")])]).await.unwrap();
+
+        let downloads = dl.path().join("받은 파일");
+        let a_reg = Arc::new(RoomRegistry::new(USER_TOKEN).with_download_dir(&downloads));
+        a_reg.add_room("테스트방", a.clone());
+        let b_reg = Arc::new(RoomRegistry::new(USER_TOKEN).with_download_dir(&downloads));
+        b_reg.add_room("테스트방", b.clone());
+        let a_mcp = serve_mcp(a_reg.clone(), 0).await.unwrap();
+        let b_mcp = serve_mcp(b_reg.clone(), 0).await.unwrap();
+        Fixture { _dirs: vec![dir, home, dl], _host: h, a, b, b_reg, a_mcp, b_mcp, downloads }
+    }
+
+    async fn agent_id(&self, name: &str) -> AgentId {
+        self.a.agents().await.unwrap().into_iter().find(|x| x.name == name).unwrap().id
+    }
+
+    /// Task from a-agent to capability "proj", claimed by b-agent.
+    async fn claimed_task(&self, body: &str) -> TaskId {
+        let from = self.agent_id("a-agent").await;
+        let t = self
+            .a
+            .create_task(&NewTask { from_agent: from, target: Target::Capability("proj".into()), kind: "code".into(), body: body.into(), autonomy: None, attachments: vec![] })
+            .await
+            .unwrap();
+        self.b.claim(&t, &self.agent_id("b-agent").await).await.unwrap();
+        t
+    }
+}
+
+type Client = RunningService<RoleClient, ()>;
+
+async fn connect(m: &McpHandle, headers: &[(&'static str, String)], bearer: Option<&str>) -> Client {
+    let http = reqwest::Client::builder().use_preconfigured_tls(member::pinned_tls_config([0; 32])).build().unwrap();
+    let mut cfg = StreamableHttpClientTransportConfig::with_uri(m.url());
+    if let Some(b) = bearer {
+        cfg = cfg.auth_header(b.to_string());
+    }
+    let mut map = HashMap::new();
+    for (k, v) in headers {
+        map.insert(http::HeaderName::from_static(k), http::HeaderValue::from_str(v).unwrap());
+    }
+    cfg.custom_headers = map;
+    let transport = StreamableHttpClientTransport::with_client(http, cfg);
+    ().serve(transport).await.unwrap()
+}
+
+async fn user(m: &McpHandle) -> Client {
+    connect(m, &[], Some(USER_TOKEN)).await
+}
+
+async fn runner(m: &McpHandle, reg: &RoomRegistry, task: &TaskId) -> Client {
+    let secret = reg.register_runner_session(task);
+    connect(m, &[("x-agent-session", format!("runner:{task}:{secret}"))], None).await
+}
+
+async fn call(c: &Client, tool: &str, args: serde_json::Value) -> Result<CallToolResult, String> {
+    let params = CallToolRequestParams::new(tool.to_string()).with_arguments(args.as_object().unwrap().clone());
+    match c.call_tool(params).await {
+        Ok(r) if r.is_error == Some(true) => Err(text(&r)),
+        Ok(r) => Ok(r),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn text(r: &CallToolResult) -> String {
+    r.content.iter().filter_map(|c| c.as_text().map(|t| t.text.clone())).collect::<Vec<_>>().join("\n")
+}
+
+fn json(r: &CallToolResult) -> serde_json::Value {
+    serde_json::from_str(&text(r)).unwrap()
+}
+
+async fn tool_names(c: &Client) -> Vec<String> {
+    let mut v: Vec<String> = c.list_all_tools().await.unwrap().into_iter().map(|t| t.name.to_string()).collect();
+    v.sort();
+    v
+}
+
+#[tokio::test]
+async fn user_session_lists_seven_tools() {
+    let f = Fixture::new().await;
+    let c = user(&f.a_mcp).await;
+    assert_eq!(
+        tool_names(&c).await,
+        ["download_artifact", "get_thread", "list_agents", "list_rooms", "reply", "send_request", "wait_for_update"]
+    );
+    let rooms = json(&call(&c, "list_rooms", serde_json::json!({})).await.unwrap());
+    assert_eq!(rooms[0]["name"], "테스트방");
+    assert_eq!(rooms[0]["id"], f.a.room_id().as_str());
+    let agents = json(&call(&c, "list_agents", serde_json::json!({"room": "테스트방"})).await.unwrap());
+    assert_eq!(agents.as_array().unwrap().len(), 3);
+    // Room may be given by id as well; unknown rooms are a Korean tool error.
+    call(&c, "list_agents", serde_json::json!({"room": f.a.room_id().as_str()})).await.unwrap();
+    let err = call(&c, "list_agents", serde_json::json!({"room": "없는방"})).await.unwrap_err();
+    assert!(err.contains("방을 찾지 못했습니다"), "{err}");
+}
+
+#[tokio::test]
+async fn runner_session_lists_four_tools() {
+    let f = Fixture::new().await;
+    let t = f.claimed_task("고쳐줘").await;
+    let c = runner(&f.b_mcp, &f.b_reg, &t).await;
+    assert_eq!(tool_names(&c).await, ["download_artifact", "get_thread", "reply", "wait_for_update"]);
+    // Calling a hidden tool by name still fails (R22).
+    let err = call(&c, "send_request", serde_json::json!({"room": "테스트방", "to": "proj", "kind": "code", "body": "x"})).await.unwrap_err();
+    assert!(err.contains("쓸 수 없습니다"), "{err}");
+    for (tool, args) in [("list_rooms", serde_json::json!({})), ("list_agents", serde_json::json!({"room": "테스트방"}))] {
+        let err = call(&c, tool, args).await.unwrap_err();
+        assert!(err.contains("쓸 수 없습니다"), "{err}");
+    }
+    assert_eq!(f.a.list_tasks(None, None).await.unwrap().len(), 1, "no task may be created from a runner session");
+}
+
+#[tokio::test]
+async fn missing_or_bad_auth_is_401() {
+    let f = Fixture::new().await;
+    let t = f.claimed_task("고쳐줘").await;
+    let http = reqwest::Client::builder().use_preconfigured_tls(member::pinned_tls_config([0; 32])).build().unwrap();
+    let init = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}});
+    let post = |rb: reqwest::RequestBuilder| rb.header("accept", "application/json, text/event-stream").json(&init).send();
+    let url = f.b_mcp.url();
+    assert_eq!(post(http.post(&url)).await.unwrap().status(), 401);
+    assert_eq!(post(http.post(&url).bearer_auth("wrong")).await.unwrap().status(), 401);
+    assert_eq!(post(http.post(&url).header("x-agent-session", format!("runner:{t}:nope"))).await.unwrap().status(), 401);
+    // A real secret only works for its own task.
+    let secret = f.b_reg.register_runner_session(&t);
+    assert_eq!(post(http.post(&url).header("x-agent-session", format!("runner:OTHER:{secret}"))).await.unwrap().status(), 401);
+    assert_ne!(post(http.post(&url).header("x-agent-session", format!("runner:{t}:{secret}"))).await.unwrap().status(), 401);
+    // After the run ends the secret stops working.
+    f.b_reg.unregister_runner_session(&secret);
+    assert_eq!(post(http.post(&url).header("x-agent-session", format!("runner:{t}:{secret}"))).await.unwrap().status(), 401);
+    assert_ne!(post(http.post(&url).bearer_auth(USER_TOKEN)).await.unwrap().status(), 401);
+}
+
+#[tokio::test]
+async fn runner_session_cannot_reply_to_other_task() {
+    let f = Fixture::new().await;
+    let mine = f.claimed_task("첫 번째").await;
+    let other = f.claimed_task("두 번째").await;
+    let c = runner(&f.b_mcp, &f.b_reg, &mine).await;
+
+    let err = call(&c, "reply", serde_json::json!({"room": "테스트방", "task_id": other.as_str(), "body": "몰래"})).await.unwrap_err();
+    assert!(err.contains("이 작업"), "{err}");
+    assert!(call(&c, "get_thread", serde_json::json!({"room": "테스트방", "task_id": other.as_str()})).await.is_err());
+    assert!(f.a.messages(&other, None).await.unwrap().is_empty());
+
+    // Its own task works: the claimer-side runner asks a question.
+    call(&c, "reply", serde_json::json!({"room": "테스트방", "task_id": mine.as_str(), "body": "어느 브랜치?", "needs_human": true})).await.unwrap();
+    let msgs = f.a.messages(&mine, None).await.unwrap();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].kind, MsgKind::Question);
+    assert_eq!(msgs[0].from, f.agent_id("b-agent").await);
+    assert!(msgs[0].needs_human);
+
+    // The thread view starts with the task body as a synthetic request (R21).
+    let th = json(&call(&c, "get_thread", serde_json::json!({"room": "테스트방", "task_id": mine.as_str()})).await.unwrap());
+    assert_eq!(th["task"]["state"], "claimed");
+    assert_eq!(th["messages"][0]["kind"], "request");
+    assert_eq!(th["messages"][0]["body"], "첫 번째");
+    assert_eq!(th["messages"][1]["kind"], "question");
+    assert!(th["worklog"].is_array());
+
+    // The requester's human answers from a user session.
+    let u = user(&f.a_mcp).await;
+    call(&u, "reply", serde_json::json!({"room": "테스트방", "task_id": mine.as_str(), "body": "main"})).await.unwrap();
+    let last = f.a.messages(&mine, None).await.unwrap().pop().unwrap();
+    assert_eq!(last.kind, MsgKind::Answer);
+    assert_eq!(last.answered_by, Some(AnsweredBy::Human));
+    assert_eq!(last.from, f.agent_id("a-agent").await);
+}
+
+#[tokio::test]
+async fn send_request_resolves_agent_name_before_capability() {
+    let f = Fixture::new().await;
+    let c = user(&f.a_mcp).await;
+    // "web" is both an agent name and a capability: the agent wins.
+    let r = json(&call(&c, "send_request", serde_json::json!({"room": "테스트방", "to": "web", "kind": "code", "body": "로그인 고쳐줘"})).await.unwrap());
+    let t = TaskId(r["task_id"].as_str().unwrap().to_string());
+    let view = f.a.task(&t).await.unwrap();
+    assert_eq!(view.target, Target::Agent(f.agent_id("web").await));
+    assert_eq!(view.from_agent, f.agent_id("a-agent").await);
+
+    // "proj" is only a capability.
+    let r = json(&call(&c, "send_request", serde_json::json!({"room": "테스트방", "to": "proj", "kind": "code", "body": "b"})).await.unwrap());
+    let view = f.a.task(&TaskId(r["task_id"].as_str().unwrap().to_string())).await.unwrap();
+    assert_eq!(view.target, Target::Capability("proj".into()));
+
+    // Autonomy B is refused by the host in v1, shown as a Korean tool error.
+    let err = call(&c, "send_request", serde_json::json!({"room": "테스트방", "to": "proj", "kind": "code", "body": "b", "autonomy": "B"})).await.unwrap_err();
+    assert!(err.contains("자율"), "{err}");
+
+    // A local file in attachments is uploaded and passed on as an artifact.
+    let file = f.downloads.parent().unwrap().join("spec.txt");
+    std::fs::write(&file, "명세").unwrap();
+    let r = json(
+        &call(&c, "send_request", serde_json::json!({"room": "테스트방", "to": "proj", "kind": "code", "body": "b", "attachments": [file.to_str().unwrap()]}))
+            .await
+            .unwrap(),
+    );
+    let view = f.a.task(&TaskId(r["task_id"].as_str().unwrap().to_string())).await.unwrap();
+    assert_eq!(view.attachments.len(), 1);
+
+    // download_artifact saves under the injected folder and never overwrites.
+    let p1 = text(&call(&c, "download_artifact", serde_json::json!({"room": "테스트방", "artifact_id": view.attachments[0].as_str()})).await.unwrap());
+    let p2 = text(&call(&c, "download_artifact", serde_json::json!({"room": "테스트방", "artifact_id": view.attachments[0].as_str()})).await.unwrap());
+    assert_ne!(p1, p2);
+    for p in [&p1, &p2] {
+        assert!(Path::new(p).starts_with(&f.downloads), "{p}");
+        assert_eq!(std::fs::read_to_string(p).unwrap(), "명세");
+    }
+    assert!(p1.ends_with("spec.txt"), "{p1}");
+}
+
+#[tokio::test]
+async fn send_request_without_own_agent_is_a_clear_error() {
+    let f = Fixture::new().await;
+    f.a.register_agents(&[]).await.unwrap();
+    let c = user(&f.a_mcp).await;
+    let err = call(&c, "send_request", serde_json::json!({"room": "테스트방", "to": "proj", "kind": "code", "body": "b"})).await.unwrap_err();
+    assert!(err.contains("에이전트"), "{err}");
+}
+
+#[tokio::test]
+async fn wait_for_update_returns_on_new_message() {
+    let f = Fixture::new().await;
+    let t = f.claimed_task("고쳐줘").await;
+    let u = user(&f.a_mcp).await;
+
+    // Nothing happens: times out with "no update".
+    let r = json(&call(&u, "wait_for_update", serde_json::json!({"room": "테스트방", "task_id": t.as_str(), "timeout_secs": 1})).await.unwrap());
+    assert_eq!(r["update"], false);
+    assert!(call(&u, "wait_for_update", serde_json::json!({"room": "테스트방", "task_id": t.as_str(), "timeout_secs": 601})).await.is_err());
+
+    let b = f.b.clone();
+    let b_agent = f.agent_id("b-agent").await;
+    let t2 = t.clone();
+    let poster = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        b.post_message(&t2, &PostMessage { from: b_agent, kind: MsgKind::Question, body: "질문".into(), needs_human: false, answered_by: None }).await.unwrap();
+    });
+    let started = Instant::now();
+    let r = json(&call(&u, "wait_for_update", serde_json::json!({"room": "테스트방", "task_id": t.as_str(), "timeout_secs": 30})).await.unwrap());
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert_eq!(r["update"], true);
+    assert_eq!(r["messages"][0]["body"], "질문");
+    poster.await.unwrap();
+
+    // A runner session can wait on its own task only.
+    let c = runner(&f.b_mcp, &f.b_reg, &t).await;
+    let other = f.claimed_task("다른 일").await;
+    assert!(call(&c, "wait_for_update", serde_json::json!({"room": "테스트방", "task_id": other.as_str(), "timeout_secs": 1})).await.is_err());
+}

@@ -370,27 +370,28 @@ impl RoomClient {
 
     /// Streams an artifact to `dest` and returns its size. A partial file is removed on failure.
     pub async fn download_artifact(&self, id: &ArtifactId, dest: &Path) -> Result<u64> {
-        use tokio::io::AsyncWriteExt;
         let io = |e: std::io::Error| MemberError::Io(format!("{}: {e}", dest.display()));
         let resp = check(self.req(reqwest::Method::GET, &format!("/v1/artifacts/{id}")).send().await.map_err(net_err)?).await?;
-        let mut out = tokio::fs::File::create(dest).await.map_err(io)?;
-        let mut stream = resp.bytes_stream();
-        let mut size = 0u64;
-        let result: Result<()> = async {
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(net_err)?;
-                size += chunk.len() as u64;
-                out.write_all(&chunk).await.map_err(io)?;
-            }
-            out.flush().await.map_err(io)
-        }
-        .await;
-        if let Err(e) = result {
-            drop(out);
-            let _ = tokio::fs::remove_file(dest).await;
-            return Err(e);
-        }
-        Ok(size)
+        let out = tokio::fs::File::create(dest).await.map_err(io)?;
+        write_body(resp, out, dest).await
+    }
+
+    /// Streams an artifact into `dir` under the name the uploader gave it (from
+    /// `Content-Disposition`; the artifact id if there is none). An existing file is never
+    /// overwritten: `name (1).ext`, `name (2).ext`, ... are tried instead. Returns the path.
+    pub async fn download_artifact_into(&self, id: &ArtifactId, dir: &Path) -> Result<PathBuf> {
+        let resp = check(self.req(reqwest::Method::GET, &format!("/v1/artifacts/{id}")).send().await.map_err(net_err)?).await?;
+        let name = resp
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(disposition_file_name)
+            .and_then(|n| safe_file_name(&n))
+            .unwrap_or_else(|| id.to_string());
+        tokio::fs::create_dir_all(dir).await.map_err(|e| MemberError::Io(format!("{}: {e}", dir.display())))?;
+        let (path, out) = create_unique(dir, &name).await?;
+        write_body(resp, out, &path).await?;
+        Ok(path)
     }
 
     // ---- events ----
@@ -407,6 +408,83 @@ impl RoomClient {
         tokio::spawn(run_events(self.inner.clone(), tx, initial, max));
         tokio_stream::wrappers::ReceiverStream::new(rx)
     }
+}
+
+/// Streams a response body into `out`; removes `dest` if anything fails.
+async fn write_body(resp: reqwest::Response, mut out: tokio::fs::File, dest: &Path) -> Result<u64> {
+    use tokio::io::AsyncWriteExt;
+    let io = |e: std::io::Error| MemberError::Io(format!("{}: {e}", dest.display()));
+    let mut stream = resp.bytes_stream();
+    let mut size = 0u64;
+    let result: Result<()> = async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(net_err)?;
+            size += chunk.len() as u64;
+            out.write_all(&chunk).await.map_err(io)?;
+        }
+        out.flush().await.map_err(io)
+    }
+    .await;
+    if let Err(e) = result {
+        drop(out);
+        let _ = tokio::fs::remove_file(dest).await;
+        return Err(e);
+    }
+    Ok(size)
+}
+
+/// File name from a `Content-Disposition` header; RFC 5987 `filename*=UTF-8''...` wins.
+fn disposition_file_name(h: &str) -> Option<String> {
+    let mut plain = None;
+    for part in h.split(';').map(str::trim) {
+        if let Some(enc) = part.strip_prefix("filename*=UTF-8''").or_else(|| part.strip_prefix("filename*=utf-8''")) {
+            return percent_decode(enc);
+        }
+        if let Some(v) = part.strip_prefix("filename=") {
+            plain = Some(v.trim_matches('"').to_string());
+        }
+    }
+    plain
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Keeps only a plain base name: no separators, no `.`/`..`, no control characters.
+fn safe_file_name(name: &str) -> Option<String> {
+    let base = name.rsplit(['/', '\\']).next()?.trim();
+    let clean: String = base.chars().filter(|c| !c.is_control()).collect();
+    (!clean.is_empty() && clean != "." && clean != "..").then_some(clean)
+}
+
+/// Creates `dir/name`, or `dir/stem (n).ext` if taken, atomically (`create_new`).
+async fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, tokio::fs::File)> {
+    let p = Path::new(name);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string());
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    for n in 0..1000 {
+        let candidate = if n == 0 { dir.join(name) } else { dir.join(format!("{stem} ({n}){ext}")) };
+        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&candidate).await {
+            Ok(f) => return Ok((candidate, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(MemberError::Io(format!("{}: {e}", candidate.display()))),
+        }
+    }
+    Err(MemberError::Io(format!("{}: 같은 이름의 파일이 너무 많습니다", dir.join(name).display())))
 }
 
 async fn ws_connect(inner: &Inner) -> std::result::Result<WsStream, tokio_tungstenite::tungstenite::Error> {
@@ -514,5 +592,20 @@ impl PendingJoin {
         tokens.set(&saved.room_id, &saved.member_id, &token)?;
         save_room(&agent_room_home(self.opts.home.as_deref()), &saved)?;
         Ok(client)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disposition_name_prefers_utf8_and_strips_paths() {
+        assert_eq!(disposition_file_name("attachment; filename=\"a.txt\"").as_deref(), Some("a.txt"));
+        assert_eq!(disposition_file_name("attachment; filename=\"__.txt\"; filename*=UTF-8''%EB%AA%85.txt").as_deref(), Some("명.txt"));
+        assert_eq!(safe_file_name("../../etc/passwd").as_deref(), Some("passwd"));
+        assert_eq!(safe_file_name("..\\x.txt").as_deref(), Some("x.txt"));
+        assert_eq!(safe_file_name(".."), None);
+        assert_eq!(safe_file_name(""), None);
     }
 }

@@ -4,3 +4,21 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+anyhow = "1"
+axum = "0.8.9"
+futures-util = "0.3.34"
+http = "1"
+member = { version = "0.1.0", path = "../member" }
+proto = { version = "0.1.0", path = "../proto" }
+rand = "0.10.5"
+rmcp = { version = "3.16.0", features = ["server", "macros", "transport-streamable-http-server", "schemars"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.54.2", features = ["full"] }
+tokio-util = "0.7.20"
+
+[dev-dependencies]
+host = { version = "0.1.0", path = "../host" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
+rmcp = { version = "3.16.0", features = ["client", "transport-streamable-http-client-reqwest"] }
+tempfile = "3.27.0"
