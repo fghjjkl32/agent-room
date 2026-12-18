@@ -135,6 +135,21 @@ fn author_names() {
     assert_eq!(v.conversation[1].kind, "question");
 }
 
+/// A question whose item already ended is closed (the host marks it answered). Older hosts left
+/// it open: the view and the notices still treat it as closed, so no reply box, no scroll pin and
+/// no "AI 질문" notice on a first look.
+#[test]
+fn question_of_an_ended_item_is_not_open() {
+    let mut snap = snapshot();
+    let mut q = msg("q1", WsMsgKind::Question, None, false);
+    q.item_id = Some(TaskId("i1".into()));
+    snap.conversation = vec![q];
+    assert_eq!(workspace_view(&snap).open_question_id, None);
+    assert!(workspace_notices(None, &snap, &MemberId("p".into())).iter().all(|n| n.kind != "workspace_question"));
+    snap.conversation[0].item_id = Some(TaskId("i2".into()));
+    assert_eq!(workspace_view(&snap).open_question_id.as_deref(), Some("q1"));
+}
+
 #[test]
 fn departed_requester_name() {
     let mut snap = snapshot();

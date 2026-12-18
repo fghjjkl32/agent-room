@@ -1097,6 +1097,7 @@ impl Store {
             "UPDATE workspace_items SET end_reason = 'stopped', ended_at = ?1 WHERE task_id = ?2",
             (now, task.as_str()),
         )?;
+        close_questions_tx(&tx, task)?;
         append_ws_message(
             &tx,
             &ws.id,
@@ -1354,6 +1355,16 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Closes an item's unanswered questions (marks them answered) when its run ends or is gone:
+/// the reply box disappears for everyone and a late answer gets `409 already_answered`.
+pub(crate) fn close_questions_tx(tx: &rusqlite::Transaction<'_>, task: &TaskId) -> Result<()> {
+    tx.execute(
+        "UPDATE workspace_messages SET answered = 1 WHERE item_id = ?1 AND kind = 'question' AND answered = 0",
+        [task.as_str()],
+    )?;
+    Ok(())
 }
 
 // ---- HTTP handlers ----

@@ -122,9 +122,15 @@ fn changes_dto(c: &WorkspaceChanges) -> WsChangesDto {
 
 /// The last AI question nobody answered yet.
 pub fn open_question(snap: &WorkspaceSnapshot) -> Option<&WorkspaceMessage> {
-    snap.conversation
-        .iter()
-        .rfind(|m| m.kind == WsMsgKind::Question && !m.answered)
+    snap.conversation.iter().rfind(|m| is_open_question(snap, m))
+}
+
+/// An AI question nobody answered whose item still runs. The host closes an item's questions
+/// when it ends; one left open by an older host is closed here too (nobody can answer it).
+pub fn is_open_question(snap: &WorkspaceSnapshot, m: &WorkspaceMessage) -> bool {
+    m.kind == WsMsgKind::Question
+        && !m.answered
+        && m.item_id.as_ref().is_none_or(|item| snap.current.as_ref().is_some_and(|c| &c.id == item))
 }
 
 /// The screen model of a snapshot. Pure: the same snapshot always gives the same view, whoever

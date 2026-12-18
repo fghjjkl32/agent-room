@@ -5,7 +5,7 @@ use crate::rooms::{mine, saved_rooms};
 use crate::{first_line, App};
 use futures_util::StreamExt;
 use member::{EventItem, EventOptions, RoomClient};
-use proto::{AgentId, Event, ItemState, MemberId, RoomId, TaskId, TaskState, TaskView, WorkspaceId, WorkspaceItem, WorkspaceSnapshot, WsMsgKind};
+use proto::{AgentId, Event, ItemState, MemberId, RoomId, TaskId, TaskState, TaskView, WorkspaceId, WorkspaceItem, WorkspaceSnapshot};
 use runner::HumanNeeded;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -221,7 +221,7 @@ fn workspace_notices_keyed(prev: Option<&WorkspaceSnapshot>, next: &WorkspaceSna
     // A new AI question: anyone in the workspace may answer it. Also on the first look at a
     // workspace, as a question still waits for someone.
     let asked_before = |id: &proto::MessageId| prev.is_some_and(|p| p.conversation.iter().any(|m| &m.id == id));
-    for q in next.conversation.iter().filter(|m| m.kind == WsMsgKind::Question && !m.answered && !asked_before(&m.id)) {
+    for q in next.conversation.iter().filter(|m| crate::workspaces::is_open_question(next, m) && !asked_before(&m.id)) {
         out.push((format!("{ws}/{}", q.id), ws_notice("workspace_question", "AI 질문", format!("'{title}' 공동 작업 공간에서 AI 가 답을 기다립니다."), next)));
     }
     // My request ended, and the previous snapshot still had it open (or had not seen it yet).

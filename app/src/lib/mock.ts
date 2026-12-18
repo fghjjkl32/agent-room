@@ -378,6 +378,8 @@ function workspaceCommand(cmd: string, args: Record<string, unknown>): unknown {
       const cur = w.current ?? fail("실행 중인 요청이 없습니다.");
       w.history.push({ ...cur, state: "stopped", endedAt: Date.now(), result: "주인이 작업을 중단했습니다." });
       w.current = null;
+      // Like the host: the stopped item's open questions are closed.
+      for (const m of w.conversation) if (m.kind === "question" && m.itemId === cur.id) m.answered = true;
       w.openQuestionId = null;
       touch(roomId, w);
       return undefined;

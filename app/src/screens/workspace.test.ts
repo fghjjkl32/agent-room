@@ -166,6 +166,17 @@ describe("Workspace", () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith(WS_ROOM, WS_ID, "#4C6EF5 로 해 주세요", WS_QUESTION_ID));
   });
 
+  it("closed_question_has_no_reply_box: a question whose item ended is shown as closed", async () => {
+    await show("idle", "participant", (v) => {
+      v.conversation.push({ id: "wq-old", kind: "question", authorName: "코더 (AI)", authorId: null, itemId: "old", replyTo: null, body: "아무도 답하지 않은 질문", answered: true, at: 1 });
+      v.openQuestionId = null;
+    });
+    const chat = screen.getByRole("region", { name: "공동 대화" });
+    expect(within(chat).getByText("아무도 답하지 않은 질문")).toBeTruthy();
+    expect(within(chat).queryByRole("form", { name: "AI 질문에 답하기" })).toBeNull();
+    expect(within(chat).queryByText("답을 기다립니다")).toBeNull();
+  });
+
   it("offline_owner_notice", async () => {
     await show("queued", "participant");
     expect(within(queueArea()).getByText("주인의 PC 가 연결되면 시작합니다.")).toBeTruthy();

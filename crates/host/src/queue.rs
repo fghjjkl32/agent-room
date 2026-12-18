@@ -222,6 +222,8 @@ impl Store {
         if let Some(ws) = workspace_of(&tx, id)? {
             let (reason, ws_kind) = if state == TaskState::Done { ("done", WsMsgKind::Result) } else { ("failed", WsMsgKind::Failure) };
             tx.execute("UPDATE workspace_items SET end_reason = ?1, ended_at = ?2 WHERE task_id = ?3", (reason, now, id.as_str()))?;
+            // The run that asked is over: nobody can answer its open questions any more.
+            crate::workspaces::close_questions_tx(&tx, id)?;
             append_ws_message(&tx, &ws, None, ws_kind, Some(id), None, None, result, now)?;
             bump_seq(&tx, &ws)?;
         }
@@ -262,7 +264,7 @@ impl Store {
                 tx.execute("UPDATE workspace_items SET started_at = NULL WHERE task_id = ?1", [id])?;
                 // The run that asked is gone: its open questions are closed so the rerun does not
                 // start in `waiting_answer` and a late answer cannot reach the new run's thread.
-                tx.execute("UPDATE workspace_messages SET answered = 1 WHERE item_id = ?1 AND kind = 'question' AND answered = 0", [id])?;
+                crate::workspaces::close_questions_tx(&tx, &task)?;
                 append_ws_message(&tx, &ws, None, WsMsgKind::System, Some(&task), None, None, REQUEUE_NOTICE, now)?;
                 bump_seq(&tx, &ws)?;
             }

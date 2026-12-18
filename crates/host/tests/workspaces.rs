@@ -1514,3 +1514,37 @@ async fn claim_waits_for_last_report() {
     let three = request(&fx, a, &id, "셋").await;
     start_item(&fx, &three.id).await;
 }
+
+/// An item that ends with a question nobody answered (done, failed or stopped) closes it in the
+/// same write: no participant is left with a reply box for a run that is gone.
+#[tokio::test]
+async fn ended_item_closes_open_questions() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let owner = &fx.owner.token;
+    for end in ["failed", "stopped", "done"] {
+        let item = request(&fx, a, &id, &format!("질문하는 일 {end}")).await;
+        let lease = start_item(&fx, &item.id).await;
+        let q = ask(&fx, &id, &item.id, &format!("어느 색으로 할까요? {end}")).await;
+        let before = snap(&fx, owner, &id).await;
+        assert_eq!(before.phase, WorkspacePhase::WaitingAnswer);
+        match end {
+            "failed" => finish_item(&fx, &item.id, &lease, TaskState::Failed, "시간 초과").await,
+            "done" => finish_item(&fx, &item.id, &lease, TaskState::Done, "완료").await,
+            _ => {
+                ok(post(&fx, owner, &format!("/v1/workspaces/{id}/stop"), json!({"item_id": item.id})).await).await;
+            }
+        }
+        let s = snap(&fx, &a.token, &id).await;
+        let closed = s.conversation.iter().find(|m| m.id == q).unwrap();
+        assert!(closed.answered, "{end}: {closed:?}");
+        assert_ne!(s.phase, WorkspacePhase::WaitingAnswer, "{end}");
+        assert_eq!(err(ws_post(&fx, a, &id, json!({"body": "파랑", "reply_to": q})).await).await, (409, "already_answered".into()), "{end}");
+        if end != "done" {
+            continue;
+        }
+        // Nothing else is added: the last conversation line is the item's result.
+        assert_eq!(s.conversation.last().unwrap().kind, WsMsgKind::Result);
+    }
+}
