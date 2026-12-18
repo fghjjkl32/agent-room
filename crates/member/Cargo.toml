@@ -1,0 +1,6 @@
+[package]
+name = "member"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
