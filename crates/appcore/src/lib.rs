@@ -9,6 +9,7 @@ pub mod join;
 pub mod queries;
 pub mod rooms;
 pub mod serve_sup;
+pub mod settings;
 
 pub use dto::*;
 pub use error::AppError;
