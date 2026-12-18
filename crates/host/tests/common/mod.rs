@@ -116,3 +116,54 @@ pub async fn start(dir: &std::path::Path) -> HostHandle {
 pub fn url(h: &HostHandle, path: &str) -> String {
     format!("https://{}{}", h.addr, path)
 }
+
+/// Starts a host on the given data dir with an injected clock.
+pub async fn start_with_clock(dir: &std::path::Path, clock: Arc<dyn host::Clock>) -> HostHandle {
+    let mut cfg = HostConfig::new(dir.to_path_buf(), "127.0.0.1:0".parse().unwrap(), "테스트방".into());
+    cfg.clock = clock;
+    start_host(cfg).await.unwrap()
+}
+
+pub fn cap(name: &str, workdir: &str, repo: Option<&str>) -> proto::CapabilityInfo {
+    proto::CapabilityInfo {
+        name: name.into(),
+        kind: "code".into(),
+        workdir: workdir.into(),
+        repo: repo.map(Into::into),
+        home: "/Users/me".into(),
+    }
+}
+
+/// Registers one agent for the member and returns its id.
+pub async fn register_agent(
+    h: &HostHandle,
+    c: &reqwest::Client,
+    token: &str,
+    name: &str,
+    caps: Vec<proto::CapabilityInfo>,
+) -> proto::AgentId {
+    let regs = vec![proto::AgentRegistration { name: name.into(), runtime: "claude".into(), capabilities: caps }];
+    let r = c.put(url(h, "/v1/agents")).bearer_auth(token).json(&regs).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let agents: Vec<proto::AgentInfo> = c.get(url(h, "/v1/agents")).bearer_auth(token).send().await.unwrap().json().await.unwrap();
+    agents.into_iter().find(|a| a.name == name).unwrap().id
+}
+
+pub fn new_task(from: &proto::AgentId, target: proto::Target) -> proto::NewTask {
+    proto::NewTask { from_agent: from.clone(), target, kind: "code".into(), body: "do it".into(), autonomy: None, attachments: vec![] }
+}
+
+pub async fn create_task(h: &HostHandle, c: &reqwest::Client, token: &str, t: &proto::NewTask) -> proto::TaskId {
+    let r = c.post(url(h, "/v1/tasks")).bearer_auth(token).json(t).send().await.unwrap();
+    assert_eq!(r.status(), 200, "{:?}", r.text().await);
+    let v: serde_json::Value = r.json().await.unwrap();
+    proto::TaskId(v["task_id"].as_str().unwrap().to_string())
+}
+
+pub async fn get_task(h: &HostHandle, c: &reqwest::Client, token: &str, id: &proto::TaskId) -> proto::TaskView {
+    c.get(url(h, &format!("/v1/tasks/{id}"))).bearer_auth(token).send().await.unwrap().json().await.unwrap()
+}
+
+pub async fn claim(h: &HostHandle, c: &reqwest::Client, token: &str, id: &proto::TaskId, agent: &proto::AgentId) -> reqwest::Response {
+    c.post(url(h, &format!("/v1/tasks/{id}/claim"))).bearer_auth(token).json(&proto::ClaimRequest { agent_id: agent.clone() }).send().await.unwrap()
+}

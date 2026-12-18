@@ -1,7 +1,8 @@
 //! HTTP surface of the room server. Everything except the join routes needs a bearer token.
 
+use crate::queue;
 use crate::store::{JoinOutcome, JoinRequest};
-use crate::{now_ms, random_secret, sha256_hex, HostState};
+use crate::{random_secret, sha256_hex, Audience, Envelope, HostState};
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, StatusCode};
@@ -14,13 +15,18 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
-type Shared = Arc<HostState>;
+pub(crate) type Shared = Arc<HostState>;
 
 pub fn router(state: Shared) -> Router {
     let authed = Router::new()
         .route("/v1/room", get(room))
         .route("/v1/agents", put(put_agents).get(list_agents))
         .route("/v1/events", get(events))
+        .route("/v1/tasks", post(queue::create_task))
+        .route("/v1/tasks/{id}", get(queue::get_task))
+        .route("/v1/tasks/{id}/claim", post(queue::claim_task))
+        .route("/v1/tasks/{id}/heartbeat", post(queue::heartbeat_task))
+        .route("/v1/tasks/{id}/finish", post(queue::finish_task))
         .layer(middleware::from_fn_with_state(state.clone(), require_member));
     Router::new()
         .route("/v1/join", post(join))
@@ -30,7 +36,7 @@ pub fn router(state: Shared) -> Router {
 }
 
 /// JSON error body `{"error": "<code>"}` with a status.
-pub struct ApiError(StatusCode, &'static str);
+pub struct ApiError(pub StatusCode, pub &'static str);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -38,7 +44,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn internal<E: std::fmt::Display>(e: E) -> ApiError {
+pub(crate) fn internal<E: std::fmt::Display>(e: E) -> ApiError {
     eprintln!("host internal error: {e}");
     ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal")
 }
@@ -81,13 +87,13 @@ async fn join(State(state): State<Shared>, Json(body): Json<JoinBody>) -> Result
             name,
             poll_hash: &sha256_hex(&poll_token),
             placeholder_hash: &sha256_hex(&random_secret()),
-            now: now_ms(),
+            now: state.now(),
         })
         .map_err(internal)?;
     match outcome {
         JoinOutcome::Pending(member_id) => {
             // No subscribers is fine: the owner UI may not be listening yet.
-            let _ = state.events.send(proto::Event::MemberPending { member_id: member_id.clone(), name: name.to_string() });
+            state.publish(Audience::All, proto::Event::MemberPending { member_id: member_id.clone(), name: name.to_string() });
             Ok((StatusCode::ACCEPTED, Json(json!({ "member_id": member_id, "poll_token": poll_token }))).into_response())
         }
         JoinOutcome::Invalid => Err(ApiError(StatusCode::FORBIDDEN, "invite_invalid")),
@@ -147,7 +153,7 @@ async fn put_agents(
             return Err(ApiError(StatusCode::BAD_REQUEST, "bad_agents"));
         }
     }
-    let rejected = state.store.lock().unwrap().register_agents(&member, &regs, now_ms()).map_err(internal)?;
+    let rejected = state.store.lock().unwrap().register_agents(&member, &regs, state.now()).map_err(internal)?;
     Ok(Json(RegisterAgentsResponse { rejected }))
 }
 
@@ -180,28 +186,53 @@ impl Drop for Presence {
     }
 }
 
-/// Streams `proto::Event` JSON text frames. For now every member gets every event (Task 5 adds targeting).
-async fn events(State(state): State<Shared>, Extension(Caller(member)): Extension<Caller>, ws: WebSocketUpgrade) -> Response {
+/// Streams `proto::Event` JSON text frames. `TaskAvailable` only goes to members that could take
+/// the task; other events go to everyone. On connect the member is re-told about queued tasks it
+/// could take, so work that arrived while it was offline is not lost.
+async fn events(State(state): State<Shared>, Extension(Caller(member)): Extension<Caller>, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
     // Subscribe and count presence before the upgrade completes so nothing is missed and the
     // member is online as soon as the client sees the handshake succeed.
     let rx = state.events.subscribe();
-    let presence = Presence::new(state, member);
-    ws.on_upgrade(move |socket| pump_events(socket, rx, presence))
+    let presence = Presence::new(state.clone(), member.clone());
+    let backlog = queue::available_for_member(&state, &member).map_err(internal)?;
+    Ok(ws.on_upgrade(move |socket| pump_events(socket, rx, presence, member, backlog)))
 }
 
-async fn pump_events(mut socket: WebSocket, mut rx: tokio::sync::broadcast::Receiver<proto::Event>, _presence: Presence) {
+async fn pump_events(
+    mut socket: WebSocket,
+    mut rx: tokio::sync::broadcast::Receiver<Envelope>,
+    _presence: Presence,
+    member: MemberId,
+    backlog: Vec<proto::Event>,
+) {
     use tokio::sync::broadcast::error::RecvError;
+    for ev in backlog {
+        let Ok(text) = serde_json::to_string(&ev) else { continue };
+        if socket.send(WsMessage::Text(text.into())).await.is_err() {
+            return;
+        }
+    }
     loop {
         tokio::select! {
-            ev = rx.recv() => match ev {
-                Ok(ev) => {
-                    let Ok(text) = serde_json::to_string(&ev) else { continue };
+            env = rx.recv() => match env {
+                Ok(Envelope { audience, event }) => {
+                    let for_me = match &audience {
+                        Audience::All => true,
+                        Audience::Members(ms) => ms.contains(&member),
+                    };
+                    if !for_me {
+                        continue;
+                    }
+                    let Ok(text) = serde_json::to_string(&event) else { continue };
                     if socket.send(WsMessage::Text(text.into())).await.is_err() {
                         break;
                     }
                 }
-                // Slow consumer: skip what was missed and keep streaming.
-                Err(RecvError::Lagged(_)) => continue,
+                // Slow consumer: events were dropped. Close so the client reconnects and resyncs.
+                Err(RecvError::Lagged(_)) => {
+                    let _ = socket.send(WsMessage::Close(None)).await;
+                    break;
+                }
                 Err(RecvError::Closed) => break,
             },
             incoming = socket.recv() => match incoming {

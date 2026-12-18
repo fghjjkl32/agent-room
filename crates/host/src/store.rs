@@ -11,6 +11,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/001_init.sql")),
     (2, include_str!("../migrations/002_join.sql")),
     (3, include_str!("../migrations/003_agents.sql")),
+    (4, include_str!("../migrations/004_tasks.sql")),
 ];
 
 pub struct Store {
@@ -376,6 +377,6 @@ mod tests {
         let s = Store::open(&p).unwrap();
         let v: i64 = s.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         let n: i64 = s.conn.query_row("SELECT COUNT(*) FROM audit", [], |r| r.get(0)).unwrap();
-        assert_eq!((v, n), (3, 1));
+        assert_eq!((v, n), (4, 1));
     }
 }

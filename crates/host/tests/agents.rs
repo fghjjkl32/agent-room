@@ -147,7 +147,27 @@ async fn ws_requires_bearer_token() {
 }
 
 #[tokio::test]
-#[ignore = "needs the claim route from Task 5; un-ignore in Task 5 Step 1 and claim via POST /v1/tasks/claim"]
 async fn agent_busy_while_claim_held() {
-    todo!("register agent, connect WS, claim a task for it, expect AgentStatus::Busy, finish task, expect Online");
+    use common::{claim, create_task, new_task, register_agent};
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let c = pinned_client(h.fingerprint);
+    let (_, t1) = join_member(&h, &c, "요청자").await;
+    let (_, t2) = join_member(&h, &c, "일꾼").await;
+    let req = register_agent(&h, &c, &t1, "req", vec![]).await;
+    let w = register_agent(&h, &c, &t2, "w", vec![]).await;
+    let _ws = ws_connect(&h, &t2).await.unwrap();
+    let status = |id: proto::AgentId| {
+        let (c, h, t) = (c.clone(), &h, t1.clone());
+        async move { list(&c, h, &t).await.into_iter().find(|a| a.id == id).unwrap().status }
+    };
+    assert_eq!(status(w.clone()).await, AgentStatus::Online);
+    let id = create_task(&h, &c, &t1, &new_task(&req, proto::Target::Agent(w.clone()))).await;
+    assert_eq!(claim(&h, &c, &t2, &id, &w).await.status(), 200);
+    assert_eq!(status(w.clone()).await, AgentStatus::Busy);
+    let fin = proto::FinishRequest { state: proto::TaskState::Done, body: "ok".into() };
+    let r = c.post(url(&h, &format!("/v1/tasks/{id}/finish"))).bearer_auth(&t2).json(&fin).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(status(w).await, AgentStatus::Online);
+    h.shutdown().await;
 }

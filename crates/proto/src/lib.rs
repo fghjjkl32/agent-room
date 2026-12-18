@@ -114,11 +114,45 @@ pub enum AgentStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewTask {
+    /// The requesting agent; must belong to the caller's member.
+    pub from_agent: AgentId,
     pub target: Target,
     pub kind: String,
     pub body: String,
     pub autonomy: Option<Autonomy>,
     pub attachments: Vec<ArtifactId>,
+}
+
+/// A task as the host reports it (`GET /v1/tasks/{id}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskView {
+    pub id: TaskId,
+    pub room_id: RoomId,
+    pub from_agent: AgentId,
+    pub target: Target,
+    pub kind: String,
+    pub body: String,
+    pub autonomy: Autonomy,
+    pub attachments: Vec<ArtifactId>,
+    pub state: TaskState,
+    pub claimed_by: Option<AgentId>,
+    /// Final text given when the task finished (`Done` or `Failed`).
+    pub result: Option<String>,
+    /// Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// Body of `POST /v1/tasks/{id}/claim`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimRequest {
+    pub agent_id: AgentId,
+}
+
+/// Body of `POST /v1/tasks/{id}/finish`; `state` must be `Done` or `Failed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinishRequest {
+    pub state: TaskState,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
