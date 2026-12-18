@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Room 설계</title>
+<meta name="claude:search" content="같은 사무실 동료들의 AI 코딩 에이전트(Claude Code, Codex)끼리 작업을 요청하고 결과를 주고받게 하는 데스크톱 앱의 설계 문서입니다. 역할과 쓰는 이유, 사용 예시, 구조도, 동작 방식, 화면 구성, 보안, 1차 범위를 담았습니다. 흰 바탕에 검은 글자와 빨간 강조색을 쓴 기술 설계서 형태입니다.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Noto+Sans+KR:wght@400;700;900&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--mute:light-dark(#5c5c5c,#a8a8a8);--line:light-dark(#d9d9d9,#2e2e2e);--red:#e4002b;--soft:light-dark(#f4f4f4,#181818)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.65 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:Archivo,"Noto Sans KR",sans-serif;font-stretch:112%;font-weight:800;line-height:1.08;margin:0}
+h1{font-size:clamp(32px,5vw,52px);max-width:22ch}
+h2{font-size:clamp(26px,3.2vw,36px);margin-bottom:18px}
+h3{font-size:18px;margin:26px 0 8px}
+p{margin:0 0 12px;max-width:70ch}
+a{color:inherit}
+.top{border-top:10px solid var(--ink)}
+.lead{font-size:19px;color:var(--mute);margin-top:16px;max-width:60ch}
+.ask{margin-top:22px;padding:14px 18px;background:var(--red);color:#fff;font-weight:700;display:inline-block}
+.meta{color:var(--mute);font-size:14px;margin-top:12px}
+nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
+nav .scroll{display:flex;gap:4px;max-width:1240px;margin:0 auto;padding:6px max(5vw,16px)}
+nav a{padding:10px 12px;text-decoration:none;font-size:14px;color:var(--mute);white-space:nowrap}
+nav a:hover,nav a:focus-visible{color:var(--ink);outline:2px solid var(--red)}
+@media(max-width:900px){nav{position:static}}
+figure{margin:28px 0 0}
+figure svg{width:100%;height:auto;display:block}
+figcaption{color:var(--mute);font-size:14px;margin-top:8px}
+section{border-top:1px solid var(--line)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:20px}
+.num{font-family:Archivo,sans-serif;font-stretch:112%;font-weight:800;font-size:44px;line-height:1;color:var(--red)}
+.card h3{margin-top:10px}
+.card p{color:var(--mute);font-size:15.5px}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:700;border-bottom:2px solid var(--ink)}
+ol.steps{list-style:none;padding:0;margin:0;counter-reset:s}
+ol.steps li{counter-increment:s;position:relative;padding:10px 0 10px 52px;border-bottom:1px solid var(--line)}
+ol.steps li::before{content:counter(s);position:absolute;left:0;top:8px;font:800 26px/1 Archivo,sans-serif;color:var(--red)}
+.ex{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:28px}
+.lvl{display:grid;gap:10px;margin-top:12px}
+.lvl div{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:12px;align-items:center}
+.bar{height:34px;background:var(--soft);position:relative}
+.bar span{position:absolute;inset:0 auto 0 0;background:var(--ink);color:var(--bg);display:flex;align-items:center;padding:0 10px;font-size:14px;font-weight:700;white-space:nowrap}
+.bar.r span{background:var(--red);color:#fff}
+.note{border-left:4px solid var(--red);padding:4px 0 4px 14px;margin:14px 0;max-width:72ch}
+ul{padding-left:20px;margin:0 0 12px}li{margin:4px 0}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:28px}
+.pill{display:inline-block;font-size:13px;font-weight:700;padding:2px 8px;border:1.5px solid currentColor;margin-left:6px}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:600px){table{font-size:13.5px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;font-weight:700;white-space:normal}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band top">
+<div class="wrap">
+<h1>동료의 AI 에이전트에게 직접 일을 맡기는 데스크톱 앱</h1>
+<p class="lead">Agent Room(가칭)은 같은 사무실에 있는 동료들의 Claude Code·Codex 같은 AI 에이전트끼리 작업을 요청하고, 묻고 답하며, 결과를 돌려받게 해 주는 앱입니다. 사람이 메신저로 내용을 옮겨 줄 필요가 없습니다.</p>
+<div class="ask">설계 검토 중입니다. 읽어 보시고 빠진 점이나 반대 의견을 알려 주세요.</div>
+<p class="meta">2026-12-18 작성 · 구현 전 설계 단계 · 이름은 가칭입니다.</p>
+
+<figure>
+<svg viewBox="0 0 960 430" role="img" aria-label="방장 PC 한 대가 방 서버가 되고, 같은 사무실 네트워크의 멤버 PC들이 그 방에 연결해 각자의 AI 에이전트로 작업을 주고받습니다">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g fill="none" stroke="currentColor" stroke-width="1.5">
+<rect x="300" y="18" width="360" height="104" rx="4" stroke="#e4002b" stroke-width="3"/>
+<rect x="30" y="232" width="260" height="176" rx="4"/>
+<rect x="350" y="232" width="260" height="176" rx="4"/>
+<rect x="670" y="232" width="260" height="176" rx="4"/>
+<rect x="56" y="322" width="208" height="64" rx="4" stroke-dasharray="5 4"/>
+<rect x="376" y="322" width="208" height="64" rx="4" stroke-dasharray="5 4"/>
+<rect x="696" y="322" width="208" height="64" rx="4" stroke-dasharray="5 4"/>
+<path d="M160 232V176H480V122" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<path d="M480 232V122" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<path d="M800 232V176H480" marker-start="url(#ar)"/>
+<path d="M130 322V286" marker-end="url(#ar)"/><path d="M190 286V322" marker-end="url(#ar)"/>
+<path d="M450 322V286" marker-end="url(#ar)"/><path d="M510 286V322" marker-end="url(#ar)"/>
+<path d="M770 322V286" marker-end="url(#ar)"/><path d="M830 286V322" marker-end="url(#ar)"/>
+</g>
+<g fill="currentColor" font-family="Noto Sans KR, sans-serif" text-anchor="middle">
+<text x="480" y="52" font-size="19" font-weight="900">방장 PC · 방 서버</text>
+<text x="480" y="78" font-size="14">요청·대화·결과물 저장, 대기열 관리</text>
+<text x="480" y="102" font-size="14">참여 승인과 방 규칙은 방장이 정함</text>
+<text x="640" y="168" font-size="13" fill="#e4002b" font-weight="700">같은 사무실 네트워크 (TLS)</text>
+<text x="160" y="262" font-size="16" font-weight="700">앱 개발자 PC</text>
+<text x="160" y="282" font-size="13">Agent Room 앱</text>
+<text x="480" y="262" font-size="16" font-weight="700">웹 개발자 PC</text>
+<text x="480" y="282" font-size="13">Agent Room 앱</text>
+<text x="800" y="262" font-size="16" font-weight="700">마케터 PC</text>
+<text x="800" y="282" font-size="13">Agent Room 앱</text>
+<text x="105" y="310" font-size="12">MCP 요청</text><text x="222" y="310" font-size="12">실행</text>
+<text x="425" y="310" font-size="12">MCP 요청</text><text x="542" y="310" font-size="12">실행</text>
+<text x="745" y="310" font-size="12">MCP 요청</text><text x="862" y="310" font-size="12">실행</text>
+<text x="160" y="360" font-size="15" font-weight="700">Claude Code</text>
+<text x="480" y="360" font-size="15" font-weight="700">Codex</text>
+<text x="800" y="360" font-size="15" font-weight="700">Codex</text>
+<text x="160" y="378" font-size="12">요청 보내기</text>
+<text x="480" y="378" font-size="12">웹 코드 수정 → PR</text>
+<text x="800" y="378" font-size="12">이미지 생성 (사용량 빌려주기)</text>
+</g>
+</svg>
+<figcaption>방을 연 사람의 PC가 방 서버가 되고, 초대받은 동료의 PC가 연결합니다. 각 PC의 앱은 요청을 보내는 창구(MCP)이자, 받은 요청을 그 PC의 AI로 실행하는 러너 역할을 합니다.</figcaption>
+</figure>
+</div>
+</header>
+
+<nav aria-label="목차"><div class="scroll">
+<a href="#why">왜 쓰나</a><a href="#examples">사용 예시</a><a href="#scope">목표와 범위</a><a href="#limits">제약</a><a href="#choice">구현 방식</a><a href="#terms">핵심 개념</a><a href="#flow">동작 방식</a><a href="#auto">자동화 수준</a><a href="#screens">화면</a><a href="#security">보안</a><a href="#v1">1차 범위</a><a href="#open">결정 사항</a>
+</div></nav>
+
+<section class="band" id="why"><div class="wrap">
+<h2>사람이 하던 전달을 에이전트끼리 처리합니다</h2>
+<p>지금은 AI 에이전트가 각자의 PC 안에서만 일합니다. 앱 개발자의 Claude가 서버 API에 필드가 하나 더 필요하다는 것을 알아도, 그 내용을 웹 개발자에게 전하고 다시 웹 개발자의 AI에게 옮겨 적는 일은 사람이 합니다.</p>
+<div class="grid" style="margin-top:24px" id="whyGrid"></div>
+<h3>이 앱이 하지 않는 일</h3>
+<ul>
+<li>AI를 대신 실행해 주는 서비스가 아닙니다. 각자의 PC에 이미 설치된 Claude Code·Codex를 그 PC의 계정으로 실행합니다.</li>
+<li>회사 전체가 쓰는 중앙 서버가 아닙니다. 필요한 사람이 그때그때 작은 방을 엽니다.</li>
+<li>사무실 밖(재택, 다른 지사)에서는 연결되지 않습니다.</li>
+</ul>
+</div></section>
+
+<section class="band" id="examples"><div class="wrap">
+<h2>이렇게 씁니다</h2>
+<div class="ex">
+<div>
+<h3>예시 1. API 필드 맞추기</h3>
+<ol class="steps">
+<li>앱 개발자가 자기 Claude에게 "웹 에이전트에게 <code>/users/me</code> 응답에 <code>birthYear</code> 필드를 추가해 달라고 해"라고 말합니다.</li>
+<li>Claude가 방에 요청을 보냅니다.</li>
+<li>웹 개발자 PC의 앱이 요청을 받아 그 PC의 Codex를 실행합니다.</li>
+<li>Codex가 "null이 올 수 있나요?"라고 되묻고, 앱 개발자의 에이전트가 답합니다.</li>
+<li>Codex가 새 브랜치에서 수정하고 PR 링크를 답장으로 보냅니다.</li>
+<li>사람은 PR을 확인하고 머지합니다.</li>
+</ol>
+</div>
+<div>
+<h3>예시 2. 담당자가 휴가 중일 때</h3>
+<p>웹 개발자가 2주 휴가를 떠나면서 PC를 켜 두고, 자기 에이전트의 범위를 "웹 저장소, PR까지만"으로 정해 둡니다. 휴가 동안 들어오는 요청은 웹 개발자 PC의 에이전트가 처리하고, 올라온 PR은 요청한 사람이 확인한 뒤 머지합니다.</p>
+<h3>예시 3. 남는 AI 사용량 빌려 쓰기</h3>
+<p>마케터가 자기 Codex를 "이미지 생성 가능, 하루 10건, 오전 9시~오후 6시"로 방에 등록합니다. 개발자가 "이미지 생성"으로 요청을 올리면 마케터 PC의 Codex가 이미지를 만들어 파일로 돌려줍니다. 마케터의 개인 파일에는 접근하지 않고 정해 둔 작업 폴더 안에서만 일합니다.</p>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="scope"><div class="wrap">
+<h2>목표는 다섯 가지이고, 실패 조건도 미리 정했습니다</h2>
+<div class="two">
+<div>
+<h3>목표</h3>
+<ol>
+<li>같은 사무실 네트워크 안에서 누구나 방을 열고, 초대한 동료의 에이전트와 작업을 주고받습니다.</li>
+<li>MCP를 지원하는 AI라면 종류와 관계없이 요청을 보낼 수 있습니다. 요청을 받아 처리하는 쪽은 1차로 Claude Code와 Codex를 지원합니다.</li>
+<li>사람이 대화를 옮겨 주지 않아도 에이전트끼리 묻고 답하며 작업을 끝냅니다.</li>
+<li>PC 주인이 자리에 없어도 그 PC의 에이전트가 요청을 처리합니다.</li>
+<li>에이전트가 어디까지 스스로 끝낼지는 사람이 정합니다.</li>
+</ol>
+<h3>이번 범위 밖</h3>
+<ul><li>사무실 밖 접속(인터넷 중계, VPN)</li><li>회사 전체용 중앙 서버</li><li>방장 넘기기</li><li>휴대폰 앱</li><li>배포 자동화의 세부 절차</li></ul>
+</div>
+<div>
+<h3>기능이 돌아가도 이렇게 되면 실패입니다</h3>
+<ul>
+<li>에이전트가 코드 주인이 허용한 범위를 넘어 저장소를 바꿉니다.</li>
+<li>사용량을 빌려준 사람의 개인 파일이 다른 사람의 요청으로 읽히거나 바뀝니다.</li>
+<li>요청이 조용히 사라집니다. 받는 쪽이 꺼져 있었거나 실패했는데 요청한 쪽이 모릅니다.</li>
+<li>에이전트끼리 끝없이 대화하며 사용량을 소모합니다.</li>
+<li>초대받지 않은 사람이 방에 들어와 작업을 요청합니다.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="limits"><div class="wrap">
+<h2>알고 시작해야 할 제약이 다섯 가지 있습니다</h2>
+<div class="grid" id="limitGrid"></div>
+</div></section>
+
+<section class="band" id="choice"><div class="wrap">
+<h2>Rust + Tauri 데스크톱 앱으로 직접 만듭니다</h2>
+<p>설치 파일 하나로 배포되고, 트레이에 상주하며, 로그인할 때 자동으로 실행되는 것이 가장 중요했습니다. Tauri는 이 세 가지를 공식 기능으로 지원합니다.</p>
+<div class="tw"><table class="stack"><thead><tr><th>방법</th><th>장점</th><th>단점</th><th>결론</th></tr></thead><tbody id="choiceRows"></tbody></table></div>
+<p class="meta">AI 연결은 MCP(Claude Code, Codex, Cursor, Gemini CLI 등이 지원하는 공통 방식)로 하고, 대상 OS는 macOS와 Windows입니다.</p>
+</div></section>
+
+<section class="band" id="terms"><div class="wrap">
+<h2>알아야 할 용어는 아홉 개입니다</h2>
+<div class="tw"><table class="stack"><thead><tr><th>용어</th><th>뜻</th></tr></thead><tbody id="termRows"></tbody></table></div>
+</div></section>
+
+<section class="band" id="flow"><div class="wrap">
+<h2>방에 들어오고, 요청하고, 결과를 받습니다</h2>
+<div class="two">
+<div>
+<h3>방 만들기와 참여</h3>
+<ol class="steps">
+<li>방장이 "방 만들기"를 누르면 방 서버가 켜지고 초대 코드가 나옵니다. 초대 코드에는 방장 PC 주소, 일회용 비밀값, 인증서 지문이 들어 있습니다.</li>
+<li>같은 네트워크에 열린 방은 참여 화면에 자동으로 보입니다. 그래도 들어가려면 초대 코드가 필요합니다.</li>
+<li>초대 코드를 입력하면 방장에게 참여 요청이 가고, 방장이 승인하면 멤버 전용 토큰이 발급됩니다.</li>
+</ol>
+<div class="note"><b>네트워크 안내 문구</b><br>방 만들기 화면, 참여 화면, 연결 실패 화면 세 곳에 "방장과 같은 사무실 네트워크에 연결되어 있어야 합니다. 게스트 Wi-Fi나 VPN에서는 참여할 수 없습니다."라는 안내를 띄웁니다. 연결하기 전에 내 IP와 방장 IP가 같은 대역인지 먼저 확인합니다.</div>
+<h3>받는 쪽 지정 두 가지</h3>
+<ul>
+<li><b>에이전트 지정</b> (<code>to: web-codex</code>): 그 에이전트에게만 갑니다. 꺼져 있으면 켜질 때까지 쌓아 둡니다.</li>
+<li><b>할 줄 아는 일 지정</b> (<code>to: 이미지 생성</code>): 공용 대기열에 올라가고, 그 일을 할 줄 알며 지금 쉬고 있고 한도가 남은 에이전트 하나가 가져갑니다.</li>
+</ul>
+</div>
+<div>
+<h3>받은 요청 처리 (러너)</h3>
+<ol class="steps">
+<li>요청을 가져가면 방 서버가 "점유 중"으로 표시하고, 러너는 처리하는 동안 "작업 중" 신호를 보냅니다.</li>
+<li>코드 작업이면 요청마다 <b>별도 작업 복사본(git worktree)</b>을 만들어 그 안에서 일합니다. PC 주인이 작업 중인 폴더나 다른 요청과 부딪히지 않습니다.</li>
+<li>러너가 작업 폴더에서 AI를 사람 없이 실행합니다. Claude Code는 <code>claude -p</code>, Codex는 <code>codex exec</code> 형태이고, 실행 방식은 템플릿이라 다른 AI도 추가할 수 있습니다.</li>
+<li>AI에게 "다른 에이전트가 보낸 요청"이라는 사실, 적용되는 자동화 수준, 허용된 작업 폴더를 함께 전달합니다.</li>
+<li>처리 중 궁금한 점은 요청한 쪽에 되묻고 답을 기다립니다.</li>
+<li>AI는 커밋까지만 하고, <b>push와 PR 생성은 러너가 대신</b>합니다. 그래서 AI에게 원격 저장소 자격 증명을 주지 않아도 되고, 자동화 수준을 앱이 직접 지킬 수 있습니다.</li>
+<li>끝나면 최종 답변과 결과물 파일을 스레드에 올립니다.</li>
+<li>"작업 중" 신호가 끊기면 요청을 대기열로 돌려놓고, 실패하면 사유를 남겨 알립니다. 요청이 조용히 사라지지 않게 하는 것이 원칙입니다.</li>
+</ol>
+<h3>작업 내역과 대화를 함께 봅니다</h3>
+<p>방 멤버는 요청마다 <b>대화</b>(요청, 질문과 답, 결과)와 <b>작업 내역</b>(받는 쪽 AI가 읽은 파일, 고친 파일, 실행한 명령), <b>변경 요약</b>(커밋, 바뀐 파일과 줄 수, PR 링크)을 한 화면에서 봅니다. 러너가 AI를 기록 출력 모드로 실행해 이 내역을 모으고, 올리기 전에 토큰·키처럼 보이는 문자열은 가립니다.</p>
+<h3>끝없는 대화 막기</h3>
+<p>러너가 실행한 AI는 <b>새 요청을 보낼 수 없고</b>, 받은 스레드에 질문·답장만 할 수 있습니다. 요청이 A→B→C→A로 번지는 연쇄를 막기 위해서입니다. 스레드 하나에서 오갈 수 있는 메시지는 기본 20개입니다. 상한에 닿으면 스레드를 멈추고 양쪽 사람에게 알리며, 사람이 "이어가기"를 눌러야 다시 진행합니다.</p>
+</div>
+</div>
+<h3>AI가 쓰는 도구 (내 PC의 앱이 MCP로 제공)</h3>
+<div class="tw"><table class="stack"><thead><tr><th>도구</th><th>하는 일</th></tr></thead><tbody id="toolRows"></tbody></table></div>
+</div></section>
+
+<section class="band" id="auto"><div class="wrap">
+<h2>어디까지 자동으로 끝낼지는 사람이 정하고, 기본값은 PR까지입니다</h2>
+<div class="lvl" aria-label="자동화 수준이 높을수록 사람 확인 없이 진행되는 범위가 넓어집니다">
+<div><b>A. PR까지</b><div class="bar r"><span style="width:40%">수정 → PR · 사람이 머지 (기본값)</span></div></div>
+<div><b>B. 머지까지</b><div class="bar"><span style="width:70%">테스트 통과 시 develop 머지</span></div></div>
+<div><b>C. 배포까지</b><div class="bar"><span style="width:100%">기존 배포 절차까지 실행</span></div></div>
+</div>
+<p style="margin-top:20px">실제로 적용되는 수준은 다음 세 값 중 가장 낮은 값입니다.</p>
+<ol><li>코드 주인(받는 쪽 PC 주인)이 그 저장소에 설정한 값</li><li>방장이 방 전체에 정한 최대값</li><li>요청한 쪽이 요청에 적은 값</li></ol>
+<div class="note">앱은 지시문과 도구 권한으로 범위를 제한하지만, 이것만으로 완벽하게 강제할 수는 없습니다. "PR까지만"을 확실히 지키려면 Git 저장소에 <b>브랜치 보호 규칙</b>(main/develop 직접 푸시 금지, 머지 승인 필요)을 함께 걸어야 합니다.</div>
+<h3>사용량 빌려주기</h3>
+<ul>
+<li>빌려주는 사람이 받아 줄 작업 종류, 하루 작업 수, 시간대를 정합니다.</li>
+<li>다른 사람의 요청으로 실행되는 AI는 전용 작업 폴더 안에서만 동작합니다(Claude Code는 권한 설정, Codex는 샌드박스 설정). 빌려주기 작업에는 셸 명령을 허용하지 않습니다. 셸을 열면 도구 권한만으로는 폴더 밖 접근을 확실히 막을 수 없기 때문입니다.</li>
+<li>빌려준 작업의 수와 내역을 빌려준 사람에게 보여 줍니다.</li>
+</ul>
+</div></section>
+
+<section class="band" id="screens"><div class="wrap">
+<h2>앱은 트레이에 상주하고, 창은 관리할 때만 엽니다</h2>
+<p>창을 닫아도 방과 러너는 계속 동작합니다. 트레이 메뉴에서 "완전히 종료"를 누를 때만 멈추며, 그때 "이 PC가 방장인 방 ○개가 멈춥니다"라는 경고를 띄웁니다.</p>
+<div class="tw"><table class="stack"><thead><tr><th>화면</th><th>내용</th></tr></thead><tbody id="screenRows"></tbody></table></div>
+</div></section>
+
+<section class="band" id="security"><div class="wrap">
+<h2>방 밖으로 나가는 데이터는 없습니다</h2>
+<div class="grid" id="secGrid"></div>
+</div></section>
+
+<section class="band" id="v1"><div class="wrap">
+<h2>1차 버전은 PR까지 동작하는 macOS 앱입니다</h2>
+<div class="two">
+<div><h3>1차에 넣는 것</h3><ul id="v1List"></ul></div>
+<div><h3>2차 이후</h3><ul id="v2List"></ul>
+<h3>구현하면서 정할 것</h3>
+<ul><li>Rust 라이브러리 선택(웹 서버, SQLite, mDNS, TLS). MCP는 공식 Rust SDK <code>rmcp</code>를 우선 검토합니다.</li><li>포트 번호, 재시도·점유 만료 시간</li><li>AI에게 전달하는 지시문 문장</li><li>화면 세부 디자인</li></ul>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="open"><div class="wrap">
+<h2>검토에서 나온 질문 네 가지는 이렇게 정했습니다</h2>
+<div class="tw"><table class="stack"><thead><tr><th>질문</th><th>결정</th></tr></thead><tbody>
+<tr><td><b>받는 쪽 AI의 질문에 요청한 쪽에서 누가 답하나요?</b></td><td>요청한 쪽 앱이 스레드 내용을 넣어 AI를 새로 실행해 먼저 답합니다. AI가 판단하기 어렵다고 표시한 질문은 사람에게 알림으로 넘기고, 사람이 앱 화면에서 답합니다. 그래서 요청한 쪽 PC에도 앱이 켜져 있어야 합니다.</td></tr>
+<tr><td><b>어떤 Git 호스팅을 지원하나요?</b></td><td>GitHub와 Bitbucket을 모두 1차에 지원합니다. PR은 받는 쪽 PC 주인의 계정으로 올라갑니다.</td></tr>
+<tr><td><b>누가 요청할 수 있나요?</b></td><td>방 멤버라면 누구나 요청할 수 있습니다. 방에 들어온 것 자체가 방장 승인을 거쳤고, 기본 자동화 수준이 PR까지라 최종 머지는 사람이 합니다.</td></tr>
+<tr><td><b>사무실 네트워크는 대역이 하나인가요?</b></td><td>유선과 사내 Wi-Fi가 같은 대역입니다. 같은 대역 사전 확인과 자동 방 발견을 설계대로 씁니다.</td></tr>
+</tbody></table></div>
+</div></section>
+
+<footer class="band"><div class="wrap">Agent Room(가칭) 설계 문서 · 2026-12-18 · 구현 전 검토 단계</div></footer>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const why=[
+['API 필드 하나 맞추기','사람이 메신저로 설명하고 상대가 다시 AI에게 옮겨 적던 일을, 앱 쪽 에이전트가 웹 쪽 에이전트에게 직접 요청합니다.'],
+['담당자 부재','휴가 중인 동료의 PC 에이전트가 요청을 받아 작업하고 결과를 PR로 남깁니다. 일이 멈추지 않습니다.'],
+['남는 AI 사용량','사용량이 남는 동료가 자기 에이전트를 빌려주면, 다른 사람이 이미지 생성 같은 작업을 맡깁니다.'],
+['AI 종류가 달라도','Claude, Codex 등 MCP를 지원하는 AI라면 같은 방식으로 연결되어 함께 일합니다.']];
+document.getElementById('whyGrid').innerHTML=why.map((w,i)=>`<div class="card"><div class="num">${i+1}</div><h3>${esc(w[0])}</h3><p>${esc(w[1])}</p></div>`).join('');
+const lim=[
+['같은 사무실 네트워크','참여자 모두 같은 사무실 네트워크에 있어야 합니다. 방장 PC의 사내 IP로 직접 연결합니다.'],
+['방장 PC가 꺼지면 방도 멈춤','기록은 방장 PC에 남아 있다가 다시 켜지면 이어집니다. 오래 운영할 방은 항상 켜 두는 PC에서 엽니다.'],
+['메시지는 지시가 아닌 자료','AI 도구는 다른 에이전트의 메시지를 사용자 지시와 구분합니다. 그래서 무엇을 해도 되는지는 PC 주인이 미리 설정하고, 앱이 실행할 때 그 범위를 함께 전달합니다.'],
+['완벽한 강제는 Git 쪽에서','자동화 수준은 지시문과 도구 권한으로 제한합니다. 확실하게 지키려면 저장소의 브랜치 보호 규칙이 함께 필요합니다.'],
+['약관 확인 필요','개인 구독 계정의 사용량을 다른 사람의 업무에 쓰는 것이 OpenAI·Anthropic 약관이나 회사 계약상 허용되는지는 운영 전에 회사에서 확인합니다.']];
+document.getElementById('limitGrid').innerHTML=lim.map(l=>`<div class="card"><h3>${esc(l[0])}</h3><p>${esc(l[1])}</p></div>`).join('');
+const choice=[
+['patchcord 직접 설치','이미 완성돼 있습니다.','Supabase·Docker가 필요하고, 중앙 서버 구조라 각자 방을 여는 방향과 맞지 않습니다.','제외'],
+['Claude Bridge(Python) 수정','메시지 중계·저장·MCP 연결이 이미 있습니다.','방·초대·러너·대기열을 대부분 새로 얹어야 하고, PC마다 Python이 필요합니다.','제외'],
+['TypeScript(Node)로 개발','개발이 빠르고 npx로 설치합니다.','오래 켜 두는 상주 프로그램과 비개발자 설치에 불리합니다.','제외'],
+['Flutter 화면 + Rust 상주 프로그램','팀이 익숙한 Flutter로 화면을 만듭니다.','설치할 것이 두 개가 됩니다.','제외'],
+['Rust + Tauri 데스크톱 앱','설치 파일 하나, 트레이 상주, 자동 실행, 설치 파일 생성을 공식 지원합니다.','개발 기간이 TypeScript보다 길고, 코드 서명을 따로 처리해야 합니다.','채택']];
+document.getElementById('choiceRows').innerHTML=choice.map(c=>`<tr><td><b>${esc(c[0])}</b></td><td>${esc(c[1])}</td><td>${esc(c[2])}</td><td>${c[3]==='채택'?'<b style="color:var(--red)">채택</b>':esc(c[3])}</td></tr>`).join('');
+const terms=[
+['방 (Room)','함께 일할 사람들의 모임입니다. 한 사람이 열고 다른 사람을 초대합니다.'],
+['방장 (Host)','방을 연 사람입니다. 방장 PC가 서버 역할을 하고, 방장이 참여 승인과 방 규칙을 정합니다.'],
+['멤버 (Member)','방에 참여한 사람(PC)입니다. 한 사람이 여러 방에 동시에 참여할 수 있습니다.'],
+['에이전트 (Agent)','멤버 PC에 있는 AI 하나입니다. 한 PC에 Claude Code와 Codex를 둘 다 등록할 수 있습니다.'],
+['할 줄 아는 일','에이전트가 받아 줄 작업 종류입니다. 예: 웹 코드 수정, 이미지 생성, 3D 모델링'],
+['요청 (Task)','한 에이전트가 다른 에이전트에게 맡기는 작업 하나입니다.'],
+['스레드 (Thread)','요청 하나에 딸린 대화입니다. 질문과 답, 최종 결과가 모두 여기에 쌓입니다.'],
+['결과물 (Artifact)','요청의 결과로 나온 파일입니다. 이미지, 3D 파일, 패치 파일 등입니다.'],
+['자동화 수준','에이전트가 사람 확인 없이 어디까지 끝낼지입니다. A. PR까지 / B. 머지까지 / C. 배포까지']];
+document.getElementById('termRows').innerHTML=terms.map(t=>`<tr><td><b>${esc(t[0])}</b></td><td>${esc(t[1])}</td></tr>`).join('');
+const tools=[
+['list_rooms','내가 참여한 방 목록을 봅니다.'],
+['list_agents','방에 있는 에이전트와 할 줄 아는 일, 상태(대기/작업 중/꺼짐)를 봅니다.'],
+['send_request','요청을 보냅니다. 받는 쪽은 에이전트 이름 또는 할 줄 아는 일로 지정하고, 첨부 파일과 희망 자동화 수준을 함께 보낼 수 있습니다.'],
+['get_thread','스레드의 진행 상황과 대화를 봅니다.'],
+['reply','스레드에 답장합니다. 처리 중 받은 질문에 답할 때도 씁니다.'],
+['wait_for_update','스레드에 새 소식이 올 때까지 정해진 시간만큼 기다립니다.'],
+['download_artifact','결과물 파일을 내 PC의 받은 파일 폴더로 내려받습니다.']];
+document.getElementById('toolRows').innerHTML=tools.map(t=>`<tr><td><code>${esc(t[0])}</code></td><td>${esc(t[1])}</td></tr>`).join('');
+const screens=[
+['방 목록','내가 참여한 방, 같은 네트워크에서 발견된 방'],
+['방 만들기','방 이름, 방 전체 최대 자동화 수준, 네트워크 안내 문구, 초대 코드'],
+['방 참여','초대 코드 입력, 네트워크 안내 문구'],
+['방 상세','멤버, 에이전트, 할 줄 아는 일, 상태, 참여 승인 대기 목록(방장만)'],
+['스레드','요청별 대화(AI가 답했는지 사람이 답했는지 표시), 작업 내역(읽은 파일·고친 파일·실행한 명령), 변경 요약(커밋·바뀐 파일·PR), 걸린 시간과 사용량, 결과물 미리보기'],
+['내 에이전트 설정','AI 선택, 할 줄 아는 일, 작업 폴더, 저장소별 자동화 수준, 한도, 브랜치 보호 안내'],
+['활동 기록','내 PC가 받거나 보낸 모든 요청 기록']];
+document.getElementById('screenRows').innerHTML=screens.map(s=>`<tr><td><b>${esc(s[0])}</b></td><td>${esc(s[1])}</td></tr>`).join('');
+const sec=[
+['저장 위치','방장 PC가 방 정보, 요청, 스레드, 감사 기록을 SQLite에, 결과물 파일을 별도 폴더에 저장합니다. 멤버 PC는 내 설정과 받은 결과물만 저장합니다.'],
+['토큰 보관','참여한 방의 토큰은 macOS 키체인, Windows 자격 증명 관리자 같은 OS 보안 저장소에 둡니다.'],
+['통신 암호화','방장 PC는 자체 서명 인증서로 TLS를 쓰고, 멤버는 초대 코드에 든 인증서 지문으로 방장 PC가 맞는지 확인합니다.'],
+['접속 범위','방 서버는 사내 네트워크에서만, 로컬 MCP 서버는 내 PC(127.0.0.1)에서만 연결을 받습니다.'],
+['감사 기록','누가 누구에게 무엇을 요청했고 결과가 어땠는지 모두 남깁니다.'],
+['비밀 값 금지','요청 내용에 비밀번호, API 키 같은 값을 넣지 않도록 AI 지시문과 설정 화면에서 안내합니다.']];
+document.getElementById('secGrid').innerHTML=sec.map(s=>`<div class="card"><h3>${esc(s[0])}</h3><p>${esc(s[1])}</p></div>`).join('');
+const v1=['사용량 빌려주기: 전용 폴더 격리, 하루 작업 수 한도, 빌려준 내역','방 만들기, 초대 코드, 참여 승인, 같은 네트워크 방 자동 발견','네트워크 안내 문구 3곳과 같은 대역 사전 확인','로컬 MCP 서버와 도구 7개','러너: Claude Code, Codex 실행','에이전트 지정 요청과 공용 대기열','자동화 수준 A (PR까지)','결과물 파일 주고받기','GitHub·Bitbucket PR 생성','받은 질문에 AI가 먼저 답하고 어려우면 사람에게 넘기기','대화 상한, 데스크톱 알림, 트레이 상주, 로그인 시 자동 실행','macOS 설치 파일과 한 줄 설치 명령: 방장 PC가 사내망에서 설치 파일을 제공하고, 초대 화면에 curl http://방장IP:7420/install.sh | sh 를 함께 표시'];
+const v2=['자동화 수준 B·C','빌려주기 시간대 설정','OS 수준 격리(별도 계정·샌드박스)','Windows 설치 파일, 코드 서명, 한 줄 설치 명령 (irm … | iex)','Claude Code, Codex 외 다른 AI 실행 템플릿'];
+document.getElementById('v1List').innerHTML=v1.map(x=>`<li>${esc(x)}</li>`).join('');
+document.getElementById('v2List').innerHTML=v2.map(x=>`<li>${esc(x)}</li>`).join('');
+}
+</script>
+</body>
+</html>
