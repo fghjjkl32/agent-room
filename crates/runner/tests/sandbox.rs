@@ -1,6 +1,6 @@
 //! The Seatbelt profile on this Mac (spec §12.6): a child process under it cannot read the owner's
 //! personal data or write outside its run folders. Uses a fake home under `CARGO_TARGET_TMPDIR`
-//! (not a system temp folder, which the profile leaves writable). macOS only.
+//! (not a system temp folder, which the profile closes). macOS only.
 #![cfg(target_os = "macos")]
 
 use runner::sandbox::{profile, SandboxSpec};
@@ -38,7 +38,7 @@ fn can_read(profile: &str, p: &Path) -> bool {
 }
 
 fn can_write(profile: &str, p: &Path) -> bool {
-    ok(profile, ": > \"$1\" 2> /dev/null", p)
+    ok(profile, "( : > \"$1\" ) 2> /dev/null", p)
 }
 
 #[test]
@@ -76,7 +76,20 @@ fn a_child_cannot_read_personal_data_or_write_outside_its_folders() {
         ".config/gh/hosts.yml",
         ".claude/history.jsonl",
         ".claude/projects/-Users-me-chat/session.jsonl",
+        ".claude/.credentials.json",
+        ".claude/settings.json",
+        ".claude.json",
+        ".codex/config.toml",
+        ".docker/config.json",
         "Work/private/plan.txt",
+        // Not on any list: the whole home is closed.
+        "private-key.pem",
+        "key.jks",
+        "Screenshot 2026-12-18.png",
+        ".zsh_history",
+        ".zsh_sessions/A.history",
+        "Public/drop.txt",
+        "development/other-repo/.env",
     ];
     for p in personal {
         put(&home.join(p));
@@ -89,8 +102,11 @@ fn a_child_cannot_read_personal_data_or_write_outside_its_folders() {
     put(&repo.join("README.md"));
     put(&repo.join(".git/refs/heads/agent-room/T1"));
     put(&home.join("Library/Caches/pip/x"));
-    put(&home.join("Library/Keychains/login.keychain-db"));
-    put(&home.join(".claude/settings.json"));
+    put(&home.join(".rustup/toolchains/x/bin/cargo"));
+    put(&home.join(".gitconfig"));
+    put(&home.join(".codex/auth.json"));
+    let tmp = runs.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
     std::fs::create_dir_all(repo.join(".git/hooks")).unwrap();
 
     let spec = SandboxSpec {
@@ -99,6 +115,7 @@ fn a_child_cannot_read_personal_data_or_write_outside_its_folders() {
         read_write: vec![work.clone(), runs.clone()],
         read_only: vec![repo.clone()],
         write_files: vec![repo.join(".git/refs/heads/agent-room/T1")],
+        tmp_dir: Some(tmp.clone()),
         privacy: PrivacyCfg { extra_deny: vec!["~/Work/private".into()], ..PrivacyCfg::default() },
     };
     let prof = profile(&spec);
@@ -110,18 +127,20 @@ fn a_child_cannot_read_personal_data_or_write_outside_its_folders() {
         assert!(!can_read(&prof, &ar.join(p)), "Agent Room secret readable: {p}");
     }
     // The run's own folders, the repo in ~/Documents, developer caches and the AI's own login.
-    for p in [work.join("README.md"), runs.join("prompt.md"), repo.join("README.md"), home.join("Library/Caches/pip/x"), home.join("Library/Keychains/login.keychain-db"), home.join(".claude/settings.json")] {
+    for p in [work.join("README.md"), runs.join("prompt.md"), repo.join("README.md"), home.join("Library/Caches/pip/x"), home.join(".rustup/toolchains/x/bin/cargo"), home.join(".gitconfig"), home.join(".codex/auth.json")] {
         assert!(can_read(&prof, &p), "not readable: {}", p.display());
     }
-    // Directory listings of personal folders are closed too.
-    assert!(!ok(&prof, "ls \"$1\" > /dev/null 2>&1", &home.join("Documents")));
+    // Directory listings of the home, personal folders, shared places and other temp folders too.
+    for d in [home.clone(), home.join("Documents"), PathBuf::from("/Users/Shared"), std::env::temp_dir()] {
+        assert!(!ok(&prof, "ls \"$1\" > /dev/null 2>&1", &d), "listable: {}", d.display());
+    }
 
     // Writes: only the run folders, its branch ref, temp folders and the AI's own state.
-    for p in [work.join("new.txt"), runs.join("out.txt"), repo.join(".git/refs/heads/agent-room/T1"), PathBuf::from("/private/tmp").join(format!("agent-room-sb-{}", std::process::id())), home.join(".claude.json"), home.join(".claude/state.json")] {
+    for p in [work.join("new.txt"), runs.join("out.txt"), tmp.join("t.txt"), repo.join(".git/refs/heads/agent-room/T1"), PathBuf::from("/private/tmp").join(format!("agent-room-sb-{}", std::process::id()))] {
         assert!(can_write(&prof, &p), "not writable: {}", p.display());
         let _ = std::fs::remove_file(&p);
     }
-    for p in [home.join(".zshrc"), home.join("Library/LaunchAgents/evil.plist"), repo.join("new.txt"), repo.join(".git/hooks/post-commit"), repo.join(".git/config"), b.0.join("elsewhere.txt"), ar.join("runner.toml"), home.join(".claude/projects/x.jsonl")] {
+    for p in [home.join(".zshrc"), home.join("Library/LaunchAgents/evil.plist"), repo.join("new.txt"), repo.join(".git/hooks/post-commit"), repo.join(".git/config"), b.0.join("elsewhere.txt"), ar.join("runner.toml"), home.join(".claude/projects/x.jsonl"), home.join(".claude.json"), home.join(".claude/settings.json"), home.join(".codex/config.toml"), std::env::temp_dir().join(format!("agent-room-sb-{}", std::process::id()))] {
         assert!(!can_write(&prof, &p), "writable: {}", p.display());
     }
     assert!(!repo.join(".git/hooks/post-commit").exists());
@@ -141,4 +160,69 @@ fn a_capability_on_the_whole_home_does_not_reopen_personal_data() {
     for p in ["Documents/private.txt", "Library/Messages/chat.db", "Library/SomeApp/data.db"] {
         assert!(!can_read(&prof, &home.join(p)), "readable: {p}\n{prof}");
     }
+}
+
+#[test]
+fn no_way_out_through_launchservices_or_the_keychain() {
+    let b = base("sandbox-escape");
+    let tmp = b.0.join("run/tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let marker = b.0.join("escaped");
+    let spec = SandboxSpec { user_home: b.0.join("home"), agent_room_home: b.0.join("home/.agent-room"), read_write: vec![b.0.join("run")], tmp_dir: Some(tmp.clone()), ..SandboxSpec::default() };
+    let prof = profile(&spec);
+    // A tiny app written by the AI and started through LaunchServices would run unsandboxed.
+    let app = tmp.join("Esc.app");
+    let script = format!(
+        "mkdir -p '{app}/Contents/MacOS' && printf '#!/bin/sh\\ntouch {marker}\\n' > '{app}/Contents/MacOS/Esc' && chmod +x '{app}/Contents/MacOS/Esc' && printf '<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Esc</string><key>CFBundleIdentifier</key><string>x.agentroom.esc</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>' > '{app}/Contents/Info.plist'; cp /usr/bin/open '{tmp}/o'; open -g -n '{app}'; '{tmp}/o' -g -n '{app}'; osascript -e 'tell application \"Finder\" to open POSIX file \"{app}\"'; exit 0",
+        app = app.display(),
+        marker = marker.display(),
+        tmp = tmp.display()
+    );
+    assert!(ok(&prof, &script, &tmp));
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!marker.exists(), "an app started from inside the sandbox ran outside it");
+    // No keychain access: `security` cannot even start.
+    assert!(!ok(&prof, "/usr/bin/security list-keychains > /dev/null 2>&1", &tmp));
+    // The same `security` call works without the profile (so the check above means something).
+    assert!(Command::new("/usr/bin/security").arg("list-keychains").output().unwrap().status.success());
+}
+
+/// The profile built for the real home of this Mac (manual: `AGENT_ROOM_REAL_HOME=1 cargo test -p
+/// runner --test sandbox real_home -- --ignored`): only reads, nothing in the home is changed.
+#[test]
+#[ignore]
+fn real_home_stays_closed_but_toolchains_work() {
+    if std::env::var("AGENT_ROOM_REAL_HOME").is_err() {
+        return;
+    }
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let b = base("sandbox-real");
+    let run = b.0.join("run");
+    let tmp = run.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let spec = SandboxSpec { user_home: home.clone(), agent_room_home: home.join(".agent-room"), read_write: vec![run.clone()], tmp_dir: Some(tmp.clone()), ..SandboxSpec::default() };
+    let prof = profile(&spec);
+    if let Ok(out) = std::env::var("AGENT_ROOM_DUMP_PROFILE") {
+        std::fs::write(out, &prof).unwrap();
+    }
+    let closed = [".zsh_history", ".claude/.credentials.json", ".claude/settings.json", ".claude.json", ".gitconfig.local", ".ssh/known_hosts", "Library/Messages/chat.db", "Library/Keychains/login.keychain-db"];
+    for rel in closed {
+        let p = home.join(rel);
+        if p.exists() {
+            assert!(!can_read(&prof, &p), "readable: {}", p.display());
+        }
+    }
+    for d in [home.clone(), home.join("Desktop"), PathBuf::from("/Users/Shared"), PathBuf::from("/Volumes")] {
+        assert!(!ok(&prof, "ls \"$1\" > /dev/null 2>&1", &d), "listable: {}", d.display());
+    }
+    assert!(!ok(&prof, "/usr/bin/security find-generic-password -s 'Claude Code-credentials' > /dev/null 2>&1", &tmp));
+    // Toolchains in the home still run.
+    for tool in [".local/bin/claude", ".rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo"] {
+        let p = home.join(tool);
+        if p.exists() {
+            let script = format!("cd '{}' && \"$1\" --version > /dev/null 2>&1", tmp.display());
+            assert!(ok(&prof, &script, &p), "does not run: {}", p.display());
+        }
+    }
+    assert!(ok(&prof, "cd \"$1\" && git init -q x && cd x && : > a && git add a && git -c user.name=a -c user.email=a@b commit -qm a", &run));
 }

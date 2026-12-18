@@ -66,7 +66,10 @@ impl Env {
             command_template: Some(format!("sh '{}' {{prompt_file}}", fake_agent().display())),
             capability: vec![],
         };
-        AnswerCfg::new(self.home.clone(), self.registry.clone(), self.mcp.url(), agent)
+        let mut c = AnswerCfg::new(self.home.clone(), self.registry.clone(), self.mcp.url(), agent);
+        // The owner's home is closed to the AI; this repo's fake agent lives in the real home.
+        c.user_home = self.home.parent().unwrap().to_path_buf();
+        c
     }
 
     /// A claimed task with a Question from the worker; returns (task, thread).

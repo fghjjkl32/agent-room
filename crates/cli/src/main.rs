@@ -66,6 +66,8 @@ enum Cmd {
         #[arg(long)]
         room: Option<String>,
     },
+    /// 러너가 실행하는 Claude 의 로그인 토큰(`claude setup-token` 으로 만든 것)을 표준 입력으로 받아 저장합니다.
+    ClaudeToken,
     /// Claude Code / Codex 에 로컬 MCP 를 연결하는 방법을 보여 줍니다.
     McpConfig {
         #[arg(long, default_value_t = DEFAULT_MCP_PORT)]
@@ -89,12 +91,36 @@ async fn main() {
         Cmd::Join { invite, name, allow_loopback } => run_join(&home, &invite, &name, allow_loopback).await,
         Cmd::Log { task_id, room } => run_log(&home, &task_id, room.as_deref()).await,
         Cmd::Tasks { room } => run_tasks(&home, room.as_deref()).await,
+        Cmd::ClaudeToken => save_claude_token(&home),
         Cmd::McpConfig { mcp_port } => mcp::load_or_create_mcp_token(&home).map(|t| print!("{}", mcp_config_text(mcp_port, &t))).map_err(Into::into),
     };
     if let Err(e) = res {
         eprintln!("오류: {e:#}");
         std::process::exit(1);
     }
+}
+
+/// Reads one token line from stdin into `<home>/claude-token` (mode 0600).
+fn save_claude_token(home: &Path) -> Result<()> {
+    eprintln!("`claude setup-token` 으로 만든 토큰을 붙여 넣고 Enter 를 눌러 주세요:");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).context("토큰을 읽지 못했습니다")?;
+    let token = line.trim();
+    if token.is_empty() || token.contains(char::is_whitespace) {
+        bail!("토큰이 비어 있거나 형식이 올바르지 않습니다.");
+    }
+    std::fs::create_dir_all(home)?;
+    let path = home.join(runner::CLAUDE_TOKEN_FILE);
+    let tmp = home.join(format!("{}.tmp", runner::CLAUDE_TOKEN_FILE));
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    std::io::Write::write_all(&mut opts.open(&tmp)?, format!("{token}\n").as_bytes())?;
+    std::fs::rename(&tmp, &path)?;
+    println!("저장했습니다: {} (다음 `agent-room serve` 부터 Claude 작업에 씁니다)", path.display());
+    Ok(())
 }
 
 fn parse_autonomy(s: &str) -> Result<Autonomy> {

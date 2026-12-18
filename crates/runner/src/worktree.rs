@@ -226,6 +226,22 @@ fn added_lines(patch: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Files the branch changes that set up AI tools for whoever opens the repo next (`.claude/`
+/// settings and hooks, `.codex/`, `.mcp.json`): after a merge they run outside any sandbox, so
+/// the PR body asks the reviewer to look at them (spec §12.6).
+pub fn ai_setup_changes(wt: &Worktree) -> Result<Vec<String>> {
+    let names = wt.git_bytes(&["diff", "--name-only", "-z", "--no-renames", &wt.base, "HEAD"], None)?;
+    Ok(split_z(&names).into_iter().filter(|p| is_ai_setup(p)).collect())
+}
+
+/// Whether `path` (repo-relative) configures an AI tool, at any folder depth.
+pub fn is_ai_setup(path: &str) -> bool {
+    path.split('/').enumerate().any(|(i, part)| {
+        let last = i == path.split('/').count() - 1;
+        (!last && (part == ".claude" || part == ".codex")) || (last && part == ".mcp.json")
+    })
+}
+
 /// Files on the branch that must not be pushed: `(path, reason)`, each path once. Covers
 /// everything the push carries (`base..HEAD`):
 /// - every file added in any commit, by name and by the contents it was added with, and every
@@ -345,5 +361,15 @@ mod tests {
         assert_eq!(got[0], ("a.txt".to_string(), b"one\n+++ b/fake\n".to_vec()));
         assert_eq!(got[1], ("?".to_string(), Vec::new()));
         assert_eq!(got[2], ("c.txt".to_string(), b"two\n".to_vec()));
+    }
+
+    #[test]
+    fn ai_setup_files_are_recognised() {
+        for p in [".claude/settings.json", "web/.claude/hooks/x.sh", ".codex/config.toml", ".mcp.json", "app/.mcp.json"] {
+            assert!(is_ai_setup(p), "{p}");
+        }
+        for p in ["src/claude.rs", ".claude", "docs/.mcp.json.md", "CLAUDE.md"] {
+            assert!(!is_ai_setup(p), "{p}");
+        }
     }
 }

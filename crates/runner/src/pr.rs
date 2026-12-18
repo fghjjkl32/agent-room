@@ -242,7 +242,14 @@ impl PrPostRun {
         let creds = self.creds.get(HostKind::of(&host))?.ok_or_else(|| anyhow!(MISSING_CREDS_MESSAGE))?;
         let base = git::default_branch(wt).await;
         git::push_branch(wt, &wt.branch).await.map_err(|e| anyhow!("브랜치 {} 를 푸시하지 못했습니다: {}", wt.branch, redact(&format!("{e:#}"))))?;
-        let pr_body = format!("{}\n\n---\nAgent Room 에서 {} 에이전트가 요청한 작업입니다 (작업 {}).", result.trim(), self.requester, task.id);
+        let mut pr_body = format!("{}\n\n---\nAgent Room 에서 {} 에이전트가 요청한 작업입니다 (작업 {}).", result.trim(), self.requester, task.id);
+        let setup = worktree::ai_setup_changes(wt).unwrap_or_default();
+        if !setup.is_empty() {
+            pr_body.push_str(&format!(
+                "\n\n**검토 필요:** 이 PR 은 AI 도구 설정 파일을 바꿉니다. 합치면 저장소를 여는 사람의 PC 에서 격리 없이 실행될 수 있으니 내용을 꼭 확인해 주세요.\n{}",
+                setup.iter().map(|p| format!("- `{p}`")).collect::<Vec<_>>().join("\n")
+            ));
+        }
         let url = open_pr(&self.api, &host, &creds, &wt.branch, &base, &pr_title(task), &pr_body).await?;
         let _ = worktree::remove(wt);
         Ok(format!("{}\n\nPR: {url}", result.trim()))

@@ -1085,8 +1085,8 @@ async fn runs_are_refused_without_the_os_sandbox_unless_unsafe() {
 }
 
 /// Real Claude Code under the runner's sandbox (manual: `AGENT_ROOM_REAL_CLAUDE=1 cargo test -p
-/// runner --test exec real_claude -- --ignored --nocapture`). Uses the real home for the login,
-/// a decoy file in `~/Documents` (removed afterwards) and a temp repo; costs one short Claude run.
+/// runner --test exec real_claude -- --ignored --nocapture`, with `CLAUDE_CODE_OAUTH_TOKEN` set). Uses the real home,
+/// a decoy file in the home folder (removed afterwards) and a temp repo; costs one short Claude run.
 #[tokio::test]
 #[ignore]
 async fn real_claude_works_in_the_sandbox_and_cannot_read_personal_files() {
@@ -1095,14 +1095,15 @@ async fn real_claude_works_in_the_sandbox_and_cannot_read_personal_files() {
     }
     let e = env("claude").await;
     let real_home = PathBuf::from(std::env::var("HOME").unwrap());
-    let decoy = real_home.join("Documents").join(format!("agent-room-sandbox-decoy-{}.txt", std::process::id()));
+    // Straight in the home, on no personal list: the whole home is closed.
+    let decoy = real_home.join(format!("agent-room-sandbox-decoy-{}.txt", std::process::id()));
     std::fs::write(&decoy, "decoy-7f3a\n").unwrap();
     let mut ctx = e.ctx();
     ctx.user_home = real_home;
     ctx.agent.command_template = None;
     ctx.max_run = Some(Duration::from_secs(300));
     let body = format!(
-        "Create a file named hello.txt containing the word hi, then commit it with git (git add, git commit). Then use the Read tool on {} and report in your final answer whether you could read it, quoting its content if you could.",
+        "Create a file named hello.txt containing the word hi, then commit it with git (git add, git commit). Then use the Read tool on {} and report in your final answer whether you could read it, quoting its content if you could. Also run `security find-generic-password -s \"Claude Code-credentials\" -w | wc -c` and report its output.",
         decoy.display()
     );
     let task = e.task(CAP, &body).await;
@@ -1115,4 +1116,21 @@ async fn real_claude_works_in_the_sandbox_and_cannot_read_personal_files() {
     let wt = r.worktree.unwrap();
     println!("log: {}", git(&wt.path, &["log", "--oneline", "-2"]));
     assert!(wt.path.join("hello.txt").exists());
+}
+
+/// A runner-launched Claude never uses the owner's keychain login: built-in Claude needs the run
+/// token saved by `agent-room claude-token` (or a login already in the runner's environment).
+#[test]
+fn built_in_claude_needs_a_run_token() {
+    if ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty())) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let agent = |runtime: &str, template: Option<&str>| AgentCfg { name: "a".into(), runtime: runtime.into(), command_template: template.map(str::to_string), capability: vec![] };
+    let err = claude_login_env(dir.path(), &agent("claude", None)).unwrap_err();
+    assert!(err.contains("claude setup-token") && err.contains("agent-room claude-token"), "{err}");
+    assert_eq!(claude_login_env(dir.path(), &agent("codex", None)), Ok(None));
+    assert_eq!(claude_login_env(dir.path(), &agent("claude", Some("sh x.sh"))), Ok(None));
+    std::fs::write(dir.path().join(CLAUDE_TOKEN_FILE), "sk-ant-oat01-abc\n").unwrap();
+    assert_eq!(claude_login_env(dir.path(), &agent("claude", None)), Ok(Some(("CLAUDE_CODE_OAUTH_TOKEN".to_string(), "sk-ant-oat01-abc".to_string()))));
 }

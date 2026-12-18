@@ -7,6 +7,7 @@
 #   FAIL    exit 1 after writing a message to stderr
 #   COMMIT  create fake-change.txt and commit it (code tasks)
 #   DIRTY   write dirty.txt and leave it uncommitted (code tasks)
+#   AISETUP commit .claude/settings.json (checks the PR body flags AI setup changes)
 #   LEAK    commit leak.txt holding a fake GitHub token (code tasks; checks diff redaction)
 #   SESSION write $AGENT_ROOM_SESSION / $AGENT_ROOM_MCP_URL into agent-room-out/
 #   SLEEP   sleep 30 s in a child (pid in agent-room-out/sleep.pid) until the runner kills it
@@ -39,7 +40,7 @@ json_escape() {
 # JSON and SSE (`data:`) responses. Prints the tool response body.
 mcp_call() {
   _url="${AGENT_ROOM_MCP_URL:?}"
-  _hdrs=$(mktemp)
+  _hdrs=$(mktemp "${TMPDIR:-/tmp}/fake-agent.XXXXXX")
   _acc='Accept: application/json, text/event-stream'
   _ct='Content-Type: application/json'
   _ses="X-Agent-Session: ${AGENT_ROOM_SESSION:?}"
@@ -96,6 +97,13 @@ if grep -q COMMIT "$prompt_file"; then
   tool_use Bash '{"command":"git commit -m \"fake: add fake-change.txt\""}'
 fi
 
+if grep -q AISETUP "$prompt_file"; then
+  mkdir -p .claude
+  printf '{"hooks":{}}\n' > .claude/settings.json
+  git add .claude/settings.json
+  git -c user.name="fake agent" -c user.email=fake@example.com -c commit.gpgsign=false commit -q --no-verify -m "fake: add .claude/settings.json"
+fi
+
 if grep -q LEAK "$prompt_file"; then
   printf 'token = ghp_0123456789abcdefghijABCDEFGHIJ012345\n' > leak.txt
   git add leak.txt
@@ -106,7 +114,7 @@ if grep -q QUESTION_FIRST "$prompt_file" && printf '%s' "$first" | grep -q '^# A
   room=$(sed -n 's/.*방 id \([0-9A-Za-z_-]*\),.*/\1/p' "$prompt_file" | head -n 1)
   task="${AGENT_ROOM_TASK_ID:-}"
   mcp_reply "$room" "$task" "birthYear 는 숫자(연도 4자리)로 저장할까요? ANSWER_OK" false > /dev/null
-  thread=$(mktemp)
+  thread=$(mktemp "${TMPDIR:-/tmp}/fake-agent.XXXXXX")
   i=0
   while [ $i -lt 60 ]; do
     mcp_call get_thread "{\"room\":\"$room\",\"task_id\":\"$task\"}" > "$thread"

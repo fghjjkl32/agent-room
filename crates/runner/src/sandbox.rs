@@ -3,20 +3,26 @@
 //!
 //! What the profile does, in order (Seatbelt applies the last rule that matches):
 //! 1. everything is allowed (network, processes, the AI's own tools), except
-//! 2. writing anywhere but the run's own folders, temp folders, `/dev` and the AI CLIs' state;
-//! 3. reading or writing `~/Library` (app data of every app). A few developer-tool folders in it
-//!    (`Caches`, `Developer`, `Android`, ...) stay readable;
-//! 4. the run's own folders (workdir, worktree, run files) and the code repo are opened again,
-//!    even when they lie inside a denied folder (e.g. a repo in `~/Documents`);
-//! 5. the owner's personal data is closed for good: personal folders, messenger / mail / browser
-//!    / keychain / photo / contact / calendar data, `~/.ssh` and friends, the owner's AI chat
-//!    history, `[privacy] extra_deny`, and Agent Room's own secrets;
-//! 6. only the exact run folders inside those are opened again, then any personal location inside
-//!    a reopened folder is closed once more;
-//! 7. Apple Events (scripting other apps), the clipboard and Spotlight queries are refused.
+//! 2. writing anywhere but the run's own folders (with its own TMPDIR and package caches),
+//!    `/private/tmp` and `/dev`;
+//! 3. reading or writing anything in the owner's home, `/Users/Shared`, `/Volumes` and the other
+//!    per-user temp folders (`/private/var/folders`);
+//! 4. developer toolchains in the home (`~/.rustup`, `~/.nvm`, `~/.local/bin`, …) and a few
+//!    `~/Library` tool folders are opened again for reading, plus `[privacy] extra_read`;
+//! 5. the run's own folders (workdir, worktree, run files) and the code repo are opened again;
+//! 6. the owner's personal data is closed for good (defense in depth): personal folders, messenger
+//!    / mail / browser / keychain / photo / contact / calendar data, `~/.ssh` and friends, the
+//!    owner's AI setup and history (`~/.claude`, `~/.claude.json`, `~/.codex`), `[privacy]
+//!    extra_deny`, and Agent Room's own secrets;
+//! 7. only the exact run folders inside those are opened again (folders above them may be
+//!    `stat`ed), then any personal location inside a reopened folder is closed once more;
+//! 8. no keychain (`/usr/bin/security`, the security server), no Apple Events, clipboard,
+//!    Spotlight or LaunchServices (`open` would start an app outside the sandbox), and no Unix
+//!    sockets in the home, Docker's socket or the SSH agent.
 //!
-//! The login keychain file stays readable: Claude Code reads its login from it. Its items are
-//! still guarded by the keychain's own access lists (other apps' passwords ask the owner).
+//! The AI CLIs therefore never see the owner's own Claude / Codex setup: Claude logs in with a
+//! token from `claude setup-token` passed in `CLAUDE_CODE_OAUTH_TOKEN` (inference only: no
+//! claude.ai connectors), codex reads only `~/.codex/auth.json`.
 
 use crate::config::{expand_tilde, PrivacyCfg};
 use std::path::{Path, PathBuf};
@@ -88,33 +94,80 @@ pub const PERSONAL: &[&str] = &[
     ".aws",
     ".gnupg",
     ".config/gh",
-    // The owner's own conversations with AI tools.
-    ".claude/projects",
-    ".claude/history.jsonl",
-    ".claude/file-history",
-    ".claude/paste-cache",
-    ".claude/shell-snapshots",
-    ".claude/session-env",
-    ".claude/sessions",
-    ".claude/todos",
-    ".claude/plans",
-    ".claude/tasks",
-    ".claude/teams",
-    ".claude/backups",
-    ".claude/debug",
-    ".claude/downloads",
-    ".claude/jobs",
-    ".codex/sessions",
-    ".codex/history.jsonl",
-    ".codex/log",
+    // The owner's own AI setup and history: logins, MCP tokens (`.credentials.json`), settings,
+    // hooks and conversations.
+    ".claude",
+    ".claude.json",
+    ".codex",
+    // Developer-tool logins.
+    ".cargo/credentials.toml",
+    ".cargo/credentials",
+    ".docker",
+    ".kube",
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
 ];
 
-/// Folders in `~/Library` that developer tools read (SDKs, toolchains, package caches). The rest
-/// of `~/Library` is closed; `[privacy] extra_read` adds more (never a personal location).
-pub const LIBRARY_READABLE: &[&str] = &["Library/Caches", "Library/Developer", "Library/Android", "Library/pnpm", "Library/org.swift.swiftpm", "Library/Python", "Library/Java", "Library/Fonts"];
+/// Folders in the home that developer tools read (toolchains, SDKs, read-only package caches).
+/// The rest of the home is closed; `[privacy] extra_read` adds more (never a personal location).
+pub const HOME_READABLE: &[&str] = &[
+    ".local/bin",
+    ".local/share/claude",
+    ".rustup",
+    ".cargo/bin",
+    ".cargo/registry",
+    ".cargo/git",
+    ".nvm",
+    ".volta",
+    ".fnm",
+    ".bun",
+    ".deno",
+    ".pyenv",
+    ".rbenv",
+    ".sdkman",
+    ".asdf",
+    ".local/share/mise",
+    ".jenv",
+    "fvm",
+    ".fvm",
+    "flutter",
+    "go",
+    ".npm",
+    ".pub-cache",
+    ".gradle/caches",
+    ".gradle/wrapper",
+    ".m2/repository",
+    ".gitconfig",
+    ".gitignore_global",
+    ".config/git",
+    "Library/Caches",
+    "Library/Developer",
+    "Library/Android",
+    "Library/pnpm",
+    "Library/org.swift.swiftpm",
+    "Library/Python",
+    "Library/Java",
+    "Library/Fonts",
+];
+
+/// Per-run package caches (relative to the run's `cache` folder) and the variables that point the
+/// tools there, so no AI writes into the owner's global caches (which later builds outside the
+/// sandbox would run).
+pub const CACHE_ENV: &[(&str, &str)] = &[
+    ("npm_config_cache", "npm"),
+    ("npm_config_store_dir", "pnpm"),
+    ("YARN_CACHE_FOLDER", "yarn"),
+    ("PIP_CACHE_DIR", "pip"),
+    ("GOCACHE", "go-build"),
+    ("GOMODCACHE", "go-mod"),
+    ("GRADLE_USER_HOME", "gradle"),
+    ("PUB_CACHE", "pub"),
+    ("CARGO_HOME", "cargo"),
+];
 
 /// Agent Room's own secrets inside its home (same list as the Claude deny rules, R24).
-pub const AGENT_ROOM_SECRETS: &[&str] = &["mcp-token", "rooms.json", "runner.toml", "lending-usage.json", "tokens", "runs", "host"];
+pub const AGENT_ROOM_SECRETS: &[&str] = &["mcp-token", "rooms.json", "runner.toml", "lending-usage.json", "claude-token", "tokens", "runs", "host"];
 
 /// What one run may touch.
 #[derive(Debug, Clone, Default)]
@@ -129,7 +182,23 @@ pub struct SandboxSpec {
     pub read_only: Vec<PathBuf>,
     /// Single files the AI may write (the git refs of its own branch).
     pub write_files: Vec<PathBuf>,
+    /// The run's own temp folder (`TMPDIR`), inside one of `read_write`.
+    pub tmp_dir: Option<PathBuf>,
     pub privacy: PrivacyCfg,
+}
+
+/// Environment that points temp files and package caches into the run folder `run_files`
+/// (`<run>/tmp`, `<run>/cache/<tool>`), creating the folders.
+pub fn run_env(run_files: &Path) -> std::io::Result<Vec<(String, String)>> {
+    let tmp = run_files.join("tmp");
+    std::fs::create_dir_all(&tmp)?;
+    let mut env = vec![("TMPDIR".to_string(), format!("{}/", tmp.display()))];
+    for (k, sub) in CACHE_ENV {
+        let d = run_files.join("cache").join(sub);
+        std::fs::create_dir_all(&d)?;
+        env.push((k.to_string(), d.display().to_string()));
+    }
+    Ok(env)
 }
 
 /// Whether runs can be sandboxed on this PC.
@@ -228,7 +297,8 @@ fn privacy_paths(list: &[String], user_home: &Path, may_overlap_personal: bool) 
 pub fn profile(spec: &SandboxSpec) -> String {
     let home = resolve(&spec.user_home);
     let ar = resolve(&spec.agent_room_home);
-    let rw: Vec<PathBuf> = spec.read_write.iter().map(|p| resolve(p)).collect();
+    let mut rw: Vec<PathBuf> = spec.read_write.iter().map(|p| resolve(p)).collect();
+    rw.extend(spec.tmp_dir.iter().map(|p| resolve(p)));
     let ro: Vec<PathBuf> = spec.read_only.iter().map(|p| resolve(p)).collect();
     let files: Vec<PathBuf> = spec.write_files.iter().map(|p| resolve(p)).collect();
     let extra_write = privacy_paths(&spec.privacy.extra_write, &spec.user_home, false);
@@ -238,43 +308,39 @@ pub fn profile(spec: &SandboxSpec) -> String {
     let mut closed: Vec<PathBuf> = PERSONAL.iter().map(|x| home.join(x)).collect();
     closed.extend(extra_deny);
     closed.extend(AGENT_ROOM_SECRETS.iter().map(|x| ar.join(x)));
-    let library_readable: Vec<PathBuf> = LIBRARY_READABLE.iter().map(|x| home.join(x)).chain(extra_read).collect();
+    let shut = [home.clone(), PathBuf::from("/Users/Shared"), PathBuf::from("/Volumes"), PathBuf::from("/private/var/folders")];
+    let readable: Vec<PathBuf> = HOME_READABLE.iter().map(|x| home.join(x)).chain(extra_read).collect();
+    let codex_auth = home.join(".codex/auth.json");
 
-    let mut writable = vec![PathBuf::from("/private/tmp"), PathBuf::from("/private/var/folders"), PathBuf::from("/dev"), home.join(".claude")];
+    let mut writable = vec![PathBuf::from("/private/tmp"), PathBuf::from("/dev")];
     writable.extend(rw.iter().cloned());
     writable.extend(extra_write.iter().cloned());
+    let mut rw_open = rw.clone();
+    rw_open.extend(extra_write);
 
     let mut p = String::from("(version 1)\n(allow default)\n");
-    p.push_str("; 2. writes only in the run's folders, temp folders and the AI CLIs' state\n");
+    p.push_str("; 2. writes only in the run's folders, /private/tmp and /dev\n");
     p.push_str("(deny file-write*)\n");
-    // Claude Code rewrites `~/.claude.json` through temp files next to it; codex refreshes its
-    // login in `~/.codex/auth.json` (linked into the run's CODEX_HOME).
-    p.push_str(&format!(
-        "(allow file-write*{} (regex {}) (regex {}))\n",
-        subpaths(&writable),
-        prefix_regex(&home.join(".claude.json")),
-        prefix_regex(&home.join(".codex/auth.json"))
-    ));
-    if !files.is_empty() {
-        let lits: String = files.iter().map(|f| format!(" (literal {})", lit(f))).collect();
-        p.push_str(&format!("(allow file-write*{lits})\n"));
-    }
-    p.push_str("; 3. app data in ~/Library, except developer-tool folders\n");
-    p.push_str(&format!("(deny file-read* file-write* (subpath {}))\n", lit(&home.join("Library"))));
-    p.push_str(&format!("(allow file-read*{})\n", subpaths(&library_readable)));
-    p.push_str("; 4. the run's own folders and the code repo\n");
-    let mut reopened: Vec<PathBuf> = ro.clone();
+    // `xcrun` keeps a cache file in the per-user temp folder whatever TMPDIR says.
+    let user_tmp = resolve(&std::env::temp_dir());
+    p.push_str(&format!("(allow file-write*{} (regex {}))\n", subpaths(&writable), prefix_regex(&user_tmp.join("xcrun_db"))));
+    p.push_str("; 3. the owner's home, shared folders, volumes and other temp folders\n");
+    p.push_str(&format!("(deny file-read* file-write*{})\n", subpaths(&shut)));
+    p.push_str(&format!("(allow file-write* (regex {}))\n", prefix_regex(&user_tmp.join("xcrun_db"))));
+    p.push_str("; 4. developer toolchains (read only)\n");
+    p.push_str(&format!("(allow file-read*{})\n", subpaths(&readable)));
+    p.push_str("; 5. the run's own folders and the code repo\n");
     if !ro.is_empty() {
         p.push_str(&format!("(allow file-read*{})\n", subpaths(&ro)));
     }
-    let mut rw_open = rw.clone();
-    rw_open.extend(extra_write);
-    if !rw_open.is_empty() {
-        p.push_str(&format!("(allow file-read* file-write*{})\n", subpaths(&rw_open)));
+    p.push_str(&format!("(allow file-read* file-write*{})\n", subpaths(&rw_open)));
+    if !files.is_empty() {
+        let lits: String = files.iter().map(|f| format!(" (literal {})", lit(f))).collect();
+        p.push_str(&format!("(allow file-read* file-write*{lits})\n"));
     }
-    p.push_str("; 5. personal data and Agent Room secrets\n");
+    p.push_str("; 6. personal data, the owner's AI setup and Agent Room secrets\n");
     p.push_str(&format!("(deny file-read* file-write*{})\n", subpaths(&closed)));
-    p.push_str("; 6. run folders inside a closed folder, then personal data inside those again\n");
+    p.push_str("; 7. run folders inside a closed folder, then personal data inside those again\n");
     let ro_inside: Vec<PathBuf> = ro.iter().filter(|r| closed.iter().any(|c| strictly_inside(r, c))).cloned().collect();
     let rw_inside: Vec<PathBuf> = rw.iter().filter(|r| closed.iter().any(|c| strictly_inside(r, c))).cloned().collect();
     if !ro_inside.is_empty() {
@@ -283,50 +349,60 @@ pub fn profile(spec: &SandboxSpec) -> String {
     if !rw_inside.is_empty() {
         p.push_str(&format!("(allow file-read* file-write*{})\n", subpaths(&rw_inside)));
     }
+    let file_inside: Vec<&PathBuf> = files.iter().filter(|f| closed.iter().any(|c| f.starts_with(c))).collect();
+    if !file_inside.is_empty() {
+        let lits: String = file_inside.iter().map(|f| format!(" (literal {})", lit(f))).collect();
+        p.push_str(&format!("(allow file-read* file-write*{lits})\n"));
+    }
+    // Codex reads its login from the file linked into the run's CODEX_HOME and refreshes it there.
+    p.push_str(&format!("(allow file-read* file-write* (regex {}))\n", prefix_regex(&codex_auth)));
     // Tools resolve paths component by component (git: "Invalid path '~/Documents'"), so the
-    // folders above a reopened one may be looked at (`stat`), never listed or read.
+    // folders above a reopened path may be looked at (`stat`), never listed or read.
     let mut above: Vec<PathBuf> = Vec::new();
-    for r in ro_inside.iter().chain(&rw_inside) {
-        for c in closed.iter().filter(|c| strictly_inside(r, c)) {
-            let mut a = r.parent();
-            while let Some(dir) = a {
-                if !dir.starts_with(c) {
-                    break;
-                }
-                if !above.iter().any(|x| x == dir) {
-                    above.push(dir.to_path_buf());
-                }
-                a = dir.parent();
+    let roots: Vec<&PathBuf> = closed.iter().chain(shut.iter()).collect();
+    for r in ro.iter().chain(&rw).chain(&readable).chain(std::iter::once(&codex_auth)) {
+        let mut a = r.parent();
+        while let Some(dir) = a {
+            if !roots.iter().any(|c| dir.starts_with(c)) {
+                break;
             }
+            if !above.iter().any(|x| x == dir) {
+                above.push(dir.to_path_buf());
+            }
+            a = dir.parent();
         }
     }
     if !above.is_empty() {
         let lits: String = above.iter().map(|d| format!(" (literal {})", lit(d))).collect();
         p.push_str(&format!("(allow file-read-metadata{lits})\n"));
     }
-    let file_inside: Vec<&PathBuf> = files.iter().filter(|f| closed.iter().any(|c| f.starts_with(c))).collect();
-    if !file_inside.is_empty() {
-        let lits: String = file_inside.iter().map(|f| format!(" (literal {})", lit(f))).collect();
-        p.push_str(&format!("(allow file-read* file-write*{lits})\n"));
-    }
+    let mut reopened: Vec<PathBuf> = ro.clone();
     reopened.extend(rw.iter().cloned());
-    let library = home.join("Library");
-    if reopened.iter().any(|r| strictly_inside(&library, r)) {
-        // A run folder holds the whole `~/Library` (e.g. a capability on `~`): close it again.
-        p.push_str(&format!("(deny file-read* file-write* (subpath {}))\n", lit(&library)));
-        p.push_str(&format!("(allow file-read*{})\n", subpaths(&library_readable)));
+    reopened.extend(readable.iter().cloned());
+    if reopened.iter().any(|r| home.starts_with(r)) {
+        // A run folder holds the whole home (e.g. a capability on `~`): app data stays closed.
+        p.push_str(&format!("(deny file-read* file-write* (subpath {}))\n", lit(&home.join("Library"))));
+        p.push_str(&format!("(allow file-read*{})\n", subpaths(&readable.iter().filter(|r| r.starts_with(home.join("Library"))).cloned().collect::<Vec<_>>())));
     }
     let again: Vec<PathBuf> = closed.iter().filter(|c| reopened.iter().any(|r| strictly_inside(c, r))).cloned().collect();
     if !again.is_empty() {
         p.push_str(&format!("(deny file-read* file-write*{})\n", subpaths(&again)));
     }
-    // Claude Code reads its login from the login keychain (the keychain's access lists still ask
-    // the owner before another app's password is given out).
-    let keychains = home.join("Library/Keychains");
-    p.push_str(&format!("(allow file-read* (literal {}) (literal {}))\n", lit(&keychains), lit(&keychains.join("login.keychain-db"))));
-    p.push_str("; 7. no scripting other apps, no clipboard, no Spotlight queries\n");
+    p.push_str("; 8. no keychain, other apps, clipboard, Spotlight, LaunchServices or private sockets\n");
+    p.push_str("(deny process-exec (literal \"/usr/bin/security\") (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\"))\n");
     p.push_str("(deny appleevent-send)\n");
-    p.push_str("(deny mach-lookup (global-name \"com.apple.pasteboard.1\") (global-name \"com.apple.metadata.mds\") (global-name \"com.apple.metadata.mds.legacy\"))\n");
+    p.push_str(concat!(
+        "(deny mach-lookup",
+        " (global-name \"com.apple.SecurityServer\")",
+        " (global-name \"com.apple.pasteboard.1\")",
+        " (global-name \"com.apple.metadata.mds\") (global-name \"com.apple.metadata.mds.legacy\")",
+        " (global-name \"com.apple.coreservices.launchservicesd\") (global-name-regex #\"^com\\.apple\\.lsd\\.\")",
+        " (global-name \"com.apple.coreservices.quarantine-resolver\") (global-name-regex #\"^com\\.apple\\.dock\\.\"))\n"
+    ));
+    p.push_str(&format!(
+        "(deny network-outbound (remote unix-socket (path-regex {})) (remote unix-socket (path-literal \"/private/var/run/docker.sock\")) (remote unix-socket (path-regex #\"^/private/tmp/com\\.apple\\.launchd\\.\")))\n",
+        prefix_regex(&home.join(""))
+    ));
     p
 }
 
@@ -378,14 +454,15 @@ mod tests {
             agent_room_home: "/Users/x/.agent-room".into(),
             read_write: vec!["/Users/x/.agent-room/worktrees/t1".into(), "/Users/x/.agent-room/runs/t1".into()],
             read_only: vec!["/Users/x/Documents/web".into()],
-            write_files: vec![],
-            privacy: PrivacyCfg::default(),
+            ..SandboxSpec::default()
         };
         let p = profile(&spec);
-        let deny = p.find("; 5.").unwrap();
+        assert!(p.contains("(deny file-read* file-write* (subpath \"/Users/x\")"), "the whole home is closed: {p}");
+        let deny = p.find("; 6.").unwrap();
         assert!(p[deny..].contains("(subpath \"/Users/x/Library/Messages\")"));
         assert!(p[deny..].contains("(subpath \"/Users/x/.agent-room/runs\")"));
-        let reopen = p.find("; 6.").unwrap();
+        assert!(p[deny..].contains("(subpath \"/Users/x/.claude\")") && p[deny..].contains("(subpath \"/Users/x/.claude.json\")"));
+        let reopen = p.find("; 7.").unwrap();
         assert!(p[reopen..].contains("(allow file-read* (subpath \"/Users/x/Documents/web\"))"), "{p}");
         assert!(p[reopen..].contains("(allow file-read* file-write* (subpath \"/Users/x/.agent-room/runs/t1\"))"), "{p}");
         assert!(!p[reopen..].contains("worktrees/t1"), "not inside a closed folder: {p}");
@@ -395,7 +472,7 @@ mod tests {
     fn a_reopened_home_closes_personal_data_again() {
         let spec = SandboxSpec { user_home: "/Users/x".into(), agent_room_home: "/Users/x/.agent-room".into(), read_only: vec!["/Users/x".into()], ..SandboxSpec::default() };
         let p = profile(&spec);
-        let again = &p[p.find("; 6.").unwrap()..];
+        let again = &p[p.find("; 7.").unwrap()..];
         assert!(again.contains("(deny file-read* file-write* (subpath \"/Users/x/Desktop\")"), "{p}");
     }
 }

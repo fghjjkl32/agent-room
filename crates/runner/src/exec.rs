@@ -58,7 +58,7 @@ const CLAUDE_GIT_TOOLS: &str = r#"--allowedTools "Bash(git add:*)" "Bash(git com
 pub fn claude_deny_rules(agent_room_home: &Path) -> Vec<String> {
     let home = agent_room_home.display().to_string();
     let home = home.trim_end_matches('/');
-    let mut paths: Vec<String> = ["mcp-token", "rooms.json", "runner.toml", "lending-usage.json", "tokens/**", "runs/**", "host/**"]
+    let mut paths: Vec<String> = ["mcp-token", "rooms.json", "runner.toml", "lending-usage.json", "claude-token", "tokens/**", "runs/**", "host/**"]
         .iter()
         .map(|p| format!("/{home}/{p}"))
         .collect();
@@ -279,6 +279,9 @@ pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient,
     if let Some(reason) = no_sandbox(ctx.sandbox_exec.as_deref(), &ctx.privacy) {
         return Ok(RunOutcome::Skipped { reason });
     }
+    if let Err(reason) = claude_login_env(&ctx.home, &ctx.agent) {
+        return Ok(RunOutcome::Skipped { reason });
+    }
     // A request for the owner's personal data is declined before any AI sees it.
     if let Some(reason) = crate::screen::decline_reason(&task.body) {
         return decline(task, client, ctx, reason).await;
@@ -366,7 +369,7 @@ async fn decline(task: &TaskView, client: &RoomClient, ctx: &RunContext, reason:
 
 /// `sandbox-exec -f <profile> sh -c <command>`, or plain `sh -c` when the owner chose to run
 /// without the sandbox. The profile is written next to the run's other files.
-pub(crate) fn ai_command(command: &str, sandbox_exec: Option<&Path>, profile: &str, profile_file: &Path) -> Result<tokio::process::Command> {
+pub(crate) fn ai_command(command: &str, sandbox_exec: Option<&Path>, profile: &str, profile_file: &Path, envs: &[(String, String)]) -> Result<tokio::process::Command> {
     let mut cmd = match sandbox_exec {
         Some(exe) => {
             write_private(profile_file, profile)?;
@@ -380,7 +383,38 @@ pub(crate) fn ai_command(command: &str, sandbox_exec: Option<&Path>, profile: &s
     for (k, v) in AI_ENV {
         cmd.env(k, v);
     }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
     Ok(cmd)
+}
+
+/// Where a runner-launched Claude gets its login (spec §12.6): never from the owner's keychain or
+/// `~/.claude` (they also hold MCP tokens and a login that reaches claude.ai connectors), but from
+/// a token made with `claude setup-token` (inference only), saved by `agent-room claude-token`.
+pub const CLAUDE_TOKEN_FILE: &str = "claude-token";
+
+/// Korean instructions shown when no Claude login is available for runs.
+pub const MISSING_CLAUDE_LOGIN: &str = "AI 실행용 Claude 로그인 토큰이 없어 Claude 작업을 받지 않습니다. 개인 정보 보호를 위해 러너가 실행하는 Claude 는 내 키체인 로그인을 쓰지 않습니다. 터미널에서 `claude setup-token` 으로 토큰을 만든 뒤 `agent-room claude-token` 을 실행해 붙여 넣어 주세요.";
+
+/// The login environment for an agent's AI: `Ok(Some(..))` sets `CLAUDE_CODE_OAUTH_TOKEN` from
+/// `<home>/claude-token`; `Ok(None)` when nothing is needed (not Claude, a login already in the
+/// environment, or a custom command); `Err` (Korean) for built-in Claude without any login.
+pub fn claude_login_env(agent_room_home: &Path, agent: &AgentCfg) -> std::result::Result<Option<(String, String)>, String> {
+    if agent.runtime != "claude" {
+        return Ok(None);
+    }
+    let inherited = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()));
+    if inherited {
+        return Ok(None);
+    }
+    if let Some(t) = std::fs::read_to_string(agent_room_home.join(CLAUDE_TOKEN_FILE)).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+        return Ok(Some(("CLAUDE_CODE_OAUTH_TOKEN".into(), t)));
+    }
+    if agent.command_template.is_some() {
+        return Ok(None);
+    }
+    Err(MISSING_CLAUDE_LOGIN.to_string())
 }
 
 /// What a code run may write in the owner's repo: its worktree's own git dir, new objects, and the
@@ -749,7 +783,16 @@ async fn execute(
         .with_context(|| format!("runtime '{runtime}' 에 실행 명령(command_template)이 없습니다"))?;
     let command = render_command(&template, &inv);
 
-    let mut spec = SandboxSpec { user_home: ctx.user_home.clone(), agent_room_home: ctx.home.clone(), read_write: vec![run_dir.clone(), files.0.clone()], privacy: ctx.privacy.clone(), ..SandboxSpec::default() };
+    let mut envs = sandbox::run_env(&files.0).context("실행용 임시 폴더를 만들지 못했습니다")?;
+    envs.extend(claude_login_env(&ctx.home, &ctx.agent).map_err(|e| anyhow!(e))?);
+    let mut spec = SandboxSpec {
+        user_home: ctx.user_home.clone(),
+        agent_room_home: ctx.home.clone(),
+        read_write: vec![run_dir.clone(), files.0.clone()],
+        tmp_dir: Some(files.0.join("tmp")),
+        privacy: ctx.privacy.clone(),
+        ..SandboxSpec::default()
+    };
     if let Some(wt) = worktree_out.as_ref() {
         let (rw, ro, refs) = git_access(wt);
         spec.read_write.push(wt.path.clone());
@@ -757,7 +800,7 @@ async fn execute(
         spec.read_only = ro;
         spec.write_files = refs;
     }
-    let mut cmd = ai_command(&command, ctx.sandbox_exec.as_deref(), &sandbox::profile(&spec), &files.0.join("sandbox.sb"))?;
+    let mut cmd = ai_command(&command, ctx.sandbox_exec.as_deref(), &sandbox::profile(&spec), &files.0.join("sandbox.sb"), &envs)?;
     cmd.current_dir(&run_dir)
         .env("AGENT_ROOM_TASK_ID", task.id.as_str())
         .env("AGENT_ROOM_MCP_URL", &ctx.mcp_url)

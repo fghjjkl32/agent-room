@@ -3,7 +3,7 @@
 //! is flagged `needs_human` and a [`HumanNeeded`] event is emitted for the CLI / desktop UI.
 
 use crate::config::{AgentCfg, PrivacyCfg};
-use crate::exec::{ai_command, claude_deny_rules, claude_mcp_config, no_sandbox, prepare_codex_home, render_command, run_shell, shell_quote, write_private, Invocation, RunFiles, SessionGuard, CLAUDE_ISOLATION};
+use crate::exec::{ai_command, claude_deny_rules, claude_login_env, claude_mcp_config, no_sandbox, prepare_codex_home, render_command, run_shell, shell_quote, write_private, Invocation, RunFiles, SessionGuard, CLAUDE_ISOLATION};
 use crate::sandbox::{self, SandboxSpec};
 use crate::worklog::redact;
 use anyhow::{anyhow, bail, Context, Result};
@@ -220,8 +220,17 @@ async fn run_answer_ai(cfg: &AnswerCfg, task: &TaskView, thread: &[Message], cli
         prepare_codex_home(&codex_home, &cfg.user_home, &inv)?;
         envs.push(("CODEX_HOME", codex_home.display().to_string()));
     }
-    let spec = SandboxSpec { user_home: cfg.user_home.clone(), agent_room_home: cfg.home.clone(), read_write: vec![scratch.0.clone(), files.0.clone()], privacy: cfg.privacy.clone(), ..SandboxSpec::default() };
-    let cmd = ai_command(&command, cfg.sandbox_exec.as_deref(), &sandbox::profile(&spec), &files.0.join("sandbox.sb"))?;
+    let mut run_env = sandbox::run_env(&files.0).context("실행용 임시 폴더를 만들지 못했습니다")?;
+    run_env.extend(claude_login_env(&cfg.home, &cfg.agent).map_err(|e| anyhow!(e))?);
+    let spec = SandboxSpec {
+        user_home: cfg.user_home.clone(),
+        agent_room_home: cfg.home.clone(),
+        read_write: vec![scratch.0.clone(), files.0.clone()],
+        tmp_dir: Some(files.0.join("tmp")),
+        privacy: cfg.privacy.clone(),
+        ..SandboxSpec::default()
+    };
+    let cmd = ai_command(&command, cfg.sandbox_exec.as_deref(), &sandbox::profile(&spec), &files.0.join("sandbox.sb"), &run_env)?;
     run_shell(cmd, &scratch.0, &envs, cfg.max_run).await.map(|_| ())
 }
 

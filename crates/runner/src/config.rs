@@ -246,6 +246,15 @@ impl RunnerConfig {
         }
     }
 
+    /// Turns off every capability of one agent.
+    pub fn disable_agent(&mut self, agent: &str) {
+        for a in self.agent.iter().filter(|a| a.name == agent) {
+            for c in &a.capability {
+                self.disabled.insert((a.name.clone(), c.name.clone()));
+            }
+        }
+    }
+
     /// Whether a capability was turned off at load.
     pub fn is_disabled(&self, agent: &str, capability: &str) -> bool {
         self.disabled.contains(&(agent.to_string(), capability.to_string()))

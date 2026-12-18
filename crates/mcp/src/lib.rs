@@ -215,7 +215,9 @@ fn canonical_or_same(p: &Path) -> PathBuf {
 /// - a symlink (checked on the given path), or anything that is not a regular file;
 /// - anything inside the Agent Room home (`agent_room_home`, canonicalized);
 /// - anything below `user_home` with a hidden component (`.ssh`, `.aws`, `.config`, ...);
-/// - when `folders` holds folder rules (repo rules are ignored): anything outside all of them.
+/// - when `folders` holds folder rules (repo rules are ignored): anything outside all of them;
+/// - when it holds none: personal folders, files directly in the home folder, `/Users/Shared` and
+///   `/Volumes`.
 pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, folders: &[proto::ScopeRule]) -> Result<PathBuf, String> {
     let given = if path == "~" {
         user_home.to_path_buf()
@@ -258,10 +260,13 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
     if !folders.is_empty() && !folders.iter().any(|dir| canonical.starts_with(canonical_or_same(dir))) {
         return Err(refused());
     }
-    // Without `[access]` folders nobody chose what may leave: personal folders stay on the PC.
-    if folders.is_empty() && proto::PERSONAL_FOLDERS.iter().any(|f| canonical.starts_with(home.join(f))) {
+    // Without `[access]` folders nobody chose what may leave: personal folders, loose files in the
+    // home folder itself (keys, screenshots), shared folders and external disks stay on the PC.
+    let loose_in_home = canonical.parent() == Some(home.as_path());
+    let shared = ["/Users/Shared", "/Volumes"].iter().any(|d| canonical.starts_with(d));
+    if folders.is_empty() && (loose_in_home || shared || proto::PERSONAL_FOLDERS.iter().any(|f| canonical.starts_with(home.join(f)))) {
         return Err(format!(
-            "첨부 파일 '{path}' 은 개인 폴더(데스크톱, 문서, 다운로드, 사진, 동영상, 음악, Library)에 있어 보낼 수 없습니다. 프로젝트 폴더로 옮기거나 runner.toml 의 [access] allow 에 그 폴더를 적어 주세요."
+            "첨부 파일 '{path}' 은 개인 폴더(데스크톱, 문서, 다운로드, 사진, 동영상, 음악, Library, 홈 폴더 바로 아래, 공유 폴더, 외장 디스크)에 있어 보낼 수 없습니다. 프로젝트 폴더로 옮기거나 runner.toml 의 [access] allow 에 그 폴더를 적어 주세요."
         ));
     }
     Ok(canonical)

@@ -305,6 +305,13 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
     } else if sandbox_exec.is_none() {
         out("[주의] 운영체제 격리(sandbox-exec) 없이 AI 를 실행합니다 ([privacy] unsafe_no_sandbox). 개인 정보는 안내문과 요청 검사로만 보호됩니다.");
     }
+    // Built-in Claude never uses the owner's keychain login (spec §12.6): without a run token its
+    // capabilities stay off.
+    let no_login: Vec<String> = cfg.agent.iter().filter(|a| runner::claude_login_env(&opts.home, a).is_err()).map(|a| a.name.clone()).collect();
+    for name in &no_login {
+        out(&format!("'{name}': {}", runner::MISSING_CLAUDE_LOGIN));
+        cfg.disable_agent(name);
+    }
     // Per-task lending folders left by a run that never finished (the app was stopped).
     for cap in cfg.agent.iter().flat_map(|a| &a.capability).filter(|c| c.kind == CapabilityKind::Lending) {
         for dir in sweep_lending_dirs(&cap.workdir) {

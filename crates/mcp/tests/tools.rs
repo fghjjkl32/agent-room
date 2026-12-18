@@ -411,15 +411,22 @@ fn attachments_from_personal_folders_need_an_access_rule() {
     for d in ["Documents", "Desktop", "Downloads", "Pictures", "Library/Messages", "dev/web"] {
         std::fs::create_dir_all(home.join(d)).unwrap();
     }
-    for f in ["Documents/memo.txt", "Desktop/a.png", "Downloads/b.pdf", "Pictures/c.jpg", "Library/Messages/chat.db", "dev/web/spec.txt"] {
+    for f in ["Documents/memo.txt", "Desktop/a.png", "Downloads/b.pdf", "Pictures/c.jpg", "Library/Messages/chat.db", "dev/web/spec.txt", "private-key.pem"] {
         std::fs::write(home.join(f), "x").unwrap();
     }
-    // No `[access]` folders: personal folders are refused, everything else in the home is fine.
-    for bad in ["~/Documents/memo.txt", "~/Desktop/a.png", "~/Downloads/b.pdf", "~/Pictures/c.jpg", "~/Library/Messages/chat.db"] {
+    // No `[access]` folders: personal folders and loose files in the home are refused, project
+    // folders in the home are fine.
+    for bad in ["~/Documents/memo.txt", "~/Desktop/a.png", "~/Downloads/b.pdf", "~/Pictures/c.jpg", "~/Library/Messages/chat.db", "~/private-key.pem"] {
         let err = mcp::check_attachment(bad, &ar, &home, &[]).unwrap_err();
         assert!(err.contains("개인 폴더"), "{bad}: {err}");
     }
     assert!(mcp::check_attachment("~/dev/web/spec.txt", &ar, &home, &[]).is_ok());
+    // Shared folders: checked with a file already there (nothing is written to /Users/Shared).
+    let shared = std::fs::read_dir("/Users/Shared").into_iter().flatten().flatten().map(|e| e.path()).find(|p| std::fs::symlink_metadata(p).map(|m| m.is_file()).unwrap_or(false));
+    if let Some(f) = shared {
+        let err = mcp::check_attachment(&f.display().to_string(), &ar, &home, &[]).unwrap_err();
+        assert!(err.contains("공유 폴더"), "{err}");
+    }
     // The owner chose a folder under Documents: files there may be sent.
     let rules = vec![ScopeRule::Folder("~/Documents".into())];
     assert!(mcp::check_attachment("~/Documents/memo.txt", &ar, &home, &rules).is_ok());

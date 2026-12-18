@@ -309,6 +309,17 @@ async fn code_task_with_commit_is_pushed_and_opens_a_pr() {
     let wt = report.worktree.unwrap();
     assert!(!wt.path.exists());
     assert!(git(&e.repo, &["branch", "--list", &branch]).is_empty());
+    assert!(!pr_body.contains("검토 필요"), "{pr_body}");
+}
+
+#[tokio::test]
+async fn pr_body_flags_ai_setup_changes() {
+    let e = env("https://github.com/exampleco/web.git").await;
+    let (task, _) = e.run(github_creds(), "AISETUP 설정 추가").await;
+    assert!(task.result.unwrap().contains("pull/42"));
+    let seen = e.mock.seen.lock().unwrap();
+    let pr_body = seen.iter().find(|r| r.path.ends_with("/pulls")).unwrap().body["body"].as_str().unwrap().to_string();
+    assert!(pr_body.contains("검토 필요") && pr_body.contains("`.claude/settings.json`"), "{pr_body}");
 }
 
 #[tokio::test]
