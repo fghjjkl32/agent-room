@@ -1,62 +1,71 @@
 <script lang="ts">
-  type Section = "rooms" | "activity" | "agents";
+  import { onMount } from "svelte";
+  import Sidebar from "./components/Sidebar.svelte";
+  import { ipc, onEvent } from "./lib/ipc";
+  import { navigate, route } from "./lib/router";
+  import type { RoomSummary } from "./lib/types";
 
-  const sections: { id: Section; label: string }[] = [
-    { id: "rooms", label: "방" },
-    { id: "activity", label: "활동 기록" },
-    { id: "agents", label: "내 에이전트" },
-  ];
+  let rooms: RoomSummary[] = $state([]);
 
-  let current: Section = $state("rooms");
+  async function loadRooms(): Promise<void> {
+    try {
+      rooms = await ipc.listRooms();
+    } catch {
+      // The room list screen shows the failure; the sidebar keeps the last list it had.
+    }
+  }
+
+  const titles = {
+    rooms: "방 목록",
+    createRoom: "방 만들기",
+    joinRoom: "초대 코드로 참여",
+    room: "방",
+    thread: "스레드",
+    agents: "내 에이전트 설정",
+    activity: "활동 기록",
+  } as const;
+
+  onMount(() => {
+    void loadRooms();
+    const offRooms = onEvent("rooms-changed", () => void loadRooms());
+    const offNav = onEvent("navigate", (p) => navigate(p.route));
+    return () => {
+      offRooms();
+      offNav();
+    };
+  });
 </script>
 
 <div class="shell">
-  <nav aria-label="메뉴">
-    {#each sections as s (s.id)}
-      <button type="button" aria-current={current === s.id ? "page" : undefined} onclick={() => (current = s.id)}>
-        {s.label}
-      </button>
-    {/each}
-  </nav>
+  <Sidebar {rooms} current={$route} />
   <main>
-    <h1>{sections.find((s) => s.id === current)?.label}</h1>
+    <div class="content">
+      <h1>{titles[$route.name]}</h1>
+    </div>
   </main>
 </div>
 
 <style>
-  :global(body) {
-    margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
-  }
   .shell {
     display: flex;
     height: 100vh;
-  }
-  nav {
-    display: flex;
-    flex-direction: column;
-    width: 200px;
-    padding: 12px 8px;
-    border-right: 1px solid rgba(128, 128, 128, 0.3);
-  }
-  nav button {
-    text-align: left;
-    background: none;
-    border: none;
-    padding: 6px 10px;
-    border-radius: 6px;
-    font: inherit;
-    color: inherit;
-  }
-  nav button[aria-current="page"] {
-    background: rgba(128, 128, 128, 0.18);
+    min-width: 820px;
+    min-height: 560px;
   }
   main {
     flex: 1;
-    padding: 20px 24px;
+    min-width: 0;
+    overflow-y: auto;
+    background: var(--bg);
+  }
+  .content {
+    max-width: 720px;
+    padding: var(--space-5) var(--space-6) var(--space-6);
   }
   h1 {
-    font-size: 20px;
     margin: 0;
+    font-size: var(--text-title);
+    font-weight: 700;
+    letter-spacing: -0.01em;
   }
 </style>

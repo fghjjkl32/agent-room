@@ -1,0 +1,156 @@
+/* Design tokens (R11): macOS-native work tool. System font, one accent, hairlines, 8px grid. */
+:root {
+  color-scheme: light dark;
+
+  --bg: #fbfbfc;
+  --bg-sidebar: rgba(236, 236, 240, 0.82);
+  --bg-group: #ffffff;
+  --bg-control: #ffffff;
+  --bg-hover: rgba(0, 0, 0, 0.045);
+  --bg-selected: rgba(0, 0, 0, 0.075);
+  --bg-field: rgba(0, 0, 0, 0.035);
+  --text: #1d1d1f;
+  --text-secondary: #6b6b72;
+  --text-tertiary: #9a9aa1;
+  --separator: rgba(0, 0, 0, 0.1);
+  --separator-strong: rgba(0, 0, 0, 0.16);
+  --accent: #2b62c9;
+  --accent-hover: #2456b3;
+  --accent-text: #ffffff;
+  --accent-soft: rgba(43, 98, 201, 0.1);
+  --danger: #c4342b;
+  --danger-soft: rgba(196, 52, 43, 0.08);
+  --ok: #2e8a4e;
+  --warn: #b7791f;
+  --focus: rgba(43, 98, 201, 0.45);
+
+  --radius: 6px;
+  --radius-group: 10px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 24px;
+  --space-5: 32px;
+  --space-6: 40px;
+
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --text-body: 14px;
+  --text-small: 13px;
+  --text-title: 22px;
+  --text-heading: 15px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e20;
+    --bg-sidebar: rgba(40, 40, 44, 0.86);
+    --bg-group: #2a2a2d;
+    --bg-control: #3a3a3e;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-selected: rgba(255, 255, 255, 0.1);
+    --bg-field: rgba(255, 255, 255, 0.06);
+    --text: #ececef;
+    --text-secondary: #a1a1a8;
+    --text-tertiary: #75757c;
+    --separator: rgba(255, 255, 255, 0.09);
+    --separator-strong: rgba(255, 255, 255, 0.16);
+    --accent: #5b8def;
+    --accent-hover: #6f9bf2;
+    --accent-text: #ffffff;
+    --accent-soft: rgba(91, 141, 239, 0.16);
+    --danger: #f0675d;
+    --danger-soft: rgba(240, 103, 93, 0.12);
+    --ok: #4cbf72;
+    --warn: #e0a548;
+    --focus: rgba(91, 141, 239, 0.55);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--text-body);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+#app {
+  height: 100%;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Grouped list, as in System Settings: a rounded group with inset hairlines between rows. */
+.group {
+  background: var(--bg-group);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-group);
+  overflow: hidden;
+}
+
+.group > .row {
+  position: relative;
+}
+
+.group > .row + .row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--row-inset, 16px);
+  right: 0;
+  height: 1px;
+  background: var(--separator);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-3);
+}
+
+.section-title {
+  margin: 0 0 var(--space-2) var(--space-1);
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
