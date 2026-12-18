@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/proto", "crates/host", "crates/member", "crates/mcp", "crates/runner", "crates/cli", "crates/appcore"]
+# The Tauri shell builds on its own (R2): it needs the built frontend at compile time.
+exclude = ["app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
