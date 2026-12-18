@@ -1213,6 +1213,26 @@ impl Store {
         self.item_position(ws, &last.after_item)
     }
 
+    /// Position of the last item that ended `done` (its commit is the newest of the workspace).
+    pub(crate) fn last_done_position(&self, ws: &WorkspaceId) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(position) FROM workspace_items WHERE workspace_id = ?1 AND end_reason = 'done'",
+            [ws.as_str()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Raises the `seq` of every open or finishing workspace (host start: presence was lost).
+    pub(crate) fn bump_open_workspaces(&mut self) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE workspaces SET seq = seq + 1 WHERE state IN ('open', 'finishing')",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+
     /// Stores the report, moves `head_commit` and records the item's commit.
     pub(crate) fn ws_report_changes(
         &mut self,
@@ -1881,6 +1901,13 @@ pub(crate) async fn ws_finish(
         }
         if store.ws_running(&id).map_err(internal)?.is_some() {
             return Err(fail(StatusCode::CONFLICT, "item_running"));
+        }
+        // The last done item's commit reaches `head` only with its change report: finishing
+        // before it would leave that commit out of the PR.
+        let done = store.last_done_position(&id).map_err(internal)?;
+        let reported = store.last_reported_position(&id).map_err(internal)?;
+        if done.is_some_and(|d| reported.is_none_or(|r| r < d)) {
+            return Err(fail(StatusCode::CONFLICT, "changes_pending"));
         }
         store.ws_finish(&row, state.now()).map_err(internal)?;
     }

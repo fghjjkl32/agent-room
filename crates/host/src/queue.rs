@@ -244,8 +244,8 @@ impl Store {
     }
 
     /// Puts every claim whose lease ran out back in the queue and returns those tasks. A
-    /// workspace item loses its `started_at`, gets a notice in the shared conversation and a
-    /// `seq` bump; it keeps its position, so it is the front again.
+    /// workspace item loses its `started_at` and its open questions, gets a notice in the shared
+    /// conversation and a `seq` bump; it keeps its position, so it is the front again.
     pub fn requeue_expired(&mut self, now: i64) -> Result<Vec<TaskId>> {
         let tx = self.conn.transaction()?;
         let rows: Vec<(String, Option<String>)> = {
@@ -260,6 +260,9 @@ impl Store {
             if let Some(ws) = ws {
                 let (ws, task) = (WorkspaceId(ws.clone()), TaskId(id.clone()));
                 tx.execute("UPDATE workspace_items SET started_at = NULL WHERE task_id = ?1", [id])?;
+                // The run that asked is gone: its open questions are closed so the rerun does not
+                // start in `waiting_answer` and a late answer cannot reach the new run's thread.
+                tx.execute("UPDATE workspace_messages SET answered = 1 WHERE item_id = ?1 AND kind = 'question' AND answered = 0", [id])?;
                 append_ws_message(&tx, &ws, None, WsMsgKind::System, Some(&task), None, None, REQUEUE_NOTICE, now)?;
                 bump_seq(&tx, &ws)?;
             }

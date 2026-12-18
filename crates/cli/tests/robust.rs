@@ -19,8 +19,16 @@ fn fake_agent() -> PathBuf {
 }
 
 async fn start(dir: &Path, port: u16) -> HostHandle {
+    start_with(dir, port, None).await
+}
+
+/// [`start`] with an injected clock (`None` = the real one).
+async fn start_with(dir: &Path, port: u16, clock: Option<Arc<dyn host::Clock>>) -> HostHandle {
     let mut cfg = HostConfig::new(dir.to_path_buf(), format!("127.0.0.1:{port}").parse().unwrap(), ROOM.into());
     cfg.advertise_addr = Some("127.0.0.1".parse().unwrap());
+    if let Some(c) = clock {
+        cfg.clock = c;
+    }
     start_host(cfg).await.unwrap()
 }
 
@@ -418,12 +426,17 @@ struct WsRoom {
 
 impl WsRoom {
     async fn new() -> WsRoom {
+        WsRoom::with_clock(None).await
+    }
+
+    /// [`WsRoom::new`] on a host with the given clock (`None` = the real one).
+    async fn with_clock(clock: Option<Arc<dyn host::Clock>>) -> WsRoom {
         let host_dir = tempfile::tempdir().unwrap();
         let app_home = tempfile::tempdir().unwrap();
         let design_home = tempfile::tempdir().unwrap();
         let web_home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let h = start(host_dir.path(), 0).await;
+        let h = start_with(host_dir.path(), 0, clock).await;
         let web_tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
         let web = join(&h, web_home.path(), "web", web_tokens.clone()).await;
         let app = join(&h, app_home.path(), "app", Arc::new(MemoryTokenStore::default())).await;
@@ -451,7 +464,9 @@ impl WsRoom {
         o.download_dir = Some(self.web_home.path().join("downloads"));
         let lines = self.lines.clone();
         o.output = Arc::new(move |l: &str| lines.lock().unwrap().push(l.to_string()));
-        o.timing = ServeTiming { rescan_every: Duration::from_millis(500), ..ServeTiming::default() };
+        // Quick reconnects: some tests restart the host under a running serve.
+        let events = member::EventOptions { initial_backoff: Duration::from_millis(50), max_backoff: Duration::from_millis(200), ..member::EventOptions::default() };
+        o.timing = ServeTiming { rescan_every: Duration::from_millis(500), events, ..ServeTiming::default() };
         let served = serve(o).await.unwrap();
         // Events reach serve only once its event connection is open.
         let me = self.web.member_id().clone();
@@ -471,7 +486,8 @@ impl WsRoom {
     }
 
     async fn wait_snap(&self, what: &str, ws: &WorkspaceId, f: impl Fn(&WorkspaceSnapshot) -> bool) -> WorkspaceSnapshot {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        // Long enough for a rerun of a `SLEEP` item (30 s) after a restart.
+        let deadline = Instant::now() + Duration::from_secs(90);
         loop {
             let s = self.app.workspace(ws).await.unwrap();
             if f(&s) {
@@ -664,6 +680,100 @@ async fn serve_reports_missing_changes_after_restart() {
     assert_eq!(s.changes.as_ref().map(|c| c.commits.len()), Some(2), "{:#?}", s.changes);
     let held = r.lines.lock().unwrap().iter().filter(|l| l.contains("변경 내용을 방 서버에 알리지 못했습니다")).count();
     assert_eq!(held, 1, "said once per hold: {:#?}", r.lines.lock().unwrap());
+
+    served.shutdown().await;
+    r.h.shutdown().await;
+}
+
+/// Commits on the workspace branch after `base` that touch `file`.
+fn commits_touching(repo: &Path, ws: &WorkspaceId, base: &str, file: &str) -> usize {
+    git(repo, &["log", "--format=%H", &format!("{base}..agent-room/ws-{ws}"), "--", file]).lines().count()
+}
+
+/// The owner's serve dies while an item runs (its AI already wrote `r.txt`, uncommitted). The
+/// lease runs out: the item goes back to the front with the requeue notice. The next serve runs
+/// it again from `head`, and its commit lands once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_serve_restart_reruns_item_once() {
+    let clock = Arc::new(host::ManualClock::starting_now());
+    let r = WsRoom::with_clock(Some(clock.clone() as Arc<dyn host::Clock>)).await;
+    let served = r.serve().await;
+    let ws = r.create().await;
+    let item = r.app.workspace_request(&ws, "다시 실행\nSLEEP\nTOUCH r.txt").await.unwrap();
+    r.wait_snap("item runs", &ws, |s| s.current.as_ref().is_some_and(|i| i.id == item.id)).await;
+    let wt = r.ws_dir(&ws).join("wt");
+    wait_until("the AI wrote r.txt", &r.lines, || {
+        let there = wt.join("r.txt").exists();
+        async move { there }
+    })
+    .await;
+    served.shutdown().await;
+
+    clock.advance(host::LEASE_MS + 1);
+    assert_eq!(r.h.sweep_now().unwrap(), 1);
+    let s = r.app.workspace(&ws).await.unwrap();
+    assert!(s.current.is_none(), "{s:#?}");
+    assert_eq!(s.queue.first().map(|i| &i.id), Some(&item.id), "{s:#?}");
+    assert_eq!(s.phase, WorkspacePhase::Queued);
+    let notice = "주인의 PC 연결이 끊겨 작업을 다시 기다립니다.";
+    assert!(s.conversation.iter().any(|m| m.kind == WsMsgKind::System && m.body == notice), "{s:#?}");
+
+    let served = r.serve().await;
+    let s = r.wait_snap("item done again and reported", &ws, |s| reported(s, 1)).await;
+    assert_eq!(s.history.iter().filter(|i| i.id == item.id).count(), 1);
+    assert_eq!(s.history[0].state, ItemState::Done, "{s:#?}");
+    let base = s.base_commit.clone().unwrap();
+    assert_eq!(commits_touching(&r.repo, &ws, &base, "r.txt"), 1);
+    assert_eq!(s.changes.as_ref().map(|c| c.commits.len()), Some(1), "{:#?}", s.changes);
+    assert_eq!(s.conversation.iter().filter(|m| m.body == notice).count(), 1, "{s:#?}");
+
+    served.shutdown().await;
+    r.h.shutdown().await;
+}
+
+/// The host stops while an item runs and comes back on the same data folder after the lease ran
+/// out (its clock is past it). `seq` does not go back, the item runs once more and lands once,
+/// and the owner and a participant read the same snapshot bytes at the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn host_restart_mid_item_keeps_seq_and_reruns() {
+    let r = WsRoom::new().await;
+    let served = r.serve().await;
+    let ws = r.create().await;
+    let item = r.app.workspace_request(&ws, "방장 재시작\nSLEEP\nTOUCH h.txt").await.unwrap();
+    let before = r.wait_snap("item runs", &ws, |s| s.current.as_ref().is_some_and(|i| i.id == item.id)).await.seq;
+
+    let port = r.h.addr.port();
+    let WsRoom { h, web, app, design, web_home, work, repo, web_tokens, api, mock, lines, _dirs } = r;
+    h.shutdown().await;
+    let clock = Arc::new(host::ManualClock::new(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 + host::LEASE_MS + 1,
+    ));
+    let h = start_with(_dirs[0].path(), port, Some(clock as Arc<dyn host::Clock>)).await;
+    let r = WsRoom { h, web, app, design, web_home, work, repo, web_tokens, api, mock, lines, _dirs };
+
+    let s = r.app.workspace(&ws).await.unwrap();
+    assert!(s.seq > before, "seq went from {before} to {}", s.seq);
+    let s = r.wait_snap("item done again and reported", &ws, |s| reported(s, 1)).await;
+    assert!(s.seq > before);
+    assert_eq!(s.history.len(), 1, "{s:#?}");
+    assert_eq!(s.history[0].state, ItemState::Done, "{s:#?}");
+    let base = s.base_commit.clone().unwrap();
+    assert_eq!(commits_touching(&r.repo, &ws, &base, "h.txt"), 1);
+    // It ran again (the restarted host took it back), not on the old lease.
+    assert_eq!(s.conversation.iter().filter(|m| m.body == "주인의 PC 연결이 끊겨 작업을 다시 기다립니다.").count(), 1, "{s:#?}");
+    assert_eq!(s.changes.as_ref().map(|c| c.commits.len()), Some(1), "{:#?}", s.changes);
+
+    // Same bytes for the owner and a participant (read until no write lands in between).
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (owner, app) = (r.web.workspace_raw(&ws).await.unwrap(), r.app.workspace_raw(&ws).await.unwrap());
+        let seq = |b: &[u8]| serde_json::from_slice::<WorkspaceSnapshot>(b).unwrap().seq;
+        if seq(&owner) == seq(&app) {
+            assert_eq!(owner, app);
+            break;
+        }
+        assert!(Instant::now() < deadline, "seq kept moving");
+    }
 
     served.shutdown().await;
     r.h.shutdown().await;

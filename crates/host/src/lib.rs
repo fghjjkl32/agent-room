@@ -265,6 +265,9 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
 
     // Claims left over from a previous run are requeued before anyone can see them as held.
     queue::sweep(&state)?;
+    // Presence is not stored: the snapshot of an open workspace now differs from the one cached
+    // for the same `seq` before the restart, so every open workspace gets a new `seq`.
+    state.store.lock().unwrap().bump_open_workspaces()?;
 
     let control = Handle::new();
     let server = axum_server::from_tcp_rustls(listener, RustlsConfig::from_config(Arc::new(tls_cfg)))?

@@ -62,6 +62,7 @@ fn api_message(code: &str) -> String {
         "stale_report" => "이미 더 새로운 변경 내용이 보고되었습니다.".into(),
         "item_running" => "요청이 실행 중입니다. 끝난 뒤 다시 시도해 주세요.".into(),
         "not_finishing" => "마무리 중인 작업 공간이 아닙니다.".into(),
+        "changes_pending" => "마지막 요청의 변경 내용을 아직 받는 중입니다. 잠시 뒤 다시 마무리해 주세요.".into(),
         "not_workspace_agent" => "이 작업 공간의 에이전트가 아니어서 요청을 가져갈 수 없습니다.".into(),
         "not_your_turn" => "아직 이 요청의 차례가 아닙니다. 앞의 요청이 끝날 때까지 기다려 주세요.".into(),
         "unknown_task" => "찾을 수 없는 작업입니다.".into(),
@@ -108,7 +109,7 @@ mod tests {
         "cannot_remove_owner", "owner_cannot_leave", "base_already_set", "stale_report",
         "item_running", "not_finishing", "not_workspace_agent", "not_your_turn", "unknown_task",
         "unknown_artifact", "unknown_workspace", "stale_lease", "bad_finished", "bad_changes",
-        "task_finished",
+        "task_finished", "changes_pending",
     ];
 
     #[test]

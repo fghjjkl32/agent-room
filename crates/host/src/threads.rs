@@ -190,7 +190,10 @@ impl Store {
 
     /// Resets the cap window of a paused thread and restores its pre-pause state. A restored
     /// claim gets a fresh lease window, since the claimer may have been blocked meanwhile.
-    pub(crate) fn resume_thread(&mut self, task: &TaskId, lease_ms: i64, now: i64) -> Result<Option<(TaskState, Message)>> {
+    /// The task's restored state, the note and, for a shared-workspace item, its workspace (whose
+    /// `seq` went up in the same transaction).
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn resume_thread(&mut self, task: &TaskId, lease_ms: i64, now: i64) -> Result<Option<(TaskState, Message, Option<WorkspaceId>)>> {
         let tx = self.conn.transaction()?;
         let from: Option<(String, Option<String>)> = {
             let mut stmt = tx.prepare("SELECT state, paused_from FROM tasks WHERE id = ?1")?;
@@ -208,9 +211,14 @@ impl Store {
         )?;
         let note = insert_message(&tx, task, &AgentId(HOST_AUTHOR.into()), MsgKind::System, "방장이 대화를 재개했습니다.", false, None, now)?;
         Store::audit(&tx, "owner", "thread_resumed", task.as_str(), now)?;
+        let ws: Option<String> = tx.query_row("SELECT workspace_id FROM tasks WHERE id = ?1", [task.as_str()], |r| r.get(0))?;
+        let ws = ws.map(WorkspaceId);
+        if let Some(ws) = &ws {
+            crate::workspaces::bump_seq(&tx, ws)?;
+        }
         tx.commit()?;
         let state = if back == "claimed" { TaskState::Claimed } else { TaskState::Queued };
-        Ok(Some((state, note)))
+        Ok(Some((state, note, ws)))
     }
 
     pub(crate) fn messages_after(&self, task: &TaskId, after: Option<&MessageId>) -> Result<Option<Vec<Message>>> {
@@ -302,9 +310,12 @@ pub(crate) fn announce_paused(state: &HostState, notice: &Message) -> Result<()>
 /// Owner API: lets a paused thread continue.
 pub(crate) fn resume(state: &HostState, task: &TaskId) -> Result<()> {
     let out = state.store.lock().unwrap().resume_thread(task, crate::queue::LEASE_MS, state.now())?;
-    let Some((restored, note)) = out else { bail!("task {task} is not paused") };
+    let Some((restored, note, ws)) = out else { bail!("task {task} is not paused") };
     announce_message(state, &note)?;
     state.publish(audience_for_task(state, task)?, Event::TaskStateChanged { task_id: task.clone(), state: restored });
+    if let Some(ws) = &ws {
+        crate::workspaces::publish_changed(state, ws)?;
+    }
     Ok(())
 }
 

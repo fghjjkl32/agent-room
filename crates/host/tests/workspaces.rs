@@ -711,6 +711,13 @@ async fn finish_flow() {
         .status(),
         200
     );
+    // The done item's change report has not arrived yet.
+    assert_eq!(
+        err(post(&fx, owner, &finish_path, json!({})).await).await,
+        (409, "changes_pending".into())
+    );
+    ok(post(&fx, owner, &format!("/v1/workspaces/{id}/base"), json!({"base_commit": "b0"})).await).await;
+    ok(send(&fx, reqwest::Method::PUT, owner, &format!("/v1/workspaces/{id}/changes"), Some(json!({"changes": changes("c1", &item.id)}))).await).await;
     let left = request(&fx, a, &id, "남은 요청").await;
     assert_eq!(
         err(post(&fx, owner, &finished_path, json!({"pr_url": "x"})).await).await,
@@ -932,8 +939,11 @@ async fn file_store_reopens_with_seq() {
     assert_eq!(r.status(), 200);
     let after = r.bytes().await.unwrap().to_vec();
     let s: WorkspaceSnapshot = serde_json::from_slice(&after).unwrap();
-    assert_eq!(s.seq, 3);
-    assert_eq!(after, before);
+    // The start raises `seq` once (presence is not stored); the rest is read back unchanged.
+    assert_eq!(s.seq, 4);
+    let mut before: WorkspaceSnapshot = serde_json::from_slice(&before).unwrap();
+    before.seq = 4;
+    assert_eq!(after, serde_json::to_vec(&before).unwrap());
 }
 
 #[tokio::test]
@@ -1406,4 +1416,113 @@ async fn presence_bumps_seq() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let s = snap(&fx, &fx.owner.token, &id).await;
     assert_eq!((s.seq, online(&s)), (s0 + 2, false));
+}
+
+/// An item whose lease ran out while its question was open goes back to the queue with the
+/// question closed: the rerun starts in `running`, not `waiting_answer`, and nobody can answer
+/// the old question into the rerun's thread.
+#[tokio::test]
+async fn requeue_closes_open_questions() {
+    let clock = std::sync::Arc::new(host::ManualClock::starting_now());
+    let fx = ws_setup_with_clock(1, Some(clock.clone() as std::sync::Arc<dyn host::Clock>)).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let item = request(&fx, a, &id, "질문하는 일").await;
+    start_item(&fx, &item.id).await;
+    let q = ask(&fx, &id, &item.id, "어느 색으로 할까요?").await;
+    assert_eq!(snap(&fx, &a.token, &id).await.phase, WorkspacePhase::WaitingAnswer);
+    clock.advance(host::LEASE_MS + 1);
+    assert_eq!(fx.host.sweep_now().unwrap(), 1);
+    let s = snap(&fx, &a.token, &id).await;
+    let old = s.conversation.iter().find(|m| m.id == q).unwrap();
+    assert!(old.answered, "the old question is closed: {old:?}");
+    start_item(&fx, &item.id).await;
+    assert_eq!(snap(&fx, &a.token, &id).await.phase, WorkspacePhase::Running);
+    let late = ws_post(&fx, a, &id, json!({"body": "파랑", "reply_to": q})).await;
+    assert_eq!(err(late).await, (409, "already_answered".into()));
+}
+
+/// Online flags are not stored: after a host restart the same `seq` would map to other bytes, so
+/// the host raises the `seq` of every open workspace when it starts.
+#[tokio::test]
+async fn restart_bumps_seq_of_open_workspaces() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let closed = {
+        let mut owner_ws = ws_connect(&fx.host, &fx.owner.token).await.unwrap();
+        drain(&mut owner_ws, std::time::Duration::from_millis(300)).await;
+        snap(&fx, &a.token, &id).await
+    };
+    assert!(closed.owner.online);
+    let WsFixture { host, dir, participants, .. } = fx;
+    host.shutdown().await;
+    // What a crash leaves: the last stored `seq` (the clean shutdown above may have bumped it).
+    let stored: i64 = rusqlite::Connection::open(dir.path().join("host.db"))
+        .unwrap()
+        .query_row("SELECT seq FROM workspaces WHERE id = ?1", [id.as_str()], |r| r.get(0))
+        .unwrap();
+    assert!(stored as u64 >= closed.seq);
+    let host = start(dir.path()).await;
+    let c = pinned_client(host.fingerprint);
+    let r = c.get(url(&host, &format!("/v1/workspaces/{id}"))).bearer_auth(&participants[0].token).send().await.unwrap();
+    let s: WorkspaceSnapshot = r.json().await.unwrap();
+    assert!(!s.owner.online);
+    assert!(s.seq > stored as u64, "{} after restart vs {stored} stored", s.seq);
+}
+
+/// Resuming a paused workspace item is a write to the snapshot's sources: `seq` goes up and the
+/// participants hear `workspace_changed`.
+#[tokio::test]
+async fn resume_bumps_seq_and_publishes() {
+    let mut fx = ws_setup(1).await;
+    fx.host.shutdown().await;
+    fx.host = start_configured(fx.dir.path(), |cfg| cfg.thread_cap = 2).await;
+    fx.c = pinned_client(fx.host.fingerprint);
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let item = request(&fx, a, &id, "질문 많은 일").await;
+    start_item(&fx, &item.id).await;
+    let q1 = ask(&fx, &id, &item.id, "첫 질문").await;
+    ok(ws_post(&fx, a, &id, json!({"body": "첫 답", "reply_to": q1})).await).await;
+    let before = snap(&fx, &a.token, &id).await.seq;
+    let mut a_ws = ws_connect(&fx.host, &a.token).await.unwrap();
+    drain(&mut a_ws, std::time::Duration::from_millis(300)).await;
+    let before = before.max(snap(&fx, &a.token, &id).await.seq);
+    fx.host.resume_thread(&item.id).unwrap();
+    let events = drain(&mut a_ws, std::time::Duration::from_millis(500)).await;
+    let after = snap(&fx, &a.token, &id).await.seq;
+    assert_eq!(after, before + 1);
+    assert!(
+        events.iter().any(|e| matches!(e, proto::Event::WorkspaceChanged { workspace_id, seq } if *workspace_id == id && *seq == after)),
+        "{events:?}"
+    );
+}
+
+/// The owner cannot start finishing before the change report of the last done item arrived:
+/// that item's commit would miss the PR (`409 changes_pending`).
+#[tokio::test]
+async fn finish_waits_for_last_report() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let owner = &fx.owner.token;
+    let finish_path = format!("/v1/workspaces/{id}/finish");
+    let one = request(&fx, a, &id, "하나").await;
+    let lease = start_item(&fx, &one.id).await;
+    finish_item(&fx, &one.id, &lease, TaskState::Done, "완료").await;
+    ok(post(&fx, owner, &format!("/v1/workspaces/{id}/base"), json!({"base_commit": "b0"})).await).await;
+    ok(send(&fx, reqwest::Method::PUT, owner, &format!("/v1/workspaces/{id}/changes"), Some(json!({"changes": changes("c1", &one.id)}))).await).await;
+    let two = request(&fx, a, &id, "둘").await;
+    let lease = start_item(&fx, &two.id).await;
+    finish_item(&fx, &two.id, &lease, TaskState::Done, "완료").await;
+    // A failed item after it does not need a report.
+    let three = request(&fx, a, &id, "셋").await;
+    let lease = start_item(&fx, &three.id).await;
+    finish_item(&fx, &three.id, &lease, TaskState::Failed, "실패").await;
+    assert_eq!(err(post(&fx, owner, &finish_path, json!({})).await).await, (409, "changes_pending".into()));
+    assert_eq!(snap(&fx, owner, &id).await.state, WorkspaceState::Open);
+    ok(send(&fx, reqwest::Method::PUT, owner, &format!("/v1/workspaces/{id}/changes"), Some(json!({"changes": changes("c2", &two.id)}))).await).await;
+    ok(post(&fx, owner, &finish_path, json!({})).await).await;
+    assert_eq!(snap(&fx, owner, &id).await.state, WorkspaceState::Finishing);
 }

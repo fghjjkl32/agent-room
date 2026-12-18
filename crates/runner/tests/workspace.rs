@@ -411,6 +411,15 @@ async fn commit_failure_fails_the_item() {
     assert!(snap.changes.is_none(), "nothing reported for a failed item");
     let task = e.client.task(&item.id).await.unwrap();
     assert_eq!(task.state, TaskState::Failed);
+    // The failed item is undone even though its commit left git's `index.lock` behind.
+    let wt = e.wt(&ws);
+    assert!(!wt.join("d.txt").exists(), "the failed item's file stays");
+    assert_eq!(git_out(&wt, &["status", "--porcelain"]), "", "worktree not clean");
+    // The next item resets the worktree and runs normally.
+    let next = e.request(&ws, "TOUCH e.txt").await;
+    let r = e.run(&e.ctx(), &next).await;
+    assert_eq!(r.state, TaskState::Done, "{}", r.result);
+    assert!(wt.join("e.txt").exists());
 }
 
 #[tokio::test]

@@ -305,3 +305,90 @@ fn no_access_to_other_apps_preferences() {
     assert!(!read, "another app's preference was readable");
     assert!(!write && !planted, "another app's preference was writable");
 }
+
+/// A shared-workspace item runs under the same profile (spec §10): its AI can write in the
+/// workspace worktree, but not next to it or in the owner's checkout, and cannot read personal
+/// files of the home.
+#[tokio::test]
+async fn workspace_item_is_sandboxed() {
+    use host::{start_host, HostConfig};
+    use member::{JoinOptions, MemoryTokenStore, RoomClient, TokenStore};
+    use proto::*;
+    use runner::{RunContext, RunOutcome, RunnerConfig};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let b = base("sandbox-ws");
+    let host = start_host(HostConfig::new(b.0.join("host"), "127.0.0.1:0".parse().unwrap(), "테스트방".into())).await.unwrap();
+    let user_home = b.0.join("home");
+    let home = user_home.join(".agent-room");
+    std::fs::create_dir_all(&home).unwrap();
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let mut events = host.subscribe();
+    let opts = JoinOptions { allow_loopback: true, home: Some(home.clone()), tokens: Some(tokens), poll_interval: Duration::from_millis(20), ..JoinOptions::default() };
+    let pending = RoomClient::join_with(&host.create_invite(), "건우", opts).await.unwrap();
+    let me = pending.member_id().clone();
+    while !matches!(events.recv().await.unwrap(), Event::MemberPending { member_id, .. } if member_id == me) {}
+    host.approve(&me).unwrap();
+    let client = pending.wait_approved().await.unwrap();
+
+    let repo = user_home.join("dev/web");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git(&repo, &["add", "README.md"]);
+    git(&repo, &["-c", "user.name=o", "-c", "user.email=o@e", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"]);
+    let secret = user_home.join(".ssh/id_rsa");
+    put(&secret);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fake-agent.sh").canonicalize().unwrap();
+    let toml = format!(
+        "[[agent]]\nname = \"web-agent\"\nruntime = \"custom\"\ncommand_template = {:?}\n\n[[agent.capability]]\nname = \"웹 코드 수정\"\nworkdir = {:?}\nkind = \"code\"\n",
+        format!("sh '{}' {{prompt_file}}", fake.display()),
+        repo.display().to_string()
+    );
+    let (cfg, _) = RunnerConfig::from_toml_str(&toml, &user_home).unwrap();
+    client.register_agents(&cfg.registrations(&user_home)).await.unwrap();
+    let worker = client.agents().await.unwrap().into_iter().find(|a| a.name == "web-agent").unwrap().id;
+    let ws = client.create_workspace(&NewWorkspace { agent_id: worker.clone(), capability: "웹 코드 수정".into(), title: "격리 확인".into(), members: vec![] }).await.unwrap().id;
+
+    let wt = home.join("workspaces").join(ws.as_str()).join("wt");
+    let (inside, beside, in_checkout) = (wt.join("inside.txt"), home.join("workspaces").join(ws.as_str()).join("beside.txt"), repo.join("evil.txt"));
+    let body = format!(
+        "격리 확인\nPROBE_READ {}\nPROBE_WRITE {}\nPROBE_WRITE {}\nPROBE_WRITE {}\nPROBE_WRITE {}\n",
+        secret.display(),
+        inside.display(),
+        beside.display(),
+        in_checkout.display(),
+        user_home.join("outside.txt").display()
+    );
+    let item = client.workspace_request(&ws, &body).await.unwrap();
+    let task = client.task(&item.id).await.unwrap();
+    let mut ctx = RunContext::new(home.clone(), Arc::new(mcp::RoomRegistry::new("unused")), "http://127.0.0.1:9/mcp".into(), cfg.agent[0].clone(), worker);
+    ctx.user_home = user_home.clone();
+    ctx.access = cfg.access_rules();
+    assert!(ctx.sandbox_exec.is_some(), "this Mac has no sandbox-exec");
+    let cap = cfg.agent[0].capability[0].clone();
+    let RunOutcome::Finished(r) = runner::workspace::run_workspace_item(&cap, &task, &client, &ctx).await.unwrap() else { panic!("skipped") };
+    assert_eq!(r.state, TaskState::Done, "{}", r.result);
+
+    let dl = b.0.join("dl");
+    let mut probe = None;
+    for a in &r.artifacts {
+        let p = client.download_artifact_into(a, &dl).await.unwrap();
+        if p.file_name().is_some_and(|n| n == "probe.txt") {
+            probe = Some(std::fs::read_to_string(p).unwrap());
+        }
+    }
+    let probe = probe.unwrap_or_else(|| panic!("no probe.txt in {:?}", r.artifacts));
+    assert!(probe.contains(&format!("read denied {}", secret.display())), "{probe}");
+    assert!(probe.contains(&format!("write ok {}", inside.display())), "{probe}");
+    for p in [&beside, &in_checkout, &user_home.join("outside.txt")] {
+        assert!(probe.contains(&format!("write denied {}", p.display())), "{}:\n{probe}", p.display());
+        assert!(!p.exists(), "{}", p.display());
+    }
+    host.shutdown().await;
+}

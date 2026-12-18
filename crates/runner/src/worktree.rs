@@ -164,9 +164,37 @@ pub fn open_workspace(source: &Path, home: &Path, id: &WorkspaceId, base: Option
 /// `node_modules`; no `-x`), are kept.
 pub fn reset_to(wt: &Worktree, commit: &str) -> Result<()> {
     check_commit(commit)?;
+    remove_stale_index_lock(wt)?;
     wt.git(&["reset", "--hard", "--quiet", commit])?;
     wt.git(&["clean", "-fd", "-q", "-e", crate::prompt::IN_DIR, "-e", crate::prompt::OUT_DIR])?;
     Ok(())
+}
+
+/// Removes the worktree's `index.lock` when no process holds it open: a commit that failed (or an
+/// AI run that was killed mid-`git add`) leaves it behind, and every later `reset`/`commit` in this
+/// worktree would fail. A running git keeps the lock file open until it is done with it, so a
+/// lock that `lsof` finds open is left alone (and the reset then fails as before).
+fn remove_stale_index_lock(wt: &Worktree) -> Result<()> {
+    let lock = wt.git_dir.join("index.lock");
+    if std::fs::symlink_metadata(&lock).is_err() {
+        return Ok(());
+    }
+    let lsof = if Path::new("/usr/sbin/lsof").exists() { "/usr/sbin/lsof" } else { "lsof" };
+    let held = Command::new(lsof)
+        .arg("--")
+        .arg(&lock)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    // lsof exits 0 when some process has the file open; without lsof nothing is decided.
+    if !matches!(held, Ok(s) if s.code() == Some(1)) {
+        return Ok(());
+    }
+    match std::fs::remove_file(&lock) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("{} 를 지우지 못했습니다", lock.display())),
+    }
 }
 
 /// Adds `agent-room-out/` and `agent-room-in/` (any depth) to the repo's `info/exclude` (shared by
@@ -516,5 +544,25 @@ mod tests {
         assert!(reset_to(&wt, "HEAD~1").is_err());
         assert!(reset_to(&wt, "--hard").is_err());
         reset_to(&wt, &wt.base).unwrap();
+    }
+
+    #[test]
+    fn reset_removes_only_a_stale_index_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_ok(&repo, &["init", "-q", "-b", "main"]);
+        git_ok(&repo, &["-c", "user.name=t", "-c", "user.email=t@e", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "i"]);
+        let wt = open_workspace(&repo, tmp.path(), &WorkspaceId("w3".into()), None).unwrap();
+        let lock = wt.git_dir.join("index.lock");
+        std::fs::write(wt.workdir.join("x.txt"), "x").unwrap();
+        // Held open (as a running git holds it): left alone, so the reset fails.
+        let held = std::fs::File::create(&lock).unwrap();
+        assert!(reset_to(&wt, &wt.base).is_err());
+        assert!(lock.exists());
+        drop(held);
+        // Nobody holds it: a leftover of a failed commit, removed before the reset.
+        reset_to(&wt, &wt.base).unwrap();
+        assert!(!lock.exists() && !wt.workdir.join("x.txt").exists());
     }
 }
