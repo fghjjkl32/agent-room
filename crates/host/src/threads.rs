@@ -347,6 +347,11 @@ pub(crate) async fn post_message(
         if m.from != task.from_agent && task.claimed_by.as_ref() != Some(&m.from) {
             return Err(ApiError(StatusCode::FORBIDDEN, "not_participant"));
         }
+        // A workspace item's questions are answered in the shared conversation, where the
+        // first answer closes them for everyone (spec §5.2); never straight into its thread.
+        if task.workspace_id.is_some() && m.kind == MsgKind::Answer {
+            return Err(ApiError(StatusCode::CONFLICT, "use_workspace"));
+        }
         store.post_message(&id, &m, state.thread_cap, state.now()).map_err(internal)?
     };
     match outcome {

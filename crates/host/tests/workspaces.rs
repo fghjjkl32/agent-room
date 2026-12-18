@@ -1548,3 +1548,27 @@ async fn ended_item_closes_open_questions() {
         assert_eq!(s.conversation.last().unwrap().kind, WsMsgKind::Result);
     }
 }
+
+/// The owner's own session (MCP `reply`, any thread post) cannot answer a workspace item's
+/// thread: answers go through the workspace conversation, where the first one closes the
+/// question for everyone (`409 use_workspace`). The running AI still asks and reports there.
+#[tokio::test]
+async fn thread_answer_on_workspace_item_refused() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let item = request(&fx, a, &id, "질문하는 일").await;
+    start_item(&fx, &item.id).await;
+    let q = ask(&fx, &id, &item.id, "어느 색으로 할까요?").await;
+    let post = |kind: MsgKind| {
+        let m = PostMessage { from: fx.agent_id.clone(), kind, body: "파랑".into(), needs_human: false, answered_by: None };
+        fx.c.post(url(&fx.host, &format!("/v1/tasks/{}/messages", item.id))).bearer_auth(&fx.owner.token).json(&m).send()
+    };
+    assert_eq!(err(post(MsgKind::Answer).await.unwrap()).await, (409, "use_workspace".into()));
+    let s = snap(&fx, &a.token, &id).await;
+    assert_eq!(s.phase, WorkspacePhase::WaitingAnswer);
+    assert!(!s.conversation.iter().find(|m| m.id == q).unwrap().answered);
+    ok(ws_post(&fx, a, &id, json!({"body": "파랑", "reply_to": q})).await).await;
+    // The AI's own posts in its thread still work.
+    assert_eq!(post(MsgKind::Question).await.unwrap().status(), 200);
+}

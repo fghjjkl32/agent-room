@@ -72,6 +72,7 @@ fn api_message(code: &str) -> String {
         "bad_finished" => "작업 공간 마무리 내용이 올바르지 않습니다.".into(),
         "bad_changes" => "변경 내용이 올바르지 않습니다.".into(),
         "task_finished" => "이미 끝난 작업이라 더 보낼 수 없습니다.".into(),
+        "use_workspace" => "공동 작업 공간 화면에서 답해 주세요.".into(),
         other => format!("방장이 요청을 거절했습니다 ({other})."),
     }
 }
@@ -109,7 +110,7 @@ mod tests {
         "cannot_remove_owner", "owner_cannot_leave", "base_already_set", "stale_report",
         "item_running", "not_finishing", "not_workspace_agent", "not_your_turn", "unknown_task",
         "unknown_artifact", "unknown_workspace", "stale_lease", "bad_finished", "bad_changes",
-        "task_finished", "changes_pending",
+        "task_finished", "changes_pending", "use_workspace",
     ];
 
     #[test]
