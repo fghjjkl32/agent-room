@@ -6,6 +6,7 @@ pub mod dto;
 pub mod error;
 pub mod hosted;
 pub mod join;
+pub mod serve_sup;
 
 pub use dto::*;
 pub use error::AppError;
