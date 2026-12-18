@@ -7,7 +7,8 @@ use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use mcp::{load_or_create_mcp_token, serve_mcp, McpHandle, RoomRegistry};
 use member::{load_saved_rooms, EventItem, EventOptions, FileTokenStore, IfaceAddr, KeychainTokenStore, RoomClient, TokenStore};
-use proto::{AgentId, AnsweredBy, Event, Message, MsgKind, TaskId, TaskState, TaskView, Target, WorklogEntry, WorklogKind};
+use proto::{AgentId, AnsweredBy, Event, Message, MsgKind, TaskId, TaskState, TaskView, Target, WorklogEntry, WorklogKind, WorkspaceId, WorkspacePhase, WorkspaceSnapshot, WorkspaceState};
+use runner::workspace::{discard_workspace, finish_workspace, run_workspace_item, REPORT_FAILED};
 use runner::{
     handle_event, run_task, AgentCfg, AnswerCfg, AnswerTracker, ApiBases, CapabilityCfg, CapabilityKind, CredsSource, HumanNeeded, PrPostRun, RunContext,
     RunOutcome, RunnerConfig, sweep_lending_dirs,
@@ -409,6 +410,7 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
             agent_ids: Mutex::default(),
             running: Mutex::default(),
             in_flight: Mutex::default(),
+            workspaces: Mutex::default(),
             registering: Mutex::default(),
             loops: Mutex::default(),
             stopped: AtomicBool::new(false),
@@ -432,7 +434,11 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
         } else {
             false
         };
-        if !registered {
+        if registered {
+            // Workspaces finished or closed while this PC was off.
+            let r = room.clone();
+            room.spawn(Box::pin(async move { r.sweep_workspaces().await }));
+        } else {
             room.clone().register_in_background();
         }
         if opts.timing.listen_events {
@@ -448,6 +454,31 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
 }
 
 type BoxFut = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// What `serve` tracks about shared workspaces.
+#[derive(Default)]
+struct WsState {
+    /// Heartbeat wake of the item running now, per workspace.
+    wakes: HashMap<WorkspaceId, Arc<tokio::sync::Notify>>,
+    /// Workspaces whose last change report failed: no item is taken until it is reported (a reset
+    /// to the host's older `head` would lose the item's commit). Holds what the report needs.
+    held: HashMap<WorkspaceId, (CapabilityCfg, TaskId)>,
+    /// Workspaces being looked at right now (one job each at a time). `true`: something changed
+    /// meanwhile, so look again when done.
+    busy: HashMap<WorkspaceId, bool>,
+    /// Workspaces another member owns: nothing to finish or clean here (the owner never changes).
+    not_mine: HashSet<WorkspaceId>,
+    /// Workspaces whose capability is off here and that were already reported as such (the
+    /// configuration does not change while serve runs).
+    told_off: HashSet<WorkspaceId>,
+}
+
+/// Result text the host gives an item the owner stopped.
+const OWNER_STOPPED: &str = "주인이 작업을 중단했습니다.";
+
+/// What a task needs to run here: the agent, its capability and id, and for a shared-workspace
+/// item the workspace it belongs to.
+type Picked = (AgentCfg, CapabilityCfg, AgentId, Option<WorkspaceId>);
 
 /// One connected room on this PC.
 struct Room {
@@ -470,6 +501,8 @@ struct Room {
     running: Mutex<HashMap<(String, String), u32>>,
     /// Tasks being looked at or run here, so a repeated announcement does not start a second run.
     in_flight: Mutex<HashSet<TaskId>>,
+    /// Shared workspaces this PC runs items of (spec §6.4).
+    workspaces: Mutex<WsState>,
     /// A background registration retry is running (only one at a time).
     registering: Mutex<bool>,
     /// The room's own loops (events, rescans), aborted when the room stops for good.
@@ -633,9 +666,15 @@ impl Room {
             }
         };
         for t in queued {
-            let Some((agent, cap, _)) = self.pick(&t) else { continue };
+            let Some((agent, cap, _, _)) = self.pick_task(&t).await else { continue };
             if self.has_free_slot(&agent, &cap) && !self.in_flight.lock().unwrap().contains(&t.id) {
                 self.spawn(self.clone().take_boxed(t.id));
+            }
+        }
+        // Shared-workspace items are not in the task list: look at the workspaces with a queue.
+        if let Ok(list) = self.client.workspaces().await {
+            for w in list.into_iter().filter(|w| w.phase == WorkspacePhase::Queued) {
+                self.spawn(self.clone().check_boxed(w.id));
             }
         }
     }
@@ -650,6 +689,7 @@ impl Room {
     /// connection was down (a missed question would otherwise wait for a person forever).
     async fn resync(self: Arc<Self>) {
         self.clone().rescan_queued().await;
+        self.sweep_workspaces().await;
         if self.answer.is_none() {
             return;
         }
@@ -690,8 +730,22 @@ impl Room {
                     me.register_or_retry().await;
                 }));
             }
-            // Handled when workspace support lands in serve.
-            Event::MemberPending { .. } | Event::WorkspaceChanged { .. } => {}
+            Event::WorkspaceChanged { workspace_id, .. } => {
+                // A stop sends no task event: wake the running item's heartbeat, whose next beat
+                // then answers `stale_lease` (spec R18).
+                let running = {
+                    let ws = self.workspaces.lock().unwrap();
+                    if let Some(wake) = ws.wakes.get(&workspace_id) {
+                        wake.notify_one();
+                    }
+                    ws.wakes.contains_key(&workspace_id)
+                };
+                // While an item runs, the workspace is looked at once that run ended.
+                if !running {
+                    self.spawn(self.clone().check_boxed(workspace_id));
+                }
+            }
+            Event::MemberPending { .. } => {}
         }
     }
 
@@ -730,6 +784,244 @@ impl Room {
         None
     }
 
+    fn run_ctx(&self, agent: AgentCfg, agent_id: AgentId) -> RunContext {
+        let mut ctx = RunContext::new(self.home.clone(), self.registry.clone(), self.mcp_url.clone(), agent, agent_id);
+        ctx.user_home = self.user_home.clone();
+        ctx.access = self.cfg.access_rules();
+        ctx.privacy = self.cfg.privacy.clone();
+        ctx
+    }
+
+    /// [`Room::pick`], and for a shared-workspace item the capability the workspace was made on
+    /// (spec §6.4). A workspace whose last change report failed takes no item.
+    async fn pick_task(&self, task: &TaskView) -> Option<Picked> {
+        let Some(ws) = &task.workspace_id else {
+            return self.pick(task).map(|(a, c, id)| (a, c, id, None));
+        };
+        if self.workspaces.lock().unwrap().held.contains_key(ws) {
+            return None;
+        }
+        let snap = self.client.workspace(ws).await.ok()?;
+        let (agent, cap, id) = self.workspace_cap(&snap)?;
+        if self.cfg.is_disabled(&agent.name, &cap.name) {
+            if self.workspaces.lock().unwrap().told_off.insert(ws.clone()) {
+                self.say(&format!("공동 작업 공간 '{}' 의 '{}' 이 꺼져 있어 요청을 가져오지 않았습니다.", snap.title, snap.capability));
+            }
+            return None;
+        }
+        Some((agent, cap, id, Some(ws.clone())))
+    }
+
+    /// This PC's agent and capability a workspace was made on (disabled or not), if it is ours.
+    fn workspace_cap(&self, snap: &WorkspaceSnapshot) -> Option<(AgentCfg, CapabilityCfg, AgentId)> {
+        let ids = self.agent_ids.lock().unwrap();
+        let agent = self.cfg.agent.iter().find(|a| ids.get(&a.name) == Some(&snap.agent_id))?;
+        let cap = agent.capability.iter().find(|c| c.name == snap.capability)?;
+        Some((agent.clone(), cap.clone(), snap.agent_id.clone()))
+    }
+
+    /// Runs one shared-workspace item (no `post_run`: the PR comes when the workspace finishes).
+    /// Returns whether a run happened, like [`Room::try_run`].
+    async fn run_item(self: &Arc<Self>, cap: &CapabilityCfg, task: &TaskView, mut ctx: RunContext, ws: WorkspaceId) -> bool {
+        let wake = Arc::new(tokio::sync::Notify::new());
+        ctx.heartbeat_wake = Some(wake.clone());
+        self.workspaces.lock().unwrap().wakes.insert(ws.clone(), wake);
+        let out = run_workspace_item(cap, task, &self.client, &ctx).await;
+        self.workspaces.lock().unwrap().wakes.remove(&ws);
+        let ran = match out {
+            Ok(RunOutcome::Finished(r)) if r.declined.is_some() => {
+                self.say(&format!("[개인 정보 요청 거절] 공동 작업 공간 항목 {} 은 PC 주인의 개인 정보를 요구해 AI 를 실행하지 않고 거절했습니다.", r.task_id));
+                false
+            }
+            Ok(RunOutcome::Finished(r)) => {
+                // The host's word: a stopped item's runner text is not what the others see.
+                let label = match self.client.task(&r.task_id).await {
+                    Ok(t) if t.result.as_deref() == Some(OWNER_STOPPED) => "주인이 중단함",
+                    Ok(t) => state_label(t.state),
+                    Err(_) => state_label(r.state),
+                };
+                self.say(&format!("공동 작업 공간 항목 {} 을 '{}' 로 처리했습니다: {label}", r.task_id, cap.name));
+                true
+            }
+            Ok(RunOutcome::Skipped { reason }) => {
+                self.say(&format!("공동 작업 공간 항목 {} 을 가져오지 않았습니다: {reason}", task.id));
+                false
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                if msg.starts_with(REPORT_FAILED) {
+                    let held = (cap.clone(), task.id.clone());
+                    self.workspaces.lock().unwrap().held.insert(ws.clone(), held);
+                    self.say(&format!("{msg} 이 공동 작업 공간의 다음 요청은 변경 내용을 알린 뒤에 가져옵니다."));
+                } else {
+                    self.say(&format!("공동 작업 공간 항목 {} 처리 중 오류: {msg}", task.id));
+                }
+                true
+            }
+        };
+        // A finish or close that came while the item ran is handled now.
+        self.spawn(self.clone().check_boxed(ws));
+        ran
+    }
+
+    /// On start and after a reconnect: my workspaces that were finished or closed while this PC
+    /// did not listen, finished ones whose worktree is left, and held change reports.
+    async fn sweep_workspaces(self: &Arc<Self>) {
+        let Ok(list) = self.client.workspaces().await else { return };
+        for w in list {
+            let leftover = self.home.join("workspaces").join(w.id.as_str()).exists();
+            let todo = match w.phase {
+                WorkspacePhase::Finishing => true,
+                WorkspacePhase::Closed | WorkspacePhase::Finished => leftover,
+                _ => self.workspaces.lock().unwrap().held.contains_key(&w.id),
+            };
+            if todo {
+                self.clone().check_workspace(w.id).await;
+            }
+        }
+    }
+
+    /// Looks at one workspace (spec §6.4): reports held changes, finishes it when it is mine and
+    /// `finishing`, removes its worktree and branch when `closed` (worktree only when `finished`).
+    /// One job per workspace at a time; a change seen meanwhile makes the job look again.
+    /// [`Room::check_workspace`] as a named future type (it and the rescan spawn each other).
+    fn check_boxed(self: Arc<Self>, ws: WorkspaceId) -> BoxFut {
+        Box::pin(async move { self.check_workspace(ws).await })
+    }
+
+    async fn check_workspace(self: Arc<Self>, ws: WorkspaceId) {
+        {
+            let mut st = self.workspaces.lock().unwrap();
+            if st.not_mine.contains(&ws) {
+                return;
+            }
+            if let Some(again) = st.busy.get_mut(&ws) {
+                *again = true;
+                return;
+            }
+            st.busy.insert(ws.clone(), false);
+        }
+        loop {
+            self.handle_workspace(&ws).await;
+            let mut st = self.workspaces.lock().unwrap();
+            if st.busy.get(&ws) == Some(&true) {
+                st.busy.insert(ws.clone(), false);
+                continue;
+            }
+            st.busy.remove(&ws);
+            return;
+        }
+    }
+
+    async fn handle_workspace(self: &Arc<Self>, ws: &WorkspaceId) {
+        let Ok(snap) = self.client.workspace(ws).await else { return };
+        if &snap.owner.member_id != self.client.member_id() {
+            self.workspaces.lock().unwrap().not_mine.insert(ws.clone());
+            return;
+        }
+        let held = self.workspaces.lock().unwrap().held.get(ws).cloned();
+        if held.is_some() && snap.state != WorkspaceState::Open {
+            // The host takes change reports only while the workspace is open.
+            self.workspaces.lock().unwrap().held.remove(ws);
+        } else if let Some(held) = held {
+            if !self.retry_report(&snap, held).await {
+                return;
+            }
+            // The next item can be taken now.
+            let me = self.clone();
+            self.spawn(Box::pin(async move { me.rescan_queued().await }));
+        }
+        if snap.state == WorkspaceState::Open {
+            // The host announces a workspace's front item only when it is requested or the queue
+            // moves without a run; after a run ends here, the next one is taken from the snapshot.
+            if snap.current.is_none() && !self.workspaces.lock().unwrap().held.contains_key(ws) {
+                if let Some(front) = snap.queue.first() {
+                    self.spawn(self.clone().take_boxed(front.id.clone()));
+                }
+            }
+            return;
+        }
+        let Some((agent, cap, agent_id)) = self.workspace_cap(&snap) else {
+            if snap.state == WorkspaceState::Finishing {
+                self.say(&format!("공동 작업 공간 '{}' 의 '{}' 이 이 PC 설정에 없어 마무리하지 못했습니다.", snap.title, snap.capability));
+            }
+            return;
+        };
+        match snap.state {
+            WorkspaceState::Finishing => {
+                self.say(&format!("공동 작업 공간 '{}' 을 마무리합니다.", snap.title));
+                let ctx = self.run_ctx(agent, agent_id);
+                match finish_workspace(&snap, &cap, &self.client, &ctx, &*self.creds, &self.api).await {
+                    Ok(()) => self.say(&format!("공동 작업 공간 '{}' 의 마무리 결과를 방 서버에 알렸습니다.", snap.title)),
+                    Err(e) => self.say(&format!("공동 작업 공간 '{}' 을 마무리하지 못했습니다: {e:#}", snap.title)),
+                }
+            }
+            WorkspaceState::Closed | WorkspaceState::Finished => {
+                let delete_branch = snap.state == WorkspaceState::Closed;
+                if !delete_branch && !self.home.join("workspaces").join(ws.as_str()).exists() {
+                    return;
+                }
+                let (home, source, id) = (self.home.clone(), cap.workdir.clone(), ws.clone());
+                let done = tokio::task::spawn_blocking(move || discard_workspace(&home, &source, &id, delete_branch)).await;
+                match done {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => self.say(&format!("공동 작업 공간 '{}' 의 작업 복사본을 정리하지 못했습니다: {e:#}", snap.title)),
+                    Err(e) => self.say(&format!("공동 작업 공간 '{}' 의 작업 복사본을 정리하지 못했습니다: {e}", snap.title)),
+                }
+            }
+            WorkspaceState::Open => {}
+        }
+    }
+
+    /// Reports the changes of a workspace whose last report failed (the same report
+    /// `run_workspace_item` makes after an item). Returns whether it is reported now.
+    async fn retry_report(&self, snap: &WorkspaceSnapshot, held: (CapabilityCfg, TaskId)) -> bool {
+        let (cap, item) = held;
+        let (source, home, id, base) = (cap.workdir.clone(), self.home.clone(), snap.id.clone(), snap.base_commit.clone());
+        let collected = tokio::task::spawn_blocking(move || -> Result<_> {
+            let wt = runner::worktree::open_workspace(&source, &home, &id, base.as_deref())?;
+            runner::worktree::verify(&wt)?;
+            let head = wt.git(&["rev-parse", "HEAD"])?;
+            Ok((head, runner::changes::collect(&wt)?))
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|r| r);
+        let (head, c) = match collected {
+            Ok(x) => x,
+            Err(e) => {
+                self.say(&format!("{REPORT_FAILED}: 변경 내용을 확인하지 못했습니다: {e:#}"));
+                return false;
+            }
+        };
+        let patch = match &c {
+            Some(c) => {
+                let (bytes, truncated) = runner::changes::patch_bytes(&c.patch);
+                match self.client.upload_artifact(Some(&item), &runner::changes::workspace_patch_file_name(&snap.id, &item), bytes).await {
+                    Ok(id) => runner::changes::PatchRef::Uploaded { id, truncated },
+                    Err(e) => runner::changes::PatchRef::Failed(runner::redact(&e.to_string())),
+                }
+            }
+            None => runner::changes::PatchRef::Failed(String::new()),
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        let mut report = runner::changes::to_workspace_changes(c.as_ref(), &head, &patch, &item, now);
+        if c.is_none() {
+            report.patch_error = None;
+        }
+        match self.client.workspace_report_changes(&snap.id, &report).await {
+            Ok(()) => {}
+            Err(e) if e.code() == Some("stale_report") => {}
+            Err(e) => {
+                self.say(&format!("{REPORT_FAILED}: {e}"));
+                return false;
+            }
+        }
+        self.workspaces.lock().unwrap().held.remove(&snap.id);
+        self.say(&format!("공동 작업 공간 '{}' 의 변경 내용을 알렸습니다. 다음 요청을 가져옵니다.", snap.title));
+        true
+    }
+
     fn take_boxed(self: Arc<Self>, id: TaskId) -> BoxFut {
         Box::pin(async move { self.take(id).await })
     }
@@ -753,12 +1045,12 @@ impl Room {
     /// Returns whether a run happened (claimed and ended), so a slot was released after real work.
     /// A skipped attempt (scope, daily limit, lost claim race) returns false: rescanning after it
     /// would retry the same still-queued task in a loop.
-    async fn try_run(&self, id: &TaskId) -> bool {
+    async fn try_run(self: &Arc<Self>, id: &TaskId) -> bool {
         let task = match self.client.task(id).await {
             Ok(t) if t.state == TaskState::Queued => t,
             _ => return false,
         };
-        let Some((agent, cap, agent_id)) = self.pick(&task) else { return false };
+        let Some((agent, cap, agent_id, ws)) = self.pick_task(&task).await else { return false };
         let key = (agent.name.clone(), cap.name.clone());
         {
             let mut running = self.running.lock().unwrap();
@@ -769,10 +1061,15 @@ impl Room {
             }
             *n += 1;
         }
-        let mut ctx = RunContext::new(self.home.clone(), self.registry.clone(), self.mcp_url.clone(), agent, agent_id);
-        ctx.user_home = self.user_home.clone();
-        ctx.access = self.cfg.access_rules();
-        ctx.privacy = self.cfg.privacy.clone();
+        let mut ctx = self.run_ctx(agent, agent_id);
+        if let Some(ws) = ws {
+            let ran = self.run_item(&cap, &task, ctx, ws).await;
+            let mut running = self.running.lock().unwrap();
+            if let Some(n) = running.get_mut(&key) {
+                *n = n.saturating_sub(1);
+            }
+            return ran;
+        }
         if cap.kind == CapabilityKind::Code {
             let requester = match self.client.agents().await {
                 Ok(list) => list.into_iter().find(|a| a.id == task.from_agent).map(|a| a.name),

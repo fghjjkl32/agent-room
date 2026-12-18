@@ -330,3 +330,302 @@ async fn serve_forwards_human_needed() {
     served.shutdown().await;
     h.shutdown().await;
 }
+
+// ---------- shared workspaces in `serve` (Task 8) ----------
+
+use axum::extract::State;
+use axum::http::{Method, StatusCode, Uri};
+use axum::response::IntoResponse;
+use axum::Router;
+use runner::HostCreds;
+use std::process::Command;
+
+const CODE_CAP: &str = "웹 코드 수정";
+const ORIGIN: &str = "https://github.com/exampleco/web.git";
+const PR_URL: &str = "https://github.com/exampleco/web/pull/7";
+
+#[derive(Clone, Default)]
+struct Mock {
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Mock {
+    fn prs(&self) -> usize {
+        self.seen.lock().unwrap().iter().filter(|(m, p)| m == "POST" && p.ends_with("/pulls")).count()
+    }
+}
+
+async fn record(State(m): State<Mock>, method: Method, uri: Uri) -> axum::response::Response {
+    m.seen.lock().unwrap().push((method.to_string(), uri.path().to_string()));
+    if method == Method::GET {
+        // "Is there an open PR for this branch?": none yet.
+        return (StatusCode::OK, axum::Json(serde_json::json!([]))).into_response();
+    }
+    (StatusCode::CREATED, axum::Json(serde_json::json!({ "html_url": PR_URL }))).into_response()
+}
+
+async fn mock_github() -> (ApiBases, Mock) {
+    let mock = Mock::default();
+    let app = Router::new().fallback(record).with_state(mock.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (ApiBases { github: base.clone(), bitbucket: base }, mock)
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A repo whose GitHub-looking `origin` is redirected to a local bare repo.
+fn code_repo(root: &Path) -> PathBuf {
+    let bare = root.join("origin.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    let repo = root.join("web");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "owner"]);
+    git(&repo, &["config", "user.email", "owner@example.com"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git(&repo, &["add", "README.md"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    git(&repo, &["remote", "add", "origin", ORIGIN]);
+    git(&repo, &["config", &format!("url.file://{}.insteadOf", bare.display()), ORIGIN]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    repo.canonicalize().unwrap()
+}
+
+/// One host; `web` owns a code capability on a repo and runs `serve`, `app` and `design` join
+/// its shared workspace as participants.
+struct WsRoom {
+    h: HostHandle,
+    web: RoomClient,
+    app: RoomClient,
+    design: RoomClient,
+    web_home: tempfile::TempDir,
+    work: tempfile::TempDir,
+    repo: PathBuf,
+    web_tokens: Arc<dyn TokenStore>,
+    api: ApiBases,
+    mock: Mock,
+    lines: Arc<Mutex<Vec<String>>>,
+    _dirs: Vec<tempfile::TempDir>,
+}
+
+impl WsRoom {
+    async fn new() -> WsRoom {
+        let host_dir = tempfile::tempdir().unwrap();
+        let app_home = tempfile::tempdir().unwrap();
+        let design_home = tempfile::tempdir().unwrap();
+        let web_home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let h = start(host_dir.path(), 0).await;
+        let web_tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+        let web = join(&h, web_home.path(), "web", web_tokens.clone()).await;
+        let app = join(&h, app_home.path(), "app", Arc::new(MemoryTokenStore::default())).await;
+        let design = join(&h, design_home.path(), "design", Arc::new(MemoryTokenStore::default())).await;
+        let repo = code_repo(&work.path().canonicalize().unwrap());
+        std::fs::write(
+            web_home.path().join("runner.toml"),
+            format!(
+                "[[agent]]\nname = \"web-agent\"\nruntime = \"claude\"\ncommand_template = {:?}\n\n[[agent.capability]]\nname = \"{CODE_CAP}\"\nworkdir = {:?}\nkind = \"code\"\n",
+                format!("sh '{}' {{prompt_file}} claude", fake_agent().display()),
+                repo.display().to_string()
+            ),
+        )
+        .unwrap();
+        let (api, mock) = mock_github().await;
+        WsRoom { h, web, app, design, web_home, work, repo, web_tokens, api, mock, lines: Arc::default(), _dirs: vec![host_dir, app_home, design_home] }
+    }
+
+    async fn serve(&self) -> cli::ServeHandle {
+        let creds = StaticCreds { github: Some(HostCreds::GitHub { token: "tok-ws".into() }), bitbucket: None };
+        let mut o = ServeOptions::new(self.web_home.path().to_path_buf(), self.web_tokens.clone(), Arc::new(creds));
+        o.user_home = self.work.path().canonicalize().unwrap();
+        o.mcp_port = 0;
+        o.api = self.api.clone();
+        o.download_dir = Some(self.web_home.path().join("downloads"));
+        let lines = self.lines.clone();
+        o.output = Arc::new(move |l: &str| lines.lock().unwrap().push(l.to_string()));
+        o.timing = ServeTiming { rescan_every: Duration::from_millis(500), ..ServeTiming::default() };
+        let served = serve(o).await.unwrap();
+        // Events reach serve only once its event connection is open.
+        let me = self.web.member_id().clone();
+        let h = &self.h;
+        wait_until("web online", &self.lines, || {
+            let online = h.members().unwrap().iter().any(|m| m.id == me && m.online);
+            async move { online }
+        })
+        .await;
+        served
+    }
+
+    async fn create(&self) -> WorkspaceId {
+        let agent = self.web.agents().await.unwrap().into_iter().find(|a| a.name == "web-agent").unwrap().id;
+        let members = vec![self.app.member_id().clone(), self.design.member_id().clone()];
+        self.web.create_workspace(&NewWorkspace { agent_id: agent, capability: CODE_CAP.into(), title: "로그인 화면".into(), members }).await.unwrap().id
+    }
+
+    async fn wait_snap(&self, what: &str, ws: &WorkspaceId, f: impl Fn(&WorkspaceSnapshot) -> bool) -> WorkspaceSnapshot {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let s = self.app.workspace(ws).await.unwrap();
+            if f(&s) {
+                return s;
+            }
+            assert!(Instant::now() < deadline, "{what}: timed out\nsnapshot: {s:#?}\nserve: {:#?}", self.lines.lock().unwrap());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    fn ws_dir(&self, ws: &WorkspaceId) -> PathBuf {
+        self.web_home.path().join("workspaces").join(ws.as_str())
+    }
+
+    fn has_branch(&self, ws: &WorkspaceId) -> bool {
+        Command::new("git").arg("-C").arg(&self.repo).args(["rev-parse", "--verify", "--quiet", &format!("refs/heads/agent-room/ws-{ws}")]).status().unwrap().success()
+    }
+}
+
+fn done(s: &WorkspaceSnapshot, n: usize) -> bool {
+    s.history.iter().filter(|i| i.state == ItemState::Done).count() >= n
+}
+
+/// `n` items are done and the changes after the last one are reported (its commit is official).
+fn reported(s: &WorkspaceSnapshot, n: usize) -> bool {
+    done(s, n) && s.changes.as_ref().map(|c| &c.after_item) == s.history.last().map(|i| &i.id)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_runs_workspace_items_in_order() {
+    let r = WsRoom::new().await;
+    let served = r.serve().await;
+    let ws = r.create().await;
+    let a = r.app.workspace_request(&ws, "첫째\nTOUCH one.txt").await.unwrap();
+    let b = r.design.workspace_request(&ws, "둘째\nTOUCH two.txt").await.unwrap();
+    let c = r.app.workspace_request(&ws, "셋째\nTOUCH three.txt").await.unwrap();
+
+    // An item's commit lands in the snapshot with the change report that follows its end.
+    let s = r.wait_snap("three items done and reported", &ws, |s| done(s, 3) && s.changes.as_ref().is_some_and(|ch| ch.after_item == c.id)).await;
+    let ids: Vec<&TaskId> = s.history.iter().map(|i| &i.id).collect();
+    assert_eq!(ids, vec![&a.id, &b.id, &c.id], "{s:#?}");
+    assert!(s.history.iter().all(|i| i.state == ItemState::Done && i.commit.is_some()), "{s:#?}");
+    // One commit per item on the workspace branch, each on top of the one before.
+    let base = s.base_commit.clone().unwrap();
+    let log = git(&r.repo, &["log", "--format=%s", &format!("{base}..agent-room/ws-{ws}")]);
+    let subjects: Vec<&str> = log.lines().collect();
+    assert_eq!(subjects, vec!["agent-room: 셋째", "agent-room: 둘째", "agent-room: 첫째"], "{log}");
+    assert_eq!(s.changes.as_ref().map(|c| c.commits.len()), Some(3), "{:#?}", s.changes);
+
+    served.shutdown().await;
+    r.h.shutdown().await;
+}
+
+/// The host's stop sends no task event: serve learns it from `workspace_changed`, wakes the
+/// item's heartbeat (30 s interval here), gets `stale_lease` and stops the AI at once. The next
+/// item can only run once that run ended (one run at a time), long before the 30 s sleep or beat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_stop_event_interrupts() {
+    let r = WsRoom::new().await;
+    let served = r.serve().await;
+    let ws = r.create().await;
+    let slow = r.app.workspace_request(&ws, "오래 걸림\nSLEEP").await.unwrap();
+    let next = r.design.workspace_request(&ws, "다음\nTOUCH next.txt").await.unwrap();
+    r.wait_snap("slow item runs", &ws, |s| s.current.as_ref().is_some_and(|i| i.id == slow.id && i.state == ItemState::Running)).await;
+    // Let the AI start its sleep.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let stopped_at = Instant::now();
+    r.web.workspace_stop(&ws, &slow.id).await.unwrap();
+    let s = r.wait_snap("slow item stopped", &ws, |s| s.history.iter().any(|i| i.id == slow.id && i.state == ItemState::Stopped)).await;
+    assert!(stopped_at.elapsed() < Duration::from_secs(3), "{s:#?}");
+    let s = r.wait_snap("next item done", &ws, |s| s.history.iter().any(|i| i.id == next.id && i.state == ItemState::Done)).await;
+    assert!(stopped_at.elapsed() < Duration::from_secs(12), "the stopped run ended only after {:?}\n{s:#?}", stopped_at.elapsed());
+    // Nothing of the stopped item stays: only the next item's commit is on the branch.
+    let base = s.base_commit.clone().unwrap();
+    let log = git(&r.repo, &["log", "--format=%s", &format!("{base}..agent-room/ws-{ws}")]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), vec!["agent-room: 다음"], "{log}");
+
+    served.shutdown().await;
+    r.h.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_finishes_on_finish() {
+    let r = WsRoom::new().await;
+    let served = r.serve().await;
+    let ws = r.create().await;
+    r.app.workspace_request(&ws, "버튼 추가\nTOUCH button.txt").await.unwrap();
+    r.wait_snap("item done", &ws, |s| reported(s, 1)).await;
+
+    r.web.workspace_finish(&ws).await.unwrap();
+    let s = r.wait_snap("finished", &ws, |s| s.phase == WorkspacePhase::Finished).await;
+    assert_eq!(s.pr_url.as_deref(), Some(PR_URL), "{s:#?}");
+    assert_eq!(r.mock.prs(), 1, "{:?}", r.mock.seen.lock().unwrap());
+    // The worktree goes (just after the result is reported), the local branch stays.
+    wait_until("worktree removed", &r.lines, || {
+        let gone = !r.ws_dir(&ws).exists();
+        async move { gone }
+    })
+    .await;
+    assert!(r.has_branch(&ws));
+    // More workspace events do not finish it again.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(r.mock.prs(), 1, "{:?}", r.mock.seen.lock().unwrap());
+
+    served.shutdown().await;
+    r.h.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_discards_on_close() {
+    let r = WsRoom::new().await;
+    let served = r.serve().await;
+    let ws = r.create().await;
+    r.app.workspace_request(&ws, "버튼 추가\nTOUCH button.txt").await.unwrap();
+    r.wait_snap("item done", &ws, |s| reported(s, 1)).await;
+    assert!(r.ws_dir(&ws).exists() && r.has_branch(&ws));
+
+    r.web.workspace_close(&ws).await.unwrap();
+    wait_until("worktree and branch removed", &r.lines, || {
+        let gone = !r.ws_dir(&ws).exists() && !r.has_branch(&ws);
+        async move { gone }
+    })
+    .await;
+    assert_eq!(r.mock.prs(), 0);
+
+    served.shutdown().await;
+    r.h.shutdown().await;
+}
+
+/// The owner finished (and closed another workspace) while serve was not running: the next serve
+/// finds both on start and handles them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_finishes_pending_on_startup() {
+    let r = WsRoom::new().await;
+    let served = r.serve().await;
+    let ws = r.create().await;
+    r.app.workspace_request(&ws, "버튼 추가\nTOUCH button.txt").await.unwrap();
+    r.wait_snap("item done", &ws, |s| reported(s, 1)).await;
+    served.shutdown().await;
+
+    r.web.workspace_finish(&ws).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(r.mock.prs(), 0);
+    let served = r.serve().await;
+    let s = r.wait_snap("finished after restart", &ws, |s| s.phase == WorkspacePhase::Finished).await;
+    assert_eq!(s.pr_url.as_deref(), Some(PR_URL), "{s:#?}");
+    assert_eq!(r.mock.prs(), 1, "{:?}", r.mock.seen.lock().unwrap());
+    wait_until("worktree removed", &r.lines, || {
+        let gone = !r.ws_dir(&ws).exists();
+        async move { gone }
+    })
+    .await;
+
+    served.shutdown().await;
+    r.h.shutdown().await;
+}
