@@ -214,7 +214,7 @@ fn real_home_stays_closed_but_toolchains_work() {
     if let Ok(out) = std::env::var("AGENT_ROOM_DUMP_PROFILE") {
         std::fs::write(out, &prof).unwrap();
     }
-    let closed = ["Library/Caches/claude-cli-nodejs", "Library/Caches/notion.id", "Library/Caches/GeoServices", ".zsh_history", ".claude/.credentials.json", ".claude/settings.json", ".claude.json", ".gitconfig.local", ".ssh/known_hosts", "Library/Messages/chat.db", "Library/Keychains/login.keychain-db"];
+    let closed = [".local/share", "Library/Caches/claude-cli-nodejs", "Library/Caches/notion.id", "Library/Caches/GeoServices", ".zsh_history", ".claude/.credentials.json", ".claude/settings.json", ".claude.json", ".gitconfig.local", ".ssh/known_hosts", "Library/Messages/chat.db", "Library/Keychains/login.keychain-db"];
     for rel in closed {
         let p = home.join(rel);
         if p.is_dir() {
@@ -234,6 +234,19 @@ fn real_home_stays_closed_but_toolchains_work() {
             let script = format!("cd '{}' && \"$1\" --version > /dev/null 2>&1", tmp.display());
             assert!(ok(&prof, &script, &p), "does not run: {}", p.display());
         }
+    }
+    // Flutter runs from a per-run clone of the owner's SDK, which itself stays unwritten.
+    let path_var = std::env::var("PATH").unwrap_or_default();
+    if runner::sandbox::flutter_root(&path_var).is_some() {
+        let (env, rw, note) = runner::sandbox::clone_sdks(&run, &path_var);
+        assert_eq!(note, None);
+        let mut spec = spec.clone();
+        spec.read_write.extend(rw);
+        let prof = profile(&spec);
+        let mut cmd = Command::new(runner::sandbox::SANDBOX_EXEC);
+        cmd.args(["-p", &prof, "sh", "-c", "flutter --version > /dev/null 2>&1"]).current_dir(&run);
+        cmd.envs(runner::sandbox::run_env(&run).unwrap()).envs(env);
+        assert!(cmd.status().unwrap().success(), "flutter did not run from the clone");
     }
     assert!(ok(&prof, "cd \"$1\" && git init -q x && cd x && : > a && git add a && git -c user.name=a -c user.email=a@b commit -qm a", &run));
 }
@@ -270,4 +283,25 @@ fn no_unix_sockets_or_local_ports_but_the_allowed_ones() {
     assert!(tcp(mcp.local_addr().unwrap().port()), "the MCP port is closed");
     assert!(!tcp(other.local_addr().unwrap().port()), "another local port is open");
     let _ = std::fs::remove_file(&outside);
+}
+
+/// Other apps' preferences (cfprefsd) can be neither read nor written: a written iTerm2 or
+/// Terminal startup command would run outside the sandbox later.
+#[test]
+fn no_access_to_other_apps_preferences() {
+    let b = base("sandbox-prefs");
+    // The real home: preferences live in `~/Library/Preferences`, which the profile also closes as
+    // files (defaults falls back to reading the plist when cfprefsd is closed).
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let spec = SandboxSpec { user_home: home.clone(), agent_room_home: home.join(".agent-room"), read_write: vec![b.0.clone()], ..SandboxSpec::default() };
+    let prof = profile(&spec);
+    let domain = format!("com.agentroom.sandbox-decoy-{}", std::process::id());
+    let defaults = |args: &[&str]| Command::new("/usr/bin/defaults").args(args).output().unwrap();
+    assert!(defaults(&["write", &domain, "secret", "decoy-pref-7f3a"]).status.success());
+    let read = ok(&prof, "/usr/bin/defaults read \"$1\" 2> /dev/null | grep -q decoy-pref-7f3a", Path::new(&domain));
+    let write = ok(&prof, "/usr/bin/defaults write \"$1\" planted yes 2> /dev/null", Path::new(&domain));
+    let planted = defaults(&["read", &domain, "planted"]).status.success();
+    let _ = defaults(&["delete", &domain]);
+    assert!(!read, "another app's preference was readable");
+    assert!(!write && !planted, "another app's preference was writable");
 }

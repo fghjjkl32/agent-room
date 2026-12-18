@@ -785,6 +785,12 @@ async fn execute(
 
     let mut envs = sandbox::run_env(&files.0).context("실행용 임시 폴더를 만들지 못했습니다")?;
     envs.extend(claude_login_env(&ctx.home, &ctx.agent).map_err(|e| anyhow!(e))?);
+    // Self-writing SDKs (Flutter) run from a per-run clone, never from the owner's copy.
+    let (sdk_env, sdk_dirs, sdk_note) = if ctx.sandbox_exec.is_some() && sandbox::is_dart_project(&run_dir) { sandbox::clone_sdks(&files.0, &std::env::var("PATH").unwrap_or_default()) } else { (vec![], vec![], None) };
+    envs.extend(sdk_env);
+    if let Some(note) = sdk_note {
+        write_private(&prompt_file, &format!("{prompt}\n\n{note}\n"))?;
+    }
     let mut spec = SandboxSpec {
         user_home: ctx.user_home.clone(),
         agent_room_home: ctx.home.clone(),
@@ -794,6 +800,7 @@ async fn execute(
         privacy: ctx.privacy.clone(),
         ..SandboxSpec::default()
     };
+    spec.read_write.extend(sdk_dirs);
     if let Some(wt) = worktree_out.as_ref() {
         let (rw, ro, refs) = git_access(wt);
         spec.read_write.push(wt.path.clone());

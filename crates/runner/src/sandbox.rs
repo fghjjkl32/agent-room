@@ -194,8 +194,8 @@ pub const CACHE_ENV: &[(&str, &str)] = &[
 ];
 
 /// The only system services (mach-lookup) an AI may reach: enough for Claude Code, git, node,
-/// npm, curl, python, cargo, cc, swiftc and java (checked on macOS 26). Everything else (the
-/// keychain, clipboard, LaunchServices, other apps) is closed.
+/// npm, curl, python, cargo, cc, swiftc, java and flutter (checked on macOS 26). Everything else
+/// (the keychain, clipboard, LaunchServices, other apps' preferences via cfprefsd) is closed.
 pub const MACH_SERVICES: &[&str] = &[
     "com.apple.system.notification_center",
     "com.apple.system.opendirectoryd.libinfo",
@@ -212,32 +212,82 @@ pub const MACH_SERVICES: &[&str] = &[
     "com.apple.mDNSResponder",
     "com.apple.dnssd.service",
     "com.apple.networkd",
-    "com.apple.nsurlsessiond",
-    "com.apple.cfprefsd.daemon",
-    "com.apple.cfprefsd.agent",
     "com.apple.xpc.activity.unmanaged",
 ];
 
-/// Folders in the owner's `PATH` inside the home (SDKs installed anywhere, e.g.
-/// `~/development/flutter/bin` → `~/development/flutter`), opened for reading so the AI can run
-/// the same tools. Never the home itself; personal locations stay closed.
+/// Folders in the owner's `PATH` inside the home, opened for reading so the AI can run the same
+/// tools: each such `bin` folder itself, where its symlinks lead (`~/.local/bin/claude` →
+/// `~/.local/share/claude/versions`), and the whole SDK only for known layouts (Flutter, Go).
+/// Never the home itself; anything else needs `[privacy] extra_read`.
 pub fn path_roots(user_home: &Path, path_var: &str) -> Vec<PathBuf> {
     let home = resolve(user_home);
     let mut out: Vec<PathBuf> = Vec::new();
+    let mut add = |p: PathBuf| {
+        if p.starts_with(&home) && !home.starts_with(&p) && !out.contains(&p) {
+            out.push(p);
+        }
+    };
     for dir in std::env::split_paths(path_var).filter(|d| d.is_absolute()) {
         let dir = resolve(&dir);
         if !dir.starts_with(&home) || dir == home {
             continue;
         }
-        let root = match dir.parent() {
-            Some(parent) if dir.file_name().is_some_and(|n| n == "bin") && parent != home => parent.to_path_buf(),
-            _ => dir.clone(),
-        };
-        if !out.contains(&root) {
-            out.push(root);
+        if let Some(sdk) = dir.parent().filter(|p| dir.file_name().is_some_and(|n| n == "bin") && is_known_sdk(p)) {
+            add(sdk.to_path_buf());
+            continue;
+        }
+        add(dir.clone());
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
+            let Some(target) = is_link.then(|| entry.path().canonicalize().ok()).flatten() else { continue };
+            let Some(parent) = target.parent() else { continue };
+            // `…/bin/tool` → its install folder, `…/versions/x` → the versions folder.
+            let root = match parent.parent() {
+                Some(up) if parent.file_name().is_some_and(|n| n == "bin") && is_known_sdk(up) => up.to_path_buf(),
+                _ => parent.to_path_buf(),
+            };
+            add(root);
         }
     }
     out
+}
+
+/// SDK layouts whose `bin` needs the rest of the SDK: Flutter and Go.
+fn is_known_sdk(root: &Path) -> bool {
+    root.join("packages/flutter_tools").is_dir() || (root.join("bin/go").is_file() && root.join("pkg/tool").is_dir())
+}
+
+/// The Flutter SDK the owner's `PATH` runs (`…/flutter/bin/flutter`), if any.
+pub fn flutter_root(path_var: &str) -> Option<PathBuf> {
+    std::env::split_paths(path_var).find_map(|dir| {
+        let exe = dir.join("flutter").canonicalize().ok()?;
+        let root = exe.parent()?.parent()?.to_path_buf();
+        root.join("packages/flutter_tools").is_dir().then_some(root)
+    })
+}
+
+/// Whether `dir` (or a folder right below it) is a Dart / Flutter project (`pubspec.yaml`), the
+/// only runs that get a Flutter SDK clone.
+pub fn is_dart_project(dir: &Path) -> bool {
+    dir.join("pubspec.yaml").is_file() || std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().join("pubspec.yaml").is_file())
+}
+
+/// SDKs that write into themselves on every run (Flutter: `bin/cache`) get a per-run APFS clone
+/// (`cp -c -R`: copy-on-write, seconds and no extra disk space) inside `run_files`, so the AI
+/// never writes into the owner's SDK, which later runs outside the sandbox.
+/// Returns the environment and the writable clone, or a Korean note for the AI when the clone
+/// fails (not APFS): Flutter is then unavailable in that run.
+pub fn clone_sdks(run_files: &Path, path_var: &str) -> (Vec<(String, String)>, Vec<PathBuf>, Option<String>) {
+    let Some(src) = flutter_root(path_var) else { return (vec![], vec![], None) };
+    let dst = run_files.join("sdk").join("flutter");
+    let _ = std::fs::create_dir_all(run_files.join("sdk"));
+    let ok = std::process::Command::new("/bin/cp").arg("-c").arg("-R").arg(&src).arg(&dst).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    if !ok {
+        let _ = std::fs::remove_dir_all(&dst);
+        return (vec![], vec![], Some("참고: 이 PC 의 디스크에서는 Flutter SDK 복사본(APFS 복제)을 만들 수 없어서, 이번 실행에서는 `flutter` 명령을 쓸 수 없습니다. Flutter 가 필요한 단계는 하지 말고, 그 이유를 결과에 적어 주세요.".to_string()));
+    }
+    let path = std::env::join_paths(std::iter::once(dst.join("bin")).chain(std::env::split_paths(path_var))).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    (vec![("PATH".into(), path), ("FLUTTER_ROOT".into(), dst.display().to_string())], vec![dst], None)
 }
 
 /// Agent Room's own secrets inside its home (same list as the Claude deny rules, R24).
@@ -489,6 +539,7 @@ pub fn profile(spec: &SandboxSpec) -> String {
     p.push_str("; 8. no keychain, other apps, clipboard, Spotlight, LaunchServices, sockets or local ports\n");
     p.push_str("(deny process-exec (literal \"/usr/bin/security\") (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\"))\n");
     p.push_str("(deny appleevent-send)\n");
+    p.push_str("(deny user-preference-read user-preference-write)\n");
     p.push_str("(deny mach-lookup)\n");
     let services: String = MACH_SERVICES.iter().map(|m| format!(" (global-name \"{m}\")")).collect();
     p.push_str(&format!("(allow mach-lookup{services})\n"));
@@ -512,11 +563,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sdk_folders_on_the_path_are_opened_but_never_the_home() {
+    fn path_folders_open_narrowly() {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().canonicalize().unwrap();
-        let path = format!("/usr/bin:{h}/development/flutter/bin:{h}/bin:{h}/.rbenv/shims:{h}:relative/bin", h = home.display());
-        assert_eq!(path_roots(&home, &path), vec![home.join("development/flutter"), home.join("bin"), home.join(".rbenv/shims")]);
+        let mk = |p: &str| std::fs::create_dir_all(home.join(p)).unwrap();
+        mk("development/flutter/bin");
+        mk("development/flutter/packages/flutter_tools");
+        mk(".local/bin");
+        mk(".local/share/claude/versions");
+        mk(".local/share/bot-data");
+        mk("bin");
+        std::fs::write(home.join(".local/share/claude/versions/2.1"), "x").unwrap();
+        std::os::unix::fs::symlink(home.join(".local/share/claude/versions/2.1"), home.join(".local/bin/claude")).unwrap();
+        let path = format!("/usr/bin:{h}/development/flutter/bin:{h}/.local/bin:{h}/bin:{h}:relative/bin", h = home.display());
+        let roots = path_roots(&home, &path);
+        assert_eq!(roots, vec![home.join("development/flutter"), home.join(".local/bin"), home.join(".local/share/claude/versions"), home.join("bin")]);
+        assert!(!roots.iter().any(|r| home.join(".local/share/bot-data").starts_with(r)), "~/.local/share opened: {roots:?}");
+    }
+
+    #[test]
+    fn a_flutter_sdk_on_the_path_is_cloned_per_run() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let sdk = root.join("sdk-src/flutter");
+        std::fs::create_dir_all(sdk.join("bin/cache")).unwrap();
+        std::fs::create_dir_all(sdk.join("packages/flutter_tools")).unwrap();
+        std::fs::write(sdk.join("bin/flutter"), "#!/bin/sh\n").unwrap();
+        let run = root.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let path = format!("{}:/usr/bin", sdk.join("bin").display());
+        let (env, rw, note) = clone_sdks(&run, &path);
+        assert_eq!(note, None);
+        let clone = run.join("sdk/flutter");
+        assert_eq!(rw, vec![clone.clone()]);
+        assert!(clone.join("bin/flutter").is_file());
+        assert!(env.contains(&("FLUTTER_ROOT".to_string(), clone.display().to_string())));
+        assert!(env.iter().any(|(k, v)| k == "PATH" && v.starts_with(&clone.join("bin").display().to_string())));
+        // No Flutter on the PATH: nothing to do.
+        assert_eq!(clone_sdks(&run, "/usr/bin"), (vec![], vec![], None));
     }
 
     #[test]
