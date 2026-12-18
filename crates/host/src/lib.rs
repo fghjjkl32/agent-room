@@ -5,7 +5,6 @@ pub mod queue;
 pub mod store;
 pub mod threads;
 pub mod tls;
-// Storage and snapshot only so far; the HTTP handlers that call the rest come with the endpoints.
 mod workspaces;
 
 use anyhow::{Context, Result};

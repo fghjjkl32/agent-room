@@ -14,8 +14,8 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use proto::{
-    AgentId, AnsweredBy, Autonomy, Event, ItemState, MemberId, Message, MessageId, MsgKind,
-    NewTask, NewWorkspace, RoomId, Target, TaskId, TaskState, WorklogEntry, WorkspaceBase,
+    AgentId, AnsweredBy, ArtifactId, Autonomy, Event, ItemState, MemberId, Message, MessageId,
+    MsgKind, NewTask, NewWorkspace, RoomId, Target, TaskId, TaskState, WorklogEntry, WorkspaceBase,
     WorkspaceChanges, WorkspaceChangesReport, WorkspaceFinished, WorkspaceId, WorkspaceInvite,
     WorkspaceItem, WorkspaceMember, WorkspaceMessage, WorkspacePhase, WorkspacePost,
     WorkspaceRequest, WorkspaceRole, WorkspaceSnapshot, WorkspaceState, WorkspaceStop,
@@ -733,6 +733,22 @@ const MAX_QUEUE: i64 = 20;
 const MAX_QUEUE_PER_MEMBER: i64 = 5;
 /// Longest title, in chars.
 const MAX_TITLE_CHARS: usize = 80;
+/// Longest PR address the runner may report.
+const MAX_PR_URL_BYTES: usize = 2048;
+/// Longest finish error kept as `end_note`.
+const MAX_END_NOTE_BYTES: usize = 2048;
+/// Most files and commits in one changes report (spec §3.6 rule 23).
+const MAX_CHANGED_FILES: usize = 50;
+const MAX_CHANGED_COMMITS: usize = 20;
+/// Name shown for a requester or member who is no longer in the room (plan R10).
+const DEPARTED_NAME: &str = "나간 참여자";
+
+/// A PR address shown to every participant: plain http(s) only, bounded length.
+fn valid_pr_url(url: &str) -> bool {
+    url.len() <= MAX_PR_URL_BYTES
+        && (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.chars().any(char::is_control)
+}
 
 fn first_line(body: &str) -> &str {
     body.lines().next().unwrap_or("").trim()
@@ -806,6 +822,31 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// The member's name, or `나간 참여자` when the member is gone (plan R10).
+    pub(crate) fn member_name_or_departed(&self, member: &MemberId) -> Result<String> {
+        let name: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT name FROM members WHERE id = ?1",
+                [member.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(name
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| DEPARTED_NAME.to_string()))
+    }
+
+    /// Whether the artifact was uploaded against this task.
+    pub(crate) fn artifact_of_task(&self, artifact: &ArtifactId, task: &TaskId) -> Result<bool> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM artifacts WHERE id = ?1 AND task_id = ?2",
+            (artifact.as_str(), task.as_str()),
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
     }
 
     /// Workspaces the member is present in, newest first.
@@ -1205,7 +1246,7 @@ impl Store {
                 )?;
             }
             None => {
-                let error = error.unwrap_or_default();
+                let error = error.unwrap_or_default().trim();
                 tx.execute(
                     "UPDATE workspaces SET state = 'open', end_note = ?1 WHERE id = ?2",
                     (error, ws.id.as_str()),
@@ -1304,11 +1345,12 @@ fn empty() -> Json<serde_json::Value> {
     Json(json!({}))
 }
 
-/// Publishes the change; a terminal workspace's cached bytes are dropped afterwards.
+/// Builds the new snapshot and tells the participants (after the write committed).
 fn changed(state: &HostState, id: &WorkspaceId) -> Result<(), ApiError> {
     publish_changed(state, id).map_err(internal)
 }
 
+/// Drops an ended workspace's cached bytes; a later GET rebuilds them once (plan R5).
 fn forget_cache(state: &HostState, id: &WorkspaceId) {
     state.ws_cache.lock().unwrap().remove(id);
 }
@@ -1679,10 +1721,7 @@ pub(crate) async fn ws_remove(
         if !store.is_participant(&id, &target).map_err(internal)? {
             return Err(fail(StatusCode::NOT_FOUND, "unknown_member"));
         }
-        let name = store
-            .approved_member_name(&target)
-            .map_err(internal)?
-            .unwrap_or_default();
+        let name = store.member_name_or_departed(&target).map_err(internal)?;
         (row, name)
     };
     depart(
@@ -1708,10 +1747,7 @@ pub(crate) async fn ws_leave(
         if row.owner_member == member {
             return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, "owner_cannot_leave"));
         }
-        let name = store
-            .approved_member_name(&member)
-            .map_err(internal)?
-            .unwrap_or_default();
+        let name = store.member_name_or_departed(&member).map_err(internal)?;
         (row, name)
     };
     depart(
@@ -1755,7 +1791,19 @@ pub(crate) async fn ws_changes(
     let id = WorkspaceId(id);
     {
         let mut store = state.store.lock().unwrap();
-        owner_row(&store, &id, &member)?;
+        let row = owner_row(&store, &id, &member)?;
+        if !matches!(row.state, WorkspaceState::Open | WorkspaceState::Finishing) {
+            return Err(fail(StatusCode::CONFLICT, "workspace_not_open"));
+        }
+        let c = &report.changes;
+        if c.files.len() > MAX_CHANGED_FILES || c.commits.len() > MAX_CHANGED_COMMITS {
+            return Err(fail(StatusCode::BAD_REQUEST, "bad_changes"));
+        }
+        if let Some(a) = &c.patch_artifact_id {
+            if !store.artifact_of_task(a, &c.after_item).map_err(internal)? {
+                return Err(fail(StatusCode::NOT_FOUND, "unknown_artifact"));
+            }
+        }
         let at = store
             .item_position(&id, &report.changes.after_item)
             .map_err(internal)?
@@ -1809,8 +1857,14 @@ pub(crate) async fn ws_finished(
         if row.state != WorkspaceState::Finishing {
             return Err(fail(StatusCode::CONFLICT, "not_finishing"));
         }
-        if done.pr_url.is_none() && done.error.is_none() {
-            return Err(fail(StatusCode::BAD_REQUEST, "bad_finished"));
+        let bad = || fail(StatusCode::BAD_REQUEST, "bad_finished");
+        match (&done.pr_url, &done.error) {
+            (Some(url), _) if !valid_pr_url(url) => return Err(bad()),
+            (None, Some(e)) if e.trim().is_empty() || e.len() > MAX_END_NOTE_BYTES => {
+                return Err(bad())
+            }
+            (None, None) => return Err(bad()),
+            _ => {}
         }
         store
             .ws_finished(
@@ -2179,6 +2233,17 @@ mod tests {
             ("shop", Autonomy::A, 0)
         );
         assert_eq!(f.s.task_workspace(&item.id).unwrap(), Some(id));
+    }
+
+    #[test]
+    fn departed_member_name_falls_back() {
+        let f = fx();
+        assert_eq!(f.s.member_name_or_departed(&f.a).unwrap(), "가람");
+        assert_eq!(
+            f.s.member_name_or_departed(&MemberId("gone".into()))
+                .unwrap(),
+            "나간 참여자"
+        );
     }
 
     #[test]

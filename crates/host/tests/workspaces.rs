@@ -936,3 +936,90 @@ async fn file_store_reopens_with_seq() {
     assert_eq!(s.seq, 3);
     assert_eq!(after, before);
 }
+
+#[tokio::test]
+async fn finished_rejects_bad_values() {
+    let fx = ws_setup(1).await;
+    let id = create_ws(&fx, &[&fx.participants[0]]).await;
+    let owner = &fx.owner.token;
+    ok(post(
+        &fx,
+        owner,
+        &format!("/v1/workspaces/{id}/finish"),
+        json!({}),
+    )
+    .await)
+    .await;
+    let finished = format!("/v1/workspaces/{id}/finished");
+    let long_url = format!("https://github.com/{}", "a".repeat(2048));
+    for body in [
+        json!({"pr_url": "javascript:alert(1)"}),
+        json!({"pr_url": "file:///etc/passwd"}),
+        json!({"pr_url": long_url}),
+        json!({"error": "   "}),
+        json!({"error": "e".repeat(2049)}),
+        json!({}),
+    ] {
+        let r = post(&fx, owner, &finished, body.clone()).await;
+        assert_eq!(err(r).await, (400, "bad_finished".into()), "{body}");
+    }
+    let s = snap(&fx, owner, &id).await;
+    assert_eq!((s.phase, s.pr_url), (WorkspacePhase::Finishing, None));
+    ok(post(
+        &fx,
+        owner,
+        &finished,
+        json!({"pr_url": "http://git.local/o/web/pull/1"}),
+    )
+    .await)
+    .await;
+}
+
+#[tokio::test]
+async fn changes_rejects_bad_reports() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let owner = &fx.owner.token;
+    let item = request(&fx, a, &id, "하나").await;
+    let path = format!("/v1/workspaces/{id}/changes");
+    let put = |c: WorkspaceChanges| {
+        let (fx, path, token) = (&fx, path.clone(), owner.to_string());
+        async move {
+            err(send(
+                fx,
+                reqwest::Method::PUT,
+                &token,
+                &path,
+                Some(json!({ "changes": c })),
+            )
+            .await)
+            .await
+        }
+    };
+    let file = proto::WorkspaceFileChange {
+        path: "a.txt".into(),
+        status: "modified".into(),
+        added: Some(1),
+        removed: Some(0),
+    };
+    let mut c = changes("c1", &item.id);
+    c.files = vec![file; 51];
+    assert_eq!(put(c).await, (400, "bad_changes".into()));
+    let mut c = changes("c1", &item.id);
+    c.commits = (0..21)
+        .map(|n| proto::WorkspaceCommit {
+            sha: format!("s{n}"),
+            subject: "x".into(),
+        })
+        .collect();
+    assert_eq!(put(c).await, (400, "bad_changes".into()));
+    let mut c = changes("c1", &item.id);
+    c.patch_artifact_id = Some(proto::ArtifactId("not-this-items".into()));
+    assert_eq!(put(c).await, (404, "unknown_artifact".into()));
+    ok(post(&fx, owner, &format!("/v1/workspaces/{id}/close"), json!({})).await).await;
+    assert_eq!(
+        put(changes("c1", &item.id)).await,
+        (409, "workspace_not_open".into())
+    );
+}
