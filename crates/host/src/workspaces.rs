@@ -4,15 +4,25 @@
 //! [`bump_seq`]. The snapshot is a pure function of the database plus who is online, and its bytes
 //! are cached per `seq` in `HostState.ws_cache`, so one `seq` always maps to one byte string.
 
+use crate::api::{internal, ApiError, Caller, Shared};
 use crate::store::Store;
-use crate::{Audience, HostState};
+use crate::threads::{PostOutcome, MAX_BODY_BYTES, PAUSED_NOTICE};
+use crate::{queue, threads, Audience, HostState};
 use anyhow::{bail, Result};
+use axum::extract::{Path, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use proto::{
-    AgentId, Autonomy, Event, ItemState, MemberId, MessageId, NewTask, RoomId, Target, TaskId,
-    WorklogEntry, WorkspaceChanges, WorkspaceId, WorkspaceItem, WorkspaceMember, WorkspaceMessage,
-    WorkspacePhase, WorkspaceRole, WorkspaceSnapshot, WorkspaceState, WsMsgKind,
+    AgentId, AnsweredBy, Autonomy, Event, ItemState, MemberId, Message, MessageId, MsgKind,
+    NewTask, NewWorkspace, RoomId, Target, TaskId, TaskState, WorklogEntry, WorkspaceBase,
+    WorkspaceChanges, WorkspaceChangesReport, WorkspaceFinished, WorkspaceId, WorkspaceInvite,
+    WorkspaceItem, WorkspaceMember, WorkspaceMessage, WorkspacePhase, WorkspacePost,
+    WorkspaceRequest, WorkspaceRole, WorkspaceSnapshot, WorkspaceState, WorkspaceStop,
+    WorkspaceSummary, WsMsgKind,
 };
 use rusqlite::{OptionalExtension, Transaction};
+use serde_json::json;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -260,6 +270,7 @@ impl Store {
     }
 
     /// Open or finishing workspaces the member is present in, oldest first.
+    #[allow(dead_code)] // first caller: claim/presence changes (plan Task 4)
     pub(crate) fn open_workspaces_of(&self, member: &MemberId) -> Result<Vec<WorkspaceId>> {
         let mut stmt = self.conn.prepare(
             "SELECT w.id FROM workspaces w JOIN workspace_members wm ON wm.workspace_id = w.id
@@ -290,6 +301,7 @@ impl Store {
     }
 
     /// The workspace a task is an item of.
+    #[allow(dead_code)] // first caller: claim/presence changes (plan Task 4)
     pub(crate) fn task_workspace(&self, task: &TaskId) -> Result<Option<WorkspaceId>> {
         let id: Option<Option<String>> = self
             .conn
@@ -705,6 +717,1137 @@ pub(crate) fn publish_changed(state: &HostState, id: &WorkspaceId) -> Result<()>
         },
     );
     Ok(())
+}
+
+// ---- Writes the endpoints make (each bumps `seq` once in its own transaction) ----
+
+/// Result text of a cancelled item.
+const CANCELLED_RESULT: &str = "취소되었습니다.";
+/// Result text of an item the owner stopped.
+const STOPPED_RESULT: &str = "주인이 작업을 중단했습니다.";
+/// Most members of a workspace, owner included.
+const MAX_MEMBERS: usize = 4;
+/// Most queued items in one workspace.
+const MAX_QUEUE: i64 = 20;
+/// Most queued items one requester may have in a workspace (plan R8).
+const MAX_QUEUE_PER_MEMBER: i64 = 5;
+/// Longest title, in chars.
+const MAX_TITLE_CHARS: usize = 80;
+
+fn first_line(body: &str) -> &str {
+    body.lines().next().unwrap_or("").trim()
+}
+
+/// Marks a queued item cancelled; `false` if it was not queued.
+fn cancel_tx(tx: &Transaction<'_>, task: &str, now: i64) -> Result<bool> {
+    let n = tx.execute(
+        "UPDATE tasks SET state = 'failed', result = ?1 WHERE id = ?2 AND state = 'queued'",
+        (CANCELLED_RESULT, task),
+    )?;
+    if n == 1 {
+        tx.execute(
+            "UPDATE workspace_items SET end_reason = 'cancelled', ended_at = ?1 WHERE task_id = ?2",
+            (now, task),
+        )?;
+    }
+    Ok(n == 1)
+}
+
+/// Cancels every queued item of the workspace (or of one requester) and returns how many.
+fn cancel_queued_tx(
+    tx: &Transaction<'_>,
+    ws: &WorkspaceId,
+    by: Option<&MemberId>,
+    now: i64,
+) -> Result<usize> {
+    let ids: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT wi.task_id FROM workspace_items wi JOIN tasks t ON t.id = wi.task_id
+             WHERE wi.workspace_id = ?1 AND t.state = 'queued' AND (?2 IS NULL OR wi.requested_by = ?2)
+             ORDER BY wi.position",
+        )?;
+        let rows = stmt.query_map((ws.as_str(), by.map(MemberId::as_str)), |r| r.get(0))?;
+        rows.collect::<std::result::Result<_, _>>()?
+    };
+    for id in &ids {
+        cancel_tx(tx, id, now)?;
+    }
+    Ok(ids.len())
+}
+
+fn system_tx(tx: &Transaction<'_>, ws: &WorkspaceId, body: &str, now: i64) -> Result<()> {
+    append_ws_message(tx, ws, None, WsMsgKind::System, None, None, None, body, now)?;
+    Ok(())
+}
+
+/// What answering a question did.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum AnswerOutcome {
+    Answered {
+        message: WorkspaceMessage,
+        thread: Message,
+        notice: Option<Message>,
+    },
+    UnknownMessage,
+    NotAQuestion,
+    AlreadyAnswered,
+    Paused,
+    Closed,
+}
+
+impl Store {
+    /// Approved member's name; `None` for unknown or not (yet) approved members.
+    pub(crate) fn approved_member_name(&self, member: &MemberId) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT name FROM members WHERE id = ?1 AND status = 'approved'",
+                [member.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Workspaces the member is present in, newest first.
+    pub(crate) fn workspaces_of(&self, member: &MemberId) -> Result<Vec<WorkspaceId>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT w.id FROM workspaces w JOIN workspace_members wm ON wm.workspace_id = w.id
+             WHERE wm.member_id = ?1 AND wm.left_at IS NULL ORDER BY w.created_at DESC, w.rowid DESC",
+        )?;
+        let rows = stmt.query_map([member.as_str()], |r| r.get::<_, String>(0))?;
+        Ok(rows
+            .map(|r| r.map(WorkspaceId))
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Requester and task state of an item of this workspace.
+    pub(crate) fn ws_item(
+        &self,
+        ws: &WorkspaceId,
+        task: &TaskId,
+    ) -> Result<Option<(MemberId, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT wi.requested_by, t.state FROM workspace_items wi JOIN tasks t ON t.id = wi.task_id
+                 WHERE wi.workspace_id = ?1 AND wi.task_id = ?2",
+                (ws.as_str(), task.as_str()),
+                |r| Ok((MemberId(r.get(0)?), r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Why a workspace item ended, if it is one and has ended.
+    pub(crate) fn item_end_reason(&self, task: &TaskId) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT end_reason FROM workspace_items WHERE task_id = ?1",
+                [task.as_str()],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Queued items of the workspace, or of one requester in it.
+    pub(crate) fn ws_queued_count(&self, ws: &WorkspaceId, by: Option<&MemberId>) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM workspace_items wi JOIN tasks t ON t.id = wi.task_id
+             WHERE wi.workspace_id = ?1 AND t.state = 'queued' AND (?2 IS NULL OR wi.requested_by = ?2)",
+            (ws.as_str(), by.map(MemberId::as_str)),
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Cancels a queued item and notes it in the conversation; `false` if it was not queued.
+    pub(crate) fn ws_cancel_item(
+        &mut self,
+        ws: &WorkspaceId,
+        task: &TaskId,
+        now: i64,
+    ) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let body: String = tx.query_row(
+            "SELECT body FROM tasks WHERE id = ?1",
+            [task.as_str()],
+            |r| r.get(0),
+        )?;
+        if !cancel_tx(&tx, task.as_str(), now)? {
+            return Ok(false);
+        }
+        system_tx(
+            &tx,
+            ws,
+            &format!("요청이 취소되었습니다: {}", first_line(&body)),
+            now,
+        )?;
+        bump_seq(&tx, ws)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub(crate) fn ws_chat(
+        &mut self,
+        ws: &WorkspaceId,
+        by: &MemberId,
+        body: &str,
+        now: i64,
+    ) -> Result<WorkspaceMessage> {
+        let tx = self.conn.transaction()?;
+        let m = append_ws_message(
+            &tx,
+            ws,
+            Some(by),
+            WsMsgKind::Chat,
+            None,
+            None,
+            None,
+            body,
+            now,
+        )?;
+        bump_seq(&tx, ws)?;
+        tx.commit()?;
+        Ok(m)
+    }
+
+    /// Answers an open question: marks it answered, puts a human `answer` from the owner's agent
+    /// into the item's thread (cap included) and an `answer` into the conversation, all at once.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ws_answer(
+        &mut self,
+        ws: &WorkspaceRow,
+        by: &MemberId,
+        question: &MessageId,
+        body: &str,
+        cap: u32,
+        now: i64,
+    ) -> Result<AnswerOutcome> {
+        let tx = self.conn.transaction()?;
+        let q: Option<(String, Option<String>, i64)> = tx
+            .query_row(
+                "SELECT kind, item_id, answered FROM workspace_messages WHERE id = ?1 AND workspace_id = ?2",
+                (question.as_str(), ws.id.as_str()),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((kind, item, answered)) = q else {
+            return Ok(AnswerOutcome::UnknownMessage);
+        };
+        let (true, Some(item)) = (kind == "question", item) else {
+            return Ok(AnswerOutcome::NotAQuestion);
+        };
+        if answered != 0 {
+            return Ok(AnswerOutcome::AlreadyAnswered);
+        }
+        let item = TaskId(item);
+        tx.execute(
+            "UPDATE workspace_messages SET answered = 1 WHERE id = ?1",
+            [question.as_str()],
+        )?;
+        let (thread, notice) = match crate::threads::post_in_tx(
+            &tx,
+            &item,
+            &ws.agent_id,
+            MsgKind::Answer,
+            body,
+            false,
+            Some(AnsweredBy::Human),
+            cap,
+            now,
+        )? {
+            PostOutcome::Stored {
+                message, notice, ..
+            } => (message, notice),
+            PostOutcome::Paused => return Ok(AnswerOutcome::Paused),
+            PostOutcome::Closed | PostOutcome::NoTask => return Ok(AnswerOutcome::Closed),
+        };
+        let message = append_ws_message(
+            &tx,
+            &ws.id,
+            Some(by),
+            WsMsgKind::Answer,
+            Some(&item),
+            Some(question),
+            Some(&thread.id),
+            body,
+            now,
+        )?;
+        if notice.is_some() {
+            append_ws_message(
+                &tx,
+                &ws.id,
+                None,
+                WsMsgKind::System,
+                Some(&item),
+                None,
+                None,
+                PAUSED_NOTICE,
+                now,
+            )?;
+        }
+        bump_seq(&tx, &ws.id)?;
+        tx.commit()?;
+        Ok(AnswerOutcome::Answered {
+            message,
+            thread,
+            notice,
+        })
+    }
+
+    /// Revokes the running item's lease and ends it as stopped; `false` if it was not running.
+    pub(crate) fn ws_stop(
+        &mut self,
+        ws: &WorkspaceRow,
+        by: &MemberId,
+        task: &TaskId,
+        now: i64,
+    ) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE tasks SET state = 'failed', result = ?1, lease_id = NULL, lease_until = NULL, paused_from = NULL
+             WHERE id = ?2 AND workspace_id = ?3 AND state IN ('claimed', 'paused')",
+            (STOPPED_RESULT, task.as_str(), ws.id.as_str()),
+        )?;
+        if n != 1 {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE workspace_items SET end_reason = 'stopped', ended_at = ?1 WHERE task_id = ?2",
+            (now, task.as_str()),
+        )?;
+        append_ws_message(
+            &tx,
+            &ws.id,
+            None,
+            WsMsgKind::Failure,
+            Some(task),
+            None,
+            None,
+            STOPPED_RESULT,
+            now,
+        )?;
+        Store::audit(
+            &tx,
+            by.as_str(),
+            "workspace_item_stopped",
+            task.as_str(),
+            now,
+        )?;
+        bump_seq(&tx, &ws.id)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Adds (or brings back) members, one `system` notice each.
+    pub(crate) fn ws_invite(
+        &mut self,
+        ws: &WorkspaceRow,
+        members: &[(MemberId, String)],
+        now: i64,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (member, name) in members {
+            tx.execute(
+                "INSERT INTO workspace_members (workspace_id, member_id, role, joined_at) VALUES (?1, ?2, 'participant', ?3)
+                 ON CONFLICT (workspace_id, member_id) DO UPDATE SET left_at = NULL, joined_at = excluded.joined_at",
+                (ws.id.as_str(), member.as_str(), now),
+            )?;
+            system_tx(&tx, &ws.id, &format!("{name} 님이 참여했습니다."), now)?;
+            Store::audit(
+                &tx,
+                ws.owner_member.as_str(),
+                "workspace_invited",
+                &format!("{} {}", ws.id, member),
+                now,
+            )?;
+        }
+        bump_seq(&tx, &ws.id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The member leaves (or is removed): their queued items are cancelled, a running one keeps going.
+    pub(crate) fn ws_depart(
+        &mut self,
+        ws: &WorkspaceId,
+        member: &MemberId,
+        notice: &str,
+        audit: &str,
+        now: i64,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE workspace_members SET left_at = ?1 WHERE workspace_id = ?2 AND member_id = ?3 AND left_at IS NULL",
+            (now, ws.as_str(), member.as_str()),
+        )?;
+        cancel_queued_tx(&tx, ws, Some(member), now)?;
+        system_tx(&tx, ws, notice, now)?;
+        Store::audit(&tx, member.as_str(), audit, ws.as_str(), now)?;
+        bump_seq(&tx, ws)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Sets the base commit once; `false` if it was already set.
+    pub(crate) fn ws_set_base(&mut self, ws: &WorkspaceId, base: &str) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE workspaces SET base_commit = ?1 WHERE id = ?2 AND base_commit IS NULL",
+            (base, ws.as_str()),
+        )?;
+        if n != 1 {
+            return Ok(false);
+        }
+        bump_seq(&tx, ws)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Position of an item in its workspace.
+    fn item_position(&self, ws: &WorkspaceId, task: &TaskId) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT position FROM workspace_items WHERE workspace_id = ?1 AND task_id = ?2",
+                (ws.as_str(), task.as_str()),
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Position of the item the last stored report was made after.
+    pub(crate) fn last_reported_position(&self, ws: &WorkspaceId) -> Result<Option<i64>> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT changes FROM workspaces WHERE id = ?1",
+                [ws.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let Some(json) = json else { return Ok(None) };
+        let last: WorkspaceChanges = serde_json::from_str(&json)?;
+        self.item_position(ws, &last.after_item)
+    }
+
+    /// Stores the report, moves `head_commit` and records the item's commit.
+    pub(crate) fn ws_report_changes(
+        &mut self,
+        ws: &WorkspaceId,
+        changes: &WorkspaceChanges,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE workspaces SET changes = ?1, head_commit = ?2 WHERE id = ?3",
+            (serde_json::to_string(changes)?, &changes.head, ws.as_str()),
+        )?;
+        tx.execute(
+            "UPDATE workspace_items SET commit_sha = ?1 WHERE task_id = ?2 AND workspace_id = ?3",
+            (&changes.head, changes.after_item.as_str(), ws.as_str()),
+        )?;
+        bump_seq(&tx, ws)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// `open` → `finishing`, cancelling every queued item.
+    pub(crate) fn ws_finish(&mut self, ws: &WorkspaceRow, now: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE workspaces SET state = 'finishing', end_note = NULL WHERE id = ?1",
+            [ws.id.as_str()],
+        )?;
+        let n = cancel_queued_tx(&tx, &ws.id, None, now)?;
+        if n > 0 {
+            system_tx(
+                &tx,
+                &ws.id,
+                &format!("마무리를 시작해 남은 요청 {n}개를 취소했습니다."),
+                now,
+            )?;
+        }
+        Store::audit(
+            &tx,
+            ws.owner_member.as_str(),
+            "workspace_finishing",
+            ws.id.as_str(),
+            now,
+        )?;
+        bump_seq(&tx, &ws.id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The runner's finish result: a PR ends the workspace, an error reopens it.
+    pub(crate) fn ws_finished(
+        &mut self,
+        ws: &WorkspaceRow,
+        pr_url: Option<&str>,
+        error: Option<&str>,
+        now: i64,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        match pr_url {
+            Some(url) => {
+                tx.execute(
+                    "UPDATE workspaces SET state = 'finished', pr_url = ?1, ended_at = ?2 WHERE id = ?3",
+                    (url, now, ws.id.as_str()),
+                )?;
+                system_tx(&tx, &ws.id, &format!("PR 을 만들었습니다: {url}"), now)?;
+                Store::audit(
+                    &tx,
+                    ws.owner_member.as_str(),
+                    "workspace_finished",
+                    ws.id.as_str(),
+                    now,
+                )?;
+            }
+            None => {
+                let error = error.unwrap_or_default();
+                tx.execute(
+                    "UPDATE workspaces SET state = 'open', end_note = ?1 WHERE id = ?2",
+                    (error, ws.id.as_str()),
+                )?;
+                system_tx(&tx, &ws.id, &format!("마무리하지 못했습니다: {error}"), now)?;
+                Store::audit(
+                    &tx,
+                    ws.owner_member.as_str(),
+                    "workspace_finish_failed",
+                    ws.id.as_str(),
+                    now,
+                )?;
+            }
+        }
+        bump_seq(&tx, &ws.id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Ends the workspace without a PR, cancelling every queued item.
+    pub(crate) fn ws_close(&mut self, ws: &WorkspaceRow, now: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE workspaces SET state = 'closed', ended_at = ?1 WHERE id = ?2",
+            (now, ws.id.as_str()),
+        )?;
+        cancel_queued_tx(&tx, &ws.id, None, now)?;
+        system_tx(&tx, &ws.id, "주인이 공동 작업 공간을 닫았습니다.", now)?;
+        Store::audit(
+            &tx,
+            ws.owner_member.as_str(),
+            "workspace_closed",
+            ws.id.as_str(),
+            now,
+        )?;
+        bump_seq(&tx, &ws.id)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+// ---- HTTP handlers ----
+
+fn fail(status: StatusCode, code: &'static str) -> ApiError {
+    ApiError(status, code)
+}
+
+fn not_found() -> ApiError {
+    fail(StatusCode::NOT_FOUND, "unknown_workspace")
+}
+
+/// The workspace, if the caller is a present participant; otherwise it does not exist for them.
+fn participant_row(
+    store: &Store,
+    id: &WorkspaceId,
+    member: &MemberId,
+) -> Result<WorkspaceRow, ApiError> {
+    let row = store
+        .workspace_row(id)
+        .map_err(internal)?
+        .ok_or_else(not_found)?;
+    if !store.is_participant(id, member).map_err(internal)? {
+        return Err(not_found());
+    }
+    Ok(row)
+}
+
+/// The workspace, if the caller is its owner (plan R7: `403 owner_only` otherwise).
+fn owner_row(store: &Store, id: &WorkspaceId, member: &MemberId) -> Result<WorkspaceRow, ApiError> {
+    let row = participant_row(store, id, member)?;
+    if &row.owner_member != member {
+        return Err(fail(StatusCode::FORBIDDEN, "owner_only"));
+    }
+    Ok(row)
+}
+
+fn check_body(body: &str) -> Result<(), ApiError> {
+    if body.trim().is_empty() {
+        return Err(fail(StatusCode::BAD_REQUEST, "empty_message"));
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "message_too_large"));
+    }
+    Ok(())
+}
+
+fn bytes_response(bytes: Arc<Vec<u8>>) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        bytes.as_ref().clone(),
+    )
+        .into_response()
+}
+
+fn empty() -> Json<serde_json::Value> {
+    Json(json!({}))
+}
+
+/// Publishes the change; a terminal workspace's cached bytes are dropped afterwards.
+fn changed(state: &HostState, id: &WorkspaceId) -> Result<(), ApiError> {
+    publish_changed(state, id).map_err(internal)
+}
+
+fn forget_cache(state: &HostState, id: &WorkspaceId) {
+    state.ws_cache.lock().unwrap().remove(id);
+}
+
+/// Tells the owner's runner about the front item when nothing runs and the front is new.
+fn announce_front(
+    state: &HostState,
+    row: &WorkspaceRow,
+    before: Option<&TaskId>,
+) -> Result<(), ApiError> {
+    let front = {
+        let store = state.store.lock().unwrap();
+        if store.ws_running(&row.id).map_err(internal)?.is_some() {
+            return Ok(());
+        }
+        store.ws_front(&row.id).map_err(internal)?
+    };
+    match front {
+        Some(f) if Some(&f) != before => {
+            queue::announce(state, &f, &Target::Agent(row.agent_id.clone())).map_err(internal)
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) async fn ws_create(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Json(new): Json<NewWorkspace>,
+) -> Result<Response, ApiError> {
+    let title = new.title.trim();
+    if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS {
+        return Err(fail(StatusCode::BAD_REQUEST, "bad_title"));
+    }
+    let now = state.now();
+    let id = {
+        // One lock for the checks and the insert: two creates cannot both pass `workspace_exists`.
+        let mut store = state.store.lock().unwrap();
+        let agent = match store.agent_row(&new.agent_id).map_err(internal)? {
+            Some(a) if a.member == member => a,
+            _ => return Err(fail(StatusCode::FORBIDDEN, "not_your_agent")),
+        };
+        let cap = agent
+            .kept
+            .iter()
+            .find(|c| c.name == new.capability)
+            .ok_or(fail(StatusCode::NOT_FOUND, "unknown_capability"))?;
+        if cap.kind != "code" {
+            return Err(fail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "not_code_capability",
+            ));
+        }
+        let mut invited: Vec<(MemberId, String)> = Vec::new();
+        for m in &new.members {
+            if m == &member || invited.iter().any(|(i, _)| i == m) {
+                continue;
+            }
+            invited.push((m.clone(), String::new()));
+        }
+        if invited.len() + 1 > MAX_MEMBERS {
+            return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, "too_many_members"));
+        }
+        for (m, name) in invited.iter_mut() {
+            *name = store
+                .approved_member_name(m)
+                .map_err(internal)?
+                .ok_or(fail(StatusCode::NOT_FOUND, "unknown_member"))?;
+        }
+        if store
+            .open_workspace_for(&new.agent_id, &new.capability)
+            .map_err(internal)?
+            .is_some()
+        {
+            return Err(fail(StatusCode::CONFLICT, "workspace_exists"));
+        }
+        store
+            .create_workspace(
+                &state.room_id,
+                &member,
+                &new.agent_id,
+                &new.capability,
+                cap.repo.as_deref(),
+                &cap.workdir,
+                title,
+                &invited,
+                now,
+            )
+            .map_err(internal)?
+    };
+    changed(&state, &id)?;
+    let bytes = snapshot_bytes(&state, &id)
+        .map_err(internal)?
+        .ok_or_else(not_found)?;
+    Ok(bytes_response(bytes))
+}
+
+pub(crate) async fn ws_list(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+) -> Result<Json<Vec<WorkspaceSummary>>, ApiError> {
+    let store = state.store.lock().unwrap();
+    let mut out = Vec::new();
+    for id in store.workspaces_of(&member).map_err(internal)? {
+        let Some(s) = snapshot(&store, &id, &HashSet::new()).map_err(internal)? else {
+            continue;
+        };
+        out.push(WorkspaceSummary {
+            id: s.id,
+            title: s.title,
+            owner_name: s.owner.name,
+            phase: s.phase,
+            seq: s.seq,
+            member_count: s.members.len() as u32,
+            queue_len: s.queue.len() as u32,
+            created_at: s.created_at,
+        });
+    }
+    Ok(Json(out))
+}
+
+pub(crate) async fn ws_get(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = WorkspaceId(id);
+    participant_row(&state.store.lock().unwrap(), &id, &member)?;
+    let bytes = snapshot_bytes(&state, &id)
+        .map_err(internal)?
+        .ok_or_else(not_found)?;
+    Ok(bytes_response(bytes))
+}
+
+pub(crate) async fn ws_request(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(req): Json<WorkspaceRequest>,
+) -> Result<Json<WorkspaceItem>, ApiError> {
+    let id = WorkspaceId(id);
+    let (row, item, before) = {
+        let mut store = state.store.lock().unwrap();
+        let row = participant_row(&store, &id, &member)?;
+        if row.state != WorkspaceState::Open {
+            return Err(fail(StatusCode::CONFLICT, "workspace_not_open"));
+        }
+        check_body(&req.body)?;
+        if store
+            .ws_queued_count(&id, Some(&member))
+            .map_err(internal)?
+            >= MAX_QUEUE_PER_MEMBER
+            || store.ws_queued_count(&id, None).map_err(internal)? >= MAX_QUEUE
+        {
+            return Err(fail(StatusCode::CONFLICT, "queue_full"));
+        }
+        let before = store.ws_front(&id).map_err(internal)?;
+        let item = store
+            .add_item(&state.room_id, &row, &member, &req.body, state.now())
+            .map_err(internal)?;
+        (row, item, before)
+    };
+    changed(&state, &id)?;
+    announce_front(&state, &row, before.as_ref())?;
+    Ok(Json(item))
+}
+
+pub(crate) async fn ws_cancel(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path((id, task)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (id, task) = (WorkspaceId(id), TaskId(task));
+    let (row, before) = {
+        let mut store = state.store.lock().unwrap();
+        let row = participant_row(&store, &id, &member)?;
+        let (requester, task_state) = store
+            .ws_item(&id, &task)
+            .map_err(internal)?
+            .ok_or(fail(StatusCode::NOT_FOUND, "unknown_task"))?;
+        if requester != member && row.owner_member != member {
+            return Err(fail(StatusCode::FORBIDDEN, "not_your_item"));
+        }
+        if task_state != "queued" {
+            return Err(fail(StatusCode::CONFLICT, "not_queued"));
+        }
+        let before = store.ws_front(&id).map_err(internal)?;
+        if !store
+            .ws_cancel_item(&id, &task, state.now())
+            .map_err(internal)?
+        {
+            return Err(fail(StatusCode::CONFLICT, "not_queued"));
+        }
+        (row, before)
+    };
+    changed(&state, &id)?;
+    announce_front(&state, &row, before.as_ref())?;
+    Ok(empty())
+}
+
+pub(crate) async fn ws_post(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(post): Json<WorkspacePost>,
+) -> Result<Json<WorkspaceMessage>, ApiError> {
+    let id = WorkspaceId(id);
+    let now = state.now();
+    let (message, thread) = {
+        let mut store = state.store.lock().unwrap();
+        let row = participant_row(&store, &id, &member)?;
+        if !matches!(row.state, WorkspaceState::Open | WorkspaceState::Finishing) {
+            return Err(fail(StatusCode::CONFLICT, "workspace_not_open"));
+        }
+        check_body(&post.body)?;
+        match &post.reply_to {
+            None => (
+                store
+                    .ws_chat(&id, &member, &post.body, now)
+                    .map_err(internal)?,
+                None,
+            ),
+            Some(q) => match store
+                .ws_answer(&row, &member, q, &post.body, state.thread_cap, now)
+                .map_err(internal)?
+            {
+                AnswerOutcome::Answered {
+                    message,
+                    thread,
+                    notice,
+                } => (message, Some((thread, notice))),
+                AnswerOutcome::UnknownMessage => {
+                    return Err(fail(StatusCode::NOT_FOUND, "unknown_message"))
+                }
+                AnswerOutcome::NotAQuestion => {
+                    return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, "not_a_question"))
+                }
+                AnswerOutcome::AlreadyAnswered => {
+                    return Err(fail(StatusCode::CONFLICT, "already_answered"))
+                }
+                AnswerOutcome::Paused => return Err(fail(StatusCode::LOCKED, "thread_paused")),
+                AnswerOutcome::Closed => return Err(fail(StatusCode::CONFLICT, "task_finished")),
+            },
+        }
+    };
+    changed(&state, &id)?;
+    if let Some((thread, notice)) = thread {
+        // The AI side picks the answer up from its thread, as with any human answer.
+        threads::announce_message(&state, &thread);
+        if let Some(n) = notice {
+            let task = n.task_id.clone();
+            threads::announce_message(&state, &n);
+            state.publish(
+                Audience::All,
+                Event::TaskStateChanged {
+                    task_id: task.clone(),
+                    state: TaskState::Paused,
+                },
+            );
+            state.publish(Audience::All, Event::ThreadPaused { task_id: task });
+        }
+    }
+    Ok(Json(message))
+}
+
+pub(crate) async fn ws_stop(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(stop): Json<WorkspaceStop>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let id = WorkspaceId(id);
+    let row = {
+        let mut store = state.store.lock().unwrap();
+        let row = owner_row(&store, &id, &member)?;
+        store
+            .ws_item(&id, &stop.item_id)
+            .map_err(internal)?
+            .ok_or(fail(StatusCode::NOT_FOUND, "unknown_task"))?;
+        if !store
+            .ws_stop(&row, &member, &stop.item_id, state.now())
+            .map_err(internal)?
+        {
+            return Err(fail(StatusCode::CONFLICT, "not_running"));
+        }
+        row
+    };
+    changed(&state, &id)?;
+    announce_front(&state, &row, None)?;
+    Ok(empty())
+}
+
+pub(crate) async fn ws_invite(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(invite): Json<WorkspaceInvite>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let id = WorkspaceId(id);
+    {
+        let mut store = state.store.lock().unwrap();
+        let row = owner_row(&store, &id, &member)?;
+        if !matches!(row.state, WorkspaceState::Open | WorkspaceState::Finishing) {
+            return Err(fail(StatusCode::CONFLICT, "workspace_not_open"));
+        }
+        let present = store.participants(&id).map_err(internal)?;
+        let mut added: Vec<(MemberId, String)> = Vec::new();
+        for m in &invite.members {
+            if present.contains(m) || added.iter().any(|(a, _)| a == m) {
+                continue;
+            }
+            let name = store
+                .approved_member_name(m)
+                .map_err(internal)?
+                .ok_or(fail(StatusCode::NOT_FOUND, "unknown_member"))?;
+            added.push((m.clone(), name));
+        }
+        if present.len() + added.len() > MAX_MEMBERS {
+            return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, "too_many_members"));
+        }
+        if added.is_empty() {
+            return Ok(empty());
+        }
+        store
+            .ws_invite(&row, &added, state.now())
+            .map_err(internal)?;
+    }
+    changed(&state, &id)?;
+    Ok(empty())
+}
+
+/// Shared path of leave and remove.
+fn depart(
+    state: &HostState,
+    id: &WorkspaceId,
+    row: &WorkspaceRow,
+    who: &MemberId,
+    notice: &str,
+    audit: &str,
+) -> Result<(), ApiError> {
+    let before = {
+        let mut store = state.store.lock().unwrap();
+        let before = store.ws_front(id).map_err(internal)?;
+        store
+            .ws_depart(id, who, notice, audit, state.now())
+            .map_err(internal)?;
+        before
+    };
+    changed(state, id)?;
+    announce_front(state, row, before.as_ref())
+}
+
+pub(crate) async fn ws_remove(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path((id, target)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (id, target) = (WorkspaceId(id), MemberId(target));
+    let (row, name) = {
+        let store = state.store.lock().unwrap();
+        let row = owner_row(&store, &id, &member)?;
+        if target == row.owner_member {
+            return Err(fail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "cannot_remove_owner",
+            ));
+        }
+        if !store.is_participant(&id, &target).map_err(internal)? {
+            return Err(fail(StatusCode::NOT_FOUND, "unknown_member"));
+        }
+        let name = store
+            .approved_member_name(&target)
+            .map_err(internal)?
+            .unwrap_or_default();
+        (row, name)
+    };
+    depart(
+        &state,
+        &id,
+        &row,
+        &target,
+        &format!("{name} 님을 내보냈습니다."),
+        "workspace_removed",
+    )?;
+    Ok(empty())
+}
+
+pub(crate) async fn ws_leave(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let id = WorkspaceId(id);
+    let (row, name) = {
+        let store = state.store.lock().unwrap();
+        let row = participant_row(&store, &id, &member)?;
+        if row.owner_member == member {
+            return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, "owner_cannot_leave"));
+        }
+        let name = store
+            .approved_member_name(&member)
+            .map_err(internal)?
+            .unwrap_or_default();
+        (row, name)
+    };
+    depart(
+        &state,
+        &id,
+        &row,
+        &member,
+        &format!("{name} 님이 나갔습니다."),
+        "workspace_left",
+    )?;
+    Ok(empty())
+}
+
+pub(crate) async fn ws_base(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(base): Json<WorkspaceBase>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let id = WorkspaceId(id);
+    {
+        let mut store = state.store.lock().unwrap();
+        owner_row(&store, &id, &member)?;
+        if !store
+            .ws_set_base(&id, &base.base_commit)
+            .map_err(internal)?
+        {
+            return Err(fail(StatusCode::CONFLICT, "base_already_set"));
+        }
+    }
+    changed(&state, &id)?;
+    Ok(empty())
+}
+
+pub(crate) async fn ws_changes(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(report): Json<WorkspaceChangesReport>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let id = WorkspaceId(id);
+    {
+        let mut store = state.store.lock().unwrap();
+        owner_row(&store, &id, &member)?;
+        let at = store
+            .item_position(&id, &report.changes.after_item)
+            .map_err(internal)?
+            .ok_or(fail(StatusCode::NOT_FOUND, "unknown_task"))?;
+        if store
+            .last_reported_position(&id)
+            .map_err(internal)?
+            .is_some_and(|last| at < last)
+        {
+            return Err(fail(StatusCode::CONFLICT, "stale_report"));
+        }
+        store
+            .ws_report_changes(&id, &report.changes)
+            .map_err(internal)?;
+    }
+    changed(&state, &id)?;
+    Ok(empty())
+}
+
+pub(crate) async fn ws_finish(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let id = WorkspaceId(id);
+    {
+        let mut store = state.store.lock().unwrap();
+        let row = owner_row(&store, &id, &member)?;
+        if row.state != WorkspaceState::Open {
+            return Err(fail(StatusCode::CONFLICT, "workspace_not_open"));
+        }
+        if store.ws_running(&id).map_err(internal)?.is_some() {
+            return Err(fail(StatusCode::CONFLICT, "item_running"));
+        }
+        store.ws_finish(&row, state.now()).map_err(internal)?;
+    }
+    changed(&state, &id)?;
+    Ok(empty())
+}
+
+pub(crate) async fn ws_finished(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(done): Json<WorkspaceFinished>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let id = WorkspaceId(id);
+    {
+        let mut store = state.store.lock().unwrap();
+        let row = owner_row(&store, &id, &member)?;
+        if row.state != WorkspaceState::Finishing {
+            return Err(fail(StatusCode::CONFLICT, "not_finishing"));
+        }
+        if done.pr_url.is_none() && done.error.is_none() {
+            return Err(fail(StatusCode::BAD_REQUEST, "bad_finished"));
+        }
+        store
+            .ws_finished(
+                &row,
+                done.pr_url.as_deref(),
+                done.error.as_deref(),
+                state.now(),
+            )
+            .map_err(internal)?;
+    }
+    changed(&state, &id)?;
+    if done.pr_url.is_some() {
+        forget_cache(&state, &id);
+    }
+    Ok(empty())
+}
+
+pub(crate) async fn ws_close(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let id = WorkspaceId(id);
+    {
+        let mut store = state.store.lock().unwrap();
+        let row = owner_row(&store, &id, &member)?;
+        if !matches!(row.state, WorkspaceState::Open | WorkspaceState::Finishing) {
+            return Err(fail(StatusCode::CONFLICT, "workspace_not_open"));
+        }
+        if store.ws_running(&id).map_err(internal)?.is_some() {
+            return Err(fail(StatusCode::CONFLICT, "item_running"));
+        }
+        store.ws_close(&row, state.now()).map_err(internal)?;
+    }
+    changed(&state, &id)?;
+    forget_cache(&state, &id);
+    Ok(empty())
 }
 
 #[cfg(test)]

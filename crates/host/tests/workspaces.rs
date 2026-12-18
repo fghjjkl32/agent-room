@@ -1,0 +1,938 @@
+mod common;
+
+use common::*;
+use proto::{
+    AnsweredBy, ItemState, Message, MessageId, MsgKind, PostMessage, TaskId, TaskState,
+    WorkspaceChanges, WorkspaceId, WorkspaceItem, WorkspaceMessage, WorkspacePhase,
+    WorkspaceSnapshot, WorkspaceState, WorkspaceSummary, WsMsgKind,
+};
+use serde_json::{json, Value};
+
+async fn send(
+    fx: &WsFixture,
+    method: reqwest::Method,
+    token: &str,
+    path: &str,
+    body: Option<Value>,
+) -> reqwest::Response {
+    let mut r = fx.c.request(method, url(&fx.host, path)).bearer_auth(token);
+    if let Some(b) = body {
+        r = r.json(&b);
+    }
+    r.send().await.unwrap()
+}
+
+async fn post(fx: &WsFixture, token: &str, path: &str, body: Value) -> reqwest::Response {
+    send(fx, reqwest::Method::POST, token, path, Some(body)).await
+}
+
+/// Status and error code of a failed call.
+async fn err(r: reqwest::Response) -> (u16, String) {
+    let status = r.status().as_u16();
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    (status, v["error"].as_str().unwrap_or("").to_string())
+}
+
+async fn ok(r: reqwest::Response) -> Value {
+    let status = r.status();
+    let text = r.text().await.unwrap();
+    assert_eq!(status, 200, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn create_ws(fx: &WsFixture, invitees: &[&Member]) -> WorkspaceId {
+    let members: Vec<_> = invitees.iter().map(|m| m.id.clone()).collect();
+    let body = json!({"agent_id": fx.agent_id, "capability": "web", "title": "결제 화면", "members": members});
+    let snap: WorkspaceSnapshot =
+        serde_json::from_value(ok(post(fx, &fx.owner.token, "/v1/workspaces", body).await).await)
+            .unwrap();
+    snap.id
+}
+
+async fn raw(fx: &WsFixture, token: &str, id: &WorkspaceId) -> Vec<u8> {
+    let r = send(
+        fx,
+        reqwest::Method::GET,
+        token,
+        &format!("/v1/workspaces/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(
+        r.headers()["content-type"].to_str().unwrap(),
+        "application/json"
+    );
+    r.bytes().await.unwrap().to_vec()
+}
+
+async fn snap(fx: &WsFixture, token: &str, id: &WorkspaceId) -> WorkspaceSnapshot {
+    serde_json::from_slice(&raw(fx, token, id).await).unwrap()
+}
+
+async fn request(fx: &WsFixture, who: &Member, id: &WorkspaceId, body: &str) -> WorkspaceItem {
+    let r = post(
+        fx,
+        &who.token,
+        &format!("/v1/workspaces/{id}/requests"),
+        json!({ "body": body }),
+    )
+    .await;
+    serde_json::from_value(ok(r).await).unwrap()
+}
+
+async fn ws_post(fx: &WsFixture, who: &Member, id: &WorkspaceId, body: Value) -> reqwest::Response {
+    post(
+        fx,
+        &who.token,
+        &format!("/v1/workspaces/{id}/messages"),
+        body,
+    )
+    .await
+}
+
+/// Claims the item as the owner's agent and returns the lease.
+async fn start_item(fx: &WsFixture, item: &TaskId) -> String {
+    claim_lease(&fx.host, &fx.c, &fx.owner.token, item, &fx.agent_id).await
+}
+
+/// The owner's agent asks a question in the item's thread; returns the mirrored message id.
+async fn ask(fx: &WsFixture, id: &WorkspaceId, item: &TaskId, body: &str) -> MessageId {
+    let q = PostMessage {
+        from: fx.agent_id.clone(),
+        kind: MsgKind::Question,
+        body: body.into(),
+        needs_human: false,
+        answered_by: None,
+    };
+    let r =
+        fx.c.post(url(&fx.host, &format!("/v1/tasks/{item}/messages")))
+            .bearer_auth(&fx.owner.token)
+            .json(&q)
+            .send()
+            .await
+            .unwrap();
+    let posted: Message = r.json().await.unwrap();
+    assert!(
+        posted.needs_human,
+        "workspace questions always need a human"
+    );
+    let s = snap(fx, &fx.owner.token, id).await;
+    s.conversation
+        .iter()
+        .find(|m| m.kind == WsMsgKind::Question && m.body == body)
+        .expect("question mirrored into the conversation")
+        .id
+        .clone()
+}
+
+fn changes(head: &str, after: &TaskId) -> WorkspaceChanges {
+    WorkspaceChanges {
+        head: head.into(),
+        files: vec![],
+        files_omitted: 0,
+        total_added: 0,
+        total_removed: 0,
+        commits: vec![],
+        patch_artifact_id: None,
+        patch_truncated: false,
+        patch_error: None,
+        after_item: after.clone(),
+        at: 5,
+    }
+}
+
+#[tokio::test]
+async fn create_permissions() {
+    let fx = ws_setup(4).await;
+    let p = &fx.participants;
+    let create = |token: String, body: Value| {
+        let fx = &fx;
+        async move { err(post(fx, &token, "/v1/workspaces", body).await).await }
+    };
+    let body = |cap: &str, title: &str, members: Vec<&Member>| {
+        let ids: Vec<_> = members.iter().map(|m| m.id.clone()).collect();
+        json!({"agent_id": fx.agent_id, "capability": cap, "title": title, "members": ids})
+    };
+    // Another member's agent.
+    assert_eq!(
+        create(p[0].token.clone(), body("web", "제목", vec![])).await,
+        (403, "not_your_agent".into())
+    );
+    let owner = fx.owner.token.clone();
+    assert_eq!(
+        create(owner.clone(), body("lend", "제목", vec![])).await,
+        (422, "not_code_capability".into())
+    );
+    assert_eq!(
+        create(owner.clone(), body("nope", "제목", vec![])).await,
+        (404, "unknown_capability".into())
+    );
+    assert_eq!(
+        create(owner.clone(), body("web", "제목", p.iter().collect())).await,
+        (422, "too_many_members".into())
+    );
+    let pending = join_pending(&fx.host, &fx.c, "대기자").await;
+    let b = json!({"agent_id": fx.agent_id, "capability": "web", "title": "제목", "members": [pending]});
+    assert_eq!(
+        create(owner.clone(), b).await,
+        (404, "unknown_member".into())
+    );
+    assert_eq!(
+        create(owner.clone(), body("web", "", vec![])).await,
+        (400, "bad_title".into())
+    );
+    assert_eq!(
+        create(owner.clone(), body("web", &"가".repeat(81), vec![])).await,
+        (400, "bad_title".into())
+    );
+    // 80 chars is fine; a second open workspace on the same capability is not.
+    let r = post(
+        &fx,
+        &owner,
+        "/v1/workspaces",
+        body("web", &"가".repeat(80), vec![&p[0]]),
+    )
+    .await;
+    let s: WorkspaceSnapshot = serde_json::from_value(ok(r).await).unwrap();
+    assert_eq!(
+        (s.seq, s.state, s.members.len()),
+        (1, WorkspaceState::Open, 2)
+    );
+    assert_eq!(
+        create(owner.clone(), body("web", "제목", vec![])).await,
+        (409, "workspace_exists".into())
+    );
+}
+
+#[tokio::test]
+async fn list_shows_only_mine() {
+    let fx = ws_setup(3).await;
+    let p = &fx.participants;
+    let id = create_ws(&fx, &[&p[0], &p[1], &p[2]]).await;
+    let list = |token: String| {
+        let fx = &fx;
+        async move {
+            let r = send(fx, reqwest::Method::GET, &token, "/v1/workspaces", None).await;
+            serde_json::from_value::<Vec<WorkspaceSummary>>(ok(r).await).unwrap()
+        }
+    };
+    assert!(list(fx.outsider.token.clone()).await.is_empty());
+    let mine = list(p[1].token.clone()).await;
+    assert_eq!(mine.len(), 1);
+    assert_eq!(
+        (
+            mine[0].id.clone(),
+            mine[0].member_count,
+            mine[0].owner_name.as_str(),
+            mine[0].phase,
+            mine[0].seq
+        ),
+        (id.clone(), 4, "주인", WorkspacePhase::Idle, 1)
+    );
+    let r = send(
+        &fx,
+        reqwest::Method::GET,
+        &fx.outsider.token,
+        &format!("/v1/workspaces/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(err(r).await, (404, "unknown_workspace".into()));
+}
+
+#[tokio::test]
+async fn request_limits() {
+    let fx = ws_setup(2).await;
+    let p = &fx.participants;
+    let id = create_ws(&fx, &[&p[0], &p[1]]).await;
+    let path = format!("/v1/workspaces/{id}/requests");
+    for n in 0..5 {
+        request(&fx, &p[0], &id, &format!("요청 {n}")).await;
+    }
+    let r = post(&fx, &p[0].token, &path, json!({"body": "여섯째"})).await;
+    assert_eq!(err(r).await, (409, "queue_full".into()));
+    // Another participant still has room of their own.
+    request(&fx, &p[1], &id, "다른 사람").await;
+    let r = post(&fx, &p[1].token, &path, json!({"body": "   "})).await;
+    assert_eq!(err(r).await, (400, "empty_message".into()));
+    let r = post(
+        &fx,
+        &p[1].token,
+        &path,
+        json!({"body": "a".repeat(64 * 1024 + 1)}),
+    )
+    .await;
+    assert_eq!(err(r).await, (413, "message_too_large".into()));
+    let r = post(&fx, &fx.outsider.token, &path, json!({"body": "몰래"})).await;
+    assert_eq!(err(r).await, (404, "unknown_workspace".into()));
+    let s = snap(&fx, &p[1].token, &id).await;
+    assert_eq!(s.queue.len(), 6);
+    assert_eq!(s.phase, WorkspacePhase::Queued);
+}
+
+#[tokio::test]
+async fn cancel_rights() {
+    let fx = ws_setup(2).await;
+    let (a, b) = (&fx.participants[0], &fx.participants[1]);
+    let id = create_ws(&fx, &[a, b]).await;
+    let cancel = |who: &Member, item: &TaskId| {
+        let (fx, token, path) = (
+            &fx,
+            who.token.clone(),
+            format!("/v1/workspaces/{id}/requests/{item}/cancel"),
+        );
+        async move { post(fx, &token, &path, json!({})).await }
+    };
+    let running = request(&fx, a, &id, "먼저 할 일").await;
+    let mine = request(&fx, a, &id, "버튼 색 바꾸기\n자세한 설명").await;
+    let theirs = request(&fx, b, &id, "제목 바꾸기").await;
+    start_item(&fx, &running.id).await;
+    assert_eq!(
+        err(cancel(b, &mine.id).await).await,
+        (403, "not_your_item".into())
+    );
+    ok(cancel(a, &mine.id).await).await;
+    ok(cancel(&fx.owner, &theirs.id).await).await;
+    assert_eq!(
+        err(cancel(&fx.owner, &running.id).await).await,
+        (409, "not_queued".into())
+    );
+    assert_eq!(
+        err(cancel(a, &mine.id).await).await,
+        (409, "not_queued".into())
+    );
+    let s = snap(&fx, &a.token, &id).await;
+    let cancelled = s.history.iter().find(|i| i.id == mine.id).unwrap();
+    assert_eq!(cancelled.state, ItemState::Cancelled);
+    assert!(cancelled.ended_at.is_some());
+    assert!(s
+        .conversation
+        .iter()
+        .any(|m| m.kind == WsMsgKind::System && m.body == "요청이 취소되었습니다: 버튼 색 바꾸기"));
+    assert!(s.queue.is_empty());
+    let task = get_task(&fx.host, &fx.c, &fx.owner.token, &mine.id).await;
+    assert_eq!(
+        (task.state, task.result.as_deref()),
+        (TaskState::Failed, Some("취소되었습니다."))
+    );
+}
+
+#[tokio::test]
+async fn concurrent_answers_one_wins() {
+    let fx = ws_setup(2).await;
+    let (a, b) = (&fx.participants[0], &fx.participants[1]);
+    let id = create_ws(&fx, &[a, b]).await;
+    let item = request(&fx, a, &id, "색 정하기").await;
+    start_item(&fx, &item.id).await;
+    let q = ask(&fx, &id, &item.id, "어느 색으로 할까요?").await;
+    assert_eq!(
+        snap(&fx, &a.token, &id).await.phase,
+        WorkspacePhase::WaitingAnswer
+    );
+
+    let path = url(&fx.host, &format!("/v1/workspaces/{id}/messages"));
+    let spawn = |token: String, body: &'static str| {
+        let (c, path, q) = (fx.c.clone(), path.clone(), q.clone());
+        tokio::spawn(async move {
+            let r = c
+                .post(path)
+                .bearer_auth(token)
+                .json(&json!({"body": body, "reply_to": q}))
+                .send()
+                .await
+                .unwrap();
+            err(r).await
+        })
+    };
+    let one = spawn(a.token.clone(), "파랑");
+    let two = spawn(b.token.clone(), "빨강");
+    let mut results = [one.await.unwrap(), two.await.unwrap()];
+    results.sort();
+    assert_eq!(results[0].0, 200);
+    assert_eq!(results[1], (409, "already_answered".into()));
+
+    let thread: Vec<Message> =
+        fx.c.get(url(&fx.host, &format!("/v1/tasks/{}/messages", item.id)))
+            .bearer_auth(&fx.owner.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    let answers: Vec<_> = thread
+        .iter()
+        .filter(|m| m.kind == MsgKind::Answer)
+        .collect();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].answered_by, Some(AnsweredBy::Human));
+    assert_eq!(answers[0].from, fx.agent_id);
+
+    let s = snap(&fx, &a.token, &id).await;
+    assert_eq!(s.phase, WorkspacePhase::Running);
+    let question = s.conversation.iter().find(|m| m.id == q).unwrap();
+    assert!(question.answered);
+    let ws_answers: Vec<_> = s
+        .conversation
+        .iter()
+        .filter(|m| m.kind == WsMsgKind::Answer)
+        .collect();
+    assert_eq!(ws_answers.len(), 1);
+    assert_eq!(ws_answers[0].reply_to.as_ref(), Some(&q));
+
+    let chat: WorkspaceMessage =
+        serde_json::from_value(ok(ws_post(&fx, a, &id, json!({"body": "안녕"})).await).await)
+            .unwrap();
+    assert_eq!(chat.kind, WsMsgKind::Chat);
+    let r = ws_post(&fx, b, &id, json!({"body": "답", "reply_to": chat.id})).await;
+    assert_eq!(err(r).await, (422, "not_a_question".into()));
+    let r = ws_post(
+        &fx,
+        b,
+        &id,
+        json!({"body": "답", "reply_to": "no-such-message"}),
+    )
+    .await;
+    assert_eq!(err(r).await, (404, "unknown_message".into()));
+}
+
+#[tokio::test]
+async fn answer_at_thread_cap_is_paused() {
+    let mut fx = ws_setup(1).await;
+    // Same fixture, but on a host whose threads pause after two client messages.
+    fx.host.shutdown().await;
+    fx.host = start_configured(fx.dir.path(), |cfg| cfg.thread_cap = 2).await;
+    fx.c = pinned_client(fx.host.fingerprint);
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let item = request(&fx, a, &id, "질문 많은 일").await;
+    start_item(&fx, &item.id).await;
+    let q1 = ask(&fx, &id, &item.id, "첫 질문").await;
+    // The answer is the second client message: it lands and pauses the thread.
+    ok(ws_post(&fx, a, &id, json!({"body": "첫 답", "reply_to": q1})).await).await;
+    let s = snap(&fx, &a.token, &id).await;
+    assert!(s.conversation.iter().any(|m| m.kind == WsMsgKind::System
+        && m.body
+            == "스레드 메시지 상한에 도달해 작업이 멈췄습니다. 방장이 이어 가기를 눌러야 합니다."));
+    fx.host.resume_thread(&item.id).unwrap();
+    let q2 = ask(&fx, &id, &item.id, "둘째 질문").await;
+    ok(ws_post(&fx, a, &id, json!({"body": "둘째 답", "reply_to": q2})).await).await;
+    let q3_thread =
+        fx.c.post(url(&fx.host, &format!("/v1/tasks/{}/messages", item.id)))
+            .bearer_auth(&fx.owner.token)
+            .json(&PostMessage {
+                from: fx.agent_id.clone(),
+                kind: MsgKind::Question,
+                body: "셋째".into(),
+                needs_human: true,
+                answered_by: None,
+            })
+            .send()
+            .await
+            .unwrap();
+    assert_eq!(q3_thread.status(), 423);
+    let q2_again = ws_post(&fx, a, &id, json!({"body": "또 답", "reply_to": q2})).await;
+    assert_eq!(err(q2_again).await, (409, "already_answered".into()));
+}
+
+#[tokio::test]
+async fn stop_then_heartbeat_is_stale() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let item = request(&fx, a, &id, "오래 걸리는 일").await;
+    let queued = request(&fx, a, &id, "다음 일").await;
+    let lease = start_item(&fx, &item.id).await;
+    let stop = |who: &Member, item: &TaskId| {
+        let (fx, token, path, body) = (
+            &fx,
+            who.token.clone(),
+            format!("/v1/workspaces/{id}/stop"),
+            json!({ "item_id": item }),
+        );
+        async move { post(fx, &token, &path, body).await }
+    };
+    assert_eq!(
+        err(stop(a, &item.id).await).await,
+        (403, "owner_only".into())
+    );
+    assert_eq!(
+        err(stop(&fx.owner, &queued.id).await).await,
+        (409, "not_running".into())
+    );
+    ok(stop(&fx.owner, &item.id).await).await;
+    let s = snap(&fx, &a.token, &id).await;
+    let stopped = s.history.iter().find(|i| i.id == item.id).unwrap();
+    assert_eq!(stopped.state, ItemState::Stopped);
+    assert!(s.current.is_none());
+    assert_eq!(s.phase, WorkspacePhase::Queued);
+    let task = get_task(&fx.host, &fx.c, &fx.owner.token, &item.id).await;
+    assert_eq!(
+        (task.state, task.result.as_deref()),
+        (TaskState::Failed, Some("주인이 작업을 중단했습니다."))
+    );
+    let r = heartbeat(&fx.host, &fx.c, &fx.owner.token, &item.id, &lease).await;
+    assert_eq!(err(r).await, (409, "stale_lease".into()));
+    let r = finish(
+        &fx.host,
+        &fx.c,
+        &fx.owner.token,
+        &item.id,
+        TaskState::Done,
+        "끝",
+        &lease,
+    )
+    .await;
+    assert_eq!(err(r).await, (409, "stale_lease".into()));
+    assert_eq!(
+        err(stop(&fx.owner, &item.id).await).await,
+        (409, "not_running".into())
+    );
+}
+
+#[tokio::test]
+async fn remove_cancels_queued_keeps_running() {
+    let fx = ws_setup(2).await;
+    let (a, b) = (&fx.participants[0], &fx.participants[1]);
+    let id = create_ws(&fx, &[a, b]).await;
+    let running = request(&fx, a, &id, "실행 중").await;
+    start_item(&fx, &running.id).await;
+    let a2 = request(&fx, a, &id, "대기 1").await;
+    let a3 = request(&fx, a, &id, "대기 2").await;
+    let b1 = request(&fx, b, &id, "남는 요청").await;
+    let owner = &fx.owner.token;
+    let r = post(
+        &fx,
+        &a.token,
+        &format!("/v1/workspaces/{id}/members/{}/remove", b.id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(err(r).await, (403, "owner_only".into()));
+    ok(post(
+        &fx,
+        owner,
+        &format!("/v1/workspaces/{id}/members/{}/remove", a.id),
+        json!({}),
+    )
+    .await)
+    .await;
+    let s = snap(&fx, owner, &id).await;
+    for t in [&a2.id, &a3.id] {
+        assert_eq!(
+            s.history.iter().find(|i| &i.id == t).unwrap().state,
+            ItemState::Cancelled
+        );
+    }
+    assert_eq!(
+        s.current.as_ref().map(|i| i.id.clone()),
+        Some(running.id.clone())
+    );
+    assert_eq!(
+        s.queue.iter().map(|i| i.id.clone()).collect::<Vec<_>>(),
+        vec![b1.id.clone()]
+    );
+    assert!(!s.members.iter().any(|m| m.member_id == a.id));
+    assert!(
+        s.conversation
+            .iter()
+            .any(|m| m.kind == WsMsgKind::System
+                && m.body == format!("{} 님을 내보냈습니다.", a.name))
+    );
+    assert_eq!(
+        get_task(&fx.host, &fx.c, owner, &running.id).await.state,
+        TaskState::Claimed
+    );
+    let r = send(
+        &fx,
+        reqwest::Method::GET,
+        &a.token,
+        &format!("/v1/workspaces/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(err(r).await, (404, "unknown_workspace".into()));
+
+    let r = post(
+        &fx,
+        owner,
+        &format!("/v1/workspaces/{id}/members/{}/remove", fx.owner.id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(err(r).await, (422, "cannot_remove_owner".into()));
+    let r = post(&fx, owner, &format!("/v1/workspaces/{id}/leave"), json!({})).await;
+    assert_eq!(err(r).await, (422, "owner_cannot_leave".into()));
+
+    // Leaving works the same way for the member themself.
+    ok(post(
+        &fx,
+        &b.token,
+        &format!("/v1/workspaces/{id}/leave"),
+        json!({}),
+    )
+    .await)
+    .await;
+    let s = snap(&fx, owner, &id).await;
+    assert_eq!(
+        s.history.iter().find(|i| i.id == b1.id).unwrap().state,
+        ItemState::Cancelled
+    );
+    assert!(s
+        .conversation
+        .iter()
+        .any(|m| m.body == format!("{} 님이 나갔습니다.", b.name)));
+    assert_eq!(s.members.len(), 1);
+
+    // An invite brings a departed member back.
+    ok(post(
+        &fx,
+        owner,
+        &format!("/v1/workspaces/{id}/members"),
+        json!({"members": [a.id]}),
+    )
+    .await)
+    .await;
+    assert_eq!(snap(&fx, &a.token, &id).await.members.len(), 2);
+    let r = post(
+        &fx,
+        &a.token,
+        &format!("/v1/workspaces/{id}/members"),
+        json!({"members": [b.id]}),
+    )
+    .await;
+    assert_eq!(err(r).await, (403, "owner_only".into()));
+}
+
+#[tokio::test]
+async fn base_and_changes() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let owner = &fx.owner.token;
+    let base = format!("/v1/workspaces/{id}/base");
+    let r = post(&fx, &a.token, &base, json!({"base_commit": "b0"})).await;
+    assert_eq!(err(r).await, (403, "owner_only".into()));
+    ok(post(&fx, owner, &base, json!({"base_commit": "b0"})).await).await;
+    let r = post(&fx, owner, &base, json!({"base_commit": "b1"})).await;
+    assert_eq!(err(r).await, (409, "base_already_set".into()));
+    assert_eq!(
+        snap(&fx, owner, &id).await.base_commit.as_deref(),
+        Some("b0")
+    );
+
+    let one = request(&fx, a, &id, "하나").await;
+    let two = request(&fx, a, &id, "둘").await;
+    for item in [&one, &two] {
+        let lease = start_item(&fx, &item.id).await;
+        assert_eq!(
+            finish(
+                &fx.host,
+                &fx.c,
+                owner,
+                &item.id,
+                TaskState::Done,
+                "완료",
+                &lease
+            )
+            .await
+            .status(),
+            200
+        );
+    }
+    let put = |token: &str, c: WorkspaceChanges| {
+        let (fx, token, path) = (
+            &fx,
+            token.to_string(),
+            format!("/v1/workspaces/{id}/changes"),
+        );
+        async move {
+            send(
+                fx,
+                reqwest::Method::PUT,
+                &token,
+                &path,
+                Some(json!({ "changes": c })),
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        err(put(&a.token, changes("c2", &two.id)).await).await,
+        (403, "owner_only".into())
+    );
+    ok(put(owner, changes("c2", &two.id)).await).await;
+    assert_eq!(
+        err(put(owner, changes("c1", &one.id)).await).await,
+        (409, "stale_report".into())
+    );
+    let s = snap(&fx, owner, &id).await;
+    assert_eq!(s.changes.as_ref().map(|c| c.head.as_str()), Some("c2"));
+    let h2 = s.history.iter().find(|i| i.id == two.id).unwrap();
+    assert_eq!(h2.commit.as_deref(), Some("c2"));
+    assert_eq!(
+        s.history.iter().find(|i| i.id == one.id).unwrap().commit,
+        None
+    );
+}
+
+#[tokio::test]
+async fn finish_flow() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let owner = &fx.owner.token;
+    let (finish_path, finished_path) = (
+        format!("/v1/workspaces/{id}/finish"),
+        format!("/v1/workspaces/{id}/finished"),
+    );
+    let item = request(&fx, a, &id, "하나").await;
+    let lease = start_item(&fx, &item.id).await;
+    assert_eq!(
+        err(post(&fx, owner, &finish_path, json!({})).await).await,
+        (409, "item_running".into())
+    );
+    assert_eq!(
+        err(post(&fx, a.token.as_str(), &finish_path, json!({})).await).await,
+        (403, "owner_only".into())
+    );
+    assert_eq!(
+        finish(
+            &fx.host,
+            &fx.c,
+            owner,
+            &item.id,
+            TaskState::Done,
+            "완료",
+            &lease
+        )
+        .await
+        .status(),
+        200
+    );
+    let left = request(&fx, a, &id, "남은 요청").await;
+    assert_eq!(
+        err(post(&fx, owner, &finished_path, json!({"pr_url": "x"})).await).await,
+        (409, "not_finishing".into())
+    );
+    ok(post(&fx, owner, &finish_path, json!({})).await).await;
+    let s = snap(&fx, owner, &id).await;
+    assert_eq!(
+        (s.phase, s.state),
+        (WorkspacePhase::Finishing, WorkspaceState::Finishing)
+    );
+    assert_eq!(
+        s.history.iter().find(|i| i.id == left.id).unwrap().state,
+        ItemState::Cancelled
+    );
+    assert!(s
+        .conversation
+        .iter()
+        .any(|m| m.body == "마무리를 시작해 남은 요청 1개를 취소했습니다."));
+    let r = post(
+        &fx,
+        &a.token,
+        &format!("/v1/workspaces/{id}/requests"),
+        json!({"body": "늦은 요청"}),
+    )
+    .await;
+    assert_eq!(err(r).await, (409, "workspace_not_open".into()));
+    assert_eq!(
+        err(post(&fx, owner, &finish_path, json!({})).await).await,
+        (409, "workspace_not_open".into())
+    );
+
+    ok(post(&fx, owner, &finished_path, json!({"error": "푸시 실패"})).await).await;
+    let s = snap(&fx, owner, &id).await;
+    assert_eq!(
+        (s.state, s.end_note.as_deref()),
+        (WorkspaceState::Open, Some("푸시 실패"))
+    );
+    assert!(s
+        .conversation
+        .iter()
+        .any(|m| m.body == "마무리하지 못했습니다: 푸시 실패"));
+
+    ok(post(&fx, owner, &finish_path, json!({})).await).await;
+    let s = snap(&fx, owner, &id).await;
+    assert!(!s
+        .conversation
+        .iter()
+        .any(|m| m.body.starts_with("마무리를 시작해") && m.body.contains("0개")));
+    let pr = "https://github.com/o/web/pull/7";
+    ok(post(&fx, owner, &finished_path, json!({"pr_url": pr})).await).await;
+    let s = snap(&fx, owner, &id).await;
+    assert_eq!(
+        (s.phase, s.pr_url.as_deref()),
+        (WorkspacePhase::Finished, Some(pr))
+    );
+    assert!(s.ended_at.is_some());
+    assert!(s
+        .conversation
+        .iter()
+        .any(|m| m.kind == WsMsgKind::System && m.body == format!("PR 을 만들었습니다: {pr}")));
+    assert_eq!(
+        err(post(&fx, owner, &finished_path, json!({"pr_url": pr})).await).await,
+        (409, "not_finishing".into())
+    );
+    // The capability is free again once the workspace is finished.
+    create_ws(&fx, &[]).await;
+}
+
+#[tokio::test]
+async fn close_cancels_queued() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    let owner = &fx.owner.token;
+    let close = format!("/v1/workspaces/{id}/close");
+    let item = request(&fx, a, &id, "하나").await;
+    let lease = start_item(&fx, &item.id).await;
+    let queued = request(&fx, a, &id, "둘").await;
+    assert_eq!(
+        err(post(&fx, owner, &close, json!({})).await).await,
+        (409, "item_running".into())
+    );
+    assert_eq!(
+        err(post(&fx, &a.token, &close, json!({})).await).await,
+        (403, "owner_only".into())
+    );
+    assert_eq!(
+        finish(
+            &fx.host,
+            &fx.c,
+            owner,
+            &item.id,
+            TaskState::Done,
+            "완료",
+            &lease
+        )
+        .await
+        .status(),
+        200
+    );
+    ok(post(&fx, owner, &close, json!({})).await).await;
+    let s = snap(&fx, &a.token, &id).await;
+    assert_eq!(s.phase, WorkspacePhase::Closed);
+    assert!(s.ended_at.is_some());
+    assert_eq!(
+        s.history.iter().find(|i| i.id == queued.id).unwrap().state,
+        ItemState::Cancelled
+    );
+    assert!(s
+        .conversation
+        .iter()
+        .any(|m| m.body == "주인이 공동 작업 공간을 닫았습니다."));
+    let r = ws_post(&fx, a, &id, json!({"body": "아직 있나요"})).await;
+    assert_eq!(err(r).await, (409, "workspace_not_open".into()));
+    assert_eq!(
+        err(post(&fx, owner, &close, json!({})).await).await,
+        (409, "workspace_not_open".into())
+    );
+}
+
+#[tokio::test]
+async fn seq_bumps_once_per_write_and_reads_do_not() {
+    let fx = ws_setup(3).await;
+    let p = &fx.participants;
+    let (a, b, c) = (&p[0], &p[1], &p[2]);
+    let id = create_ws(&fx, &[a, b]).await;
+    let owner = &fx.owner.token;
+    let ws = |rest: &str| format!("/v1/workspaces/{id}{rest}");
+    let seq = || {
+        let fx = &fx;
+        let id = id.clone();
+        async move { snap(fx, &fx.owner.token, &id).await.seq }
+    };
+    let mut expect = seq().await;
+    assert_eq!(expect, 1);
+    macro_rules! write {
+        ($e:expr) => {{
+            let out = $e;
+            expect += 1;
+            assert_eq!(seq().await, expect, "{}", stringify!($e));
+            out
+        }};
+    }
+    let one = write!(request(&fx, a, &id, "하나").await);
+    let two = write!(request(&fx, a, &id, "둘").await);
+    write!(
+        ok(post(
+            &fx,
+            &a.token,
+            &ws(&format!("/requests/{}/cancel", two.id)),
+            json!({})
+        )
+        .await)
+        .await
+    );
+    write!(ok(ws_post(&fx, b, &id, json!({"body": "안녕하세요"})).await).await);
+    write!(ok(post(&fx, owner, &ws("/members"), json!({"members": [c.id]})).await).await);
+    write!(ok(post(&fx, &c.token, &ws("/leave"), json!({})).await).await);
+    write!(
+        ok(post(
+            &fx,
+            owner,
+            &ws(&format!("/members/{}/remove", b.id)),
+            json!({})
+        )
+        .await)
+        .await
+    );
+    write!(ok(post(&fx, owner, &ws("/base"), json!({"base_commit": "b0"})).await).await);
+    start_item(&fx, &one.id).await;
+    expect = seq().await;
+    let q = write!(ask(&fx, &id, &one.id, "질문").await);
+    write!(ok(ws_post(&fx, a, &id, json!({"body": "답", "reply_to": q})).await).await);
+    write!(ok(post(&fx, owner, &ws("/stop"), json!({"item_id": one.id})).await).await);
+    write!(
+        ok(send(
+            &fx,
+            reqwest::Method::PUT,
+            owner,
+            &ws("/changes"),
+            Some(json!({"changes": changes("c1", &one.id)}))
+        )
+        .await)
+        .await
+    );
+    write!(ok(post(&fx, owner, &ws("/finish"), json!({})).await).await);
+    write!(ok(post(&fx, owner, &ws("/finished"), json!({"error": "실패"})).await).await);
+    write!(ok(post(&fx, owner, &ws("/close"), json!({})).await).await);
+
+    let first = raw(&fx, owner, &id).await;
+    let second = raw(&fx, &a.token, &id).await;
+    assert_eq!(first, second, "owner and participant see the same bytes");
+    assert_eq!(seq().await, expect, "reads do not bump seq");
+}
+
+#[tokio::test]
+async fn file_store_reopens_with_seq() {
+    let fx = ws_setup(1).await;
+    let a = &fx.participants[0];
+    let id = create_ws(&fx, &[a]).await;
+    request(&fx, a, &id, "하나").await;
+    ok(ws_post(&fx, a, &id, json!({"body": "말"})).await).await;
+    let before = raw(&fx, &a.token, &id).await;
+    let WsFixture {
+        host,
+        dir,
+        participants,
+        ..
+    } = fx;
+    host.shutdown().await;
+    let host = start(dir.path()).await;
+    let c = pinned_client(host.fingerprint);
+    let r = c
+        .get(url(&host, &format!("/v1/workspaces/{id}")))
+        .bearer_auth(&participants[0].token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let after = r.bytes().await.unwrap().to_vec();
+    let s: WorkspaceSnapshot = serde_json::from_slice(&after).unwrap();
+    assert_eq!(s.seq, 3);
+    assert_eq!(after, before);
+}

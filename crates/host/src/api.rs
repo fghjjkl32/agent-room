@@ -1,6 +1,6 @@
 //! HTTP surface of the room server. Everything except the join routes needs a bearer token.
 
-use crate::{artifacts, queue, threads};
+use crate::{artifacts, queue, threads, workspaces as ws};
 use crate::store::{JoinOutcome, JoinRequest};
 use crate::{random_secret, sha256_hex, Audience, Envelope, HostState};
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -32,6 +32,20 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/tasks/{id}/artifacts", get(artifacts::list_for_task))
         .route("/v1/artifacts", post(artifacts::upload).layer(DefaultBodyLimit::disable()))
         .route("/v1/artifacts/{id}", get(artifacts::download))
+        .route("/v1/workspaces", post(ws::ws_create).get(ws::ws_list))
+        .route("/v1/workspaces/{id}", get(ws::ws_get))
+        .route("/v1/workspaces/{id}/requests", post(ws::ws_request))
+        .route("/v1/workspaces/{id}/requests/{task_id}/cancel", post(ws::ws_cancel))
+        .route("/v1/workspaces/{id}/messages", post(ws::ws_post))
+        .route("/v1/workspaces/{id}/stop", post(ws::ws_stop))
+        .route("/v1/workspaces/{id}/members", post(ws::ws_invite))
+        .route("/v1/workspaces/{id}/members/{member_id}/remove", post(ws::ws_remove))
+        .route("/v1/workspaces/{id}/leave", post(ws::ws_leave))
+        .route("/v1/workspaces/{id}/base", post(ws::ws_base))
+        .route("/v1/workspaces/{id}/changes", put(ws::ws_changes))
+        .route("/v1/workspaces/{id}/finish", post(ws::ws_finish))
+        .route("/v1/workspaces/{id}/finished", post(ws::ws_finished))
+        .route("/v1/workspaces/{id}/close", post(ws::ws_close))
         .layer(middleware::from_fn_with_state(state.clone(), require_member));
     Router::new()
         .route("/v1/join", post(join))

@@ -190,3 +190,58 @@ pub async fn start_configured(dir: &std::path::Path, f: impl FnOnce(&mut HostCon
     f(&mut cfg);
     start_host(cfg).await.unwrap()
 }
+
+/// Joins with a fresh invite and leaves the member pending (not approved).
+pub async fn join_pending(h: &HostHandle, c: &reqwest::Client, name: &str) -> proto::MemberId {
+    let inv = h.create_invite();
+    let body: serde_json::Value = c
+        .post(url(h, "/v1/join"))
+        .json(&serde_json::json!({"secret": inv.secret, "member_name": name}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    proto::MemberId(body["member_id"].as_str().unwrap().to_string())
+}
+
+/// An approved room member as tests drive it.
+pub struct Member {
+    pub id: proto::MemberId,
+    pub token: String,
+    pub name: String,
+}
+
+/// A host with an owner whose agent has a `code` capability `web` and a `lending` capability
+/// `lend`, `n_participants` more approved members to invite, and one approved outsider.
+pub struct WsFixture {
+    pub host: HostHandle,
+    pub c: reqwest::Client,
+    pub owner: Member,
+    pub agent_id: proto::AgentId,
+    pub participants: Vec<Member>,
+    pub outsider: Member,
+    pub dir: tempfile::TempDir,
+}
+
+pub async fn ws_setup(n_participants: usize) -> WsFixture {
+    let dir = tempfile::tempdir().unwrap();
+    let host = start(dir.path()).await;
+    let c = pinned_client(host.fingerprint);
+    let member = |id: proto::MemberId, token: String, name: &str| Member { id, token, name: name.to_string() };
+    let (id, token) = join_member(&host, &c, "주인").await;
+    let owner = member(id, token, "주인");
+    let mut lend = cap("lend", "/Users/me/lend", None);
+    lend.kind = "lending".into();
+    let agent_id = register_agent(&host, &c, &owner.token, "코더", vec![cap("web", "/Users/me/web", Some("github.com/o/web")), lend]).await;
+    let mut participants = Vec::new();
+    for n in 0..n_participants {
+        let name = format!("참여자{n}");
+        let (id, token) = join_member(&host, &c, &name).await;
+        participants.push(member(id, token, &name));
+    }
+    let (id, token) = join_member(&host, &c, "구경꾼").await;
+    let outsider = member(id, token, "구경꾼");
+    WsFixture { host, c, owner, agent_id, participants, outsider, dir }
+}

@@ -418,6 +418,10 @@ fn require_claimer(store: &Store, id: &TaskId, member: &MemberId) -> Result<Agen
     let task = store.task(id).map_err(internal)?.ok_or(ApiError(StatusCode::NOT_FOUND, "unknown_task"))?;
     // A paused thread keeps its claim: `claimed_by` is only set while someone holds the task.
     let (TaskState::Claimed | TaskState::Paused, Some(agent)) = (task.state, task.claimed_by) else {
+        // The owner stopped this workspace item: its lease was revoked (plan R3).
+        if task.workspace_id.is_some() && store.item_end_reason(id).map_err(internal)?.as_deref() == Some("stopped") {
+            return Err(ApiError(StatusCode::CONFLICT, "stale_lease"));
+        }
         return Err(ApiError(StatusCode::CONFLICT, "not_claimed"));
     };
     match store.agent_row(&agent).map_err(internal)? {
