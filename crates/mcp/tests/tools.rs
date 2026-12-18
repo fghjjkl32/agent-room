@@ -402,3 +402,25 @@ async fn runner_session_downloads_into_its_own_folder() {
     let p = text(&call(&u, "download_artifact", serde_json::json!({"room": "테스트방", "artifact_id": art.as_str()})).await.unwrap());
     assert!(Path::new(&p).starts_with(&f.downloads), "{p}");
 }
+
+#[test]
+fn attachments_from_personal_folders_need_an_access_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap().join("home");
+    let ar = home.join(".agent-room");
+    for d in ["Documents", "Desktop", "Downloads", "Pictures", "Library/Messages", "dev/web"] {
+        std::fs::create_dir_all(home.join(d)).unwrap();
+    }
+    for f in ["Documents/memo.txt", "Desktop/a.png", "Downloads/b.pdf", "Pictures/c.jpg", "Library/Messages/chat.db", "dev/web/spec.txt"] {
+        std::fs::write(home.join(f), "x").unwrap();
+    }
+    // No `[access]` folders: personal folders are refused, everything else in the home is fine.
+    for bad in ["~/Documents/memo.txt", "~/Desktop/a.png", "~/Downloads/b.pdf", "~/Pictures/c.jpg", "~/Library/Messages/chat.db"] {
+        let err = mcp::check_attachment(bad, &ar, &home, &[]).unwrap_err();
+        assert!(err.contains("개인 폴더"), "{bad}: {err}");
+    }
+    assert!(mcp::check_attachment("~/dev/web/spec.txt", &ar, &home, &[]).is_ok());
+    // The owner chose a folder under Documents: files there may be sent.
+    let rules = vec![ScopeRule::Folder("~/Documents".into())];
+    assert!(mcp::check_attachment("~/Documents/memo.txt", &ar, &home, &rules).is_ok());
+}

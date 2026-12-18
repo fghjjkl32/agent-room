@@ -258,6 +258,12 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
     if !folders.is_empty() && !folders.iter().any(|dir| canonical.starts_with(canonical_or_same(dir))) {
         return Err(refused());
     }
+    // Without `[access]` folders nobody chose what may leave: personal folders stay on the PC.
+    if folders.is_empty() && proto::PERSONAL_FOLDERS.iter().any(|f| canonical.starts_with(home.join(f))) {
+        return Err(format!(
+            "첨부 파일 '{path}' 은 개인 폴더(데스크톱, 문서, 다운로드, 사진, 동영상, 음악, Library)에 있어 보낼 수 없습니다. 프로젝트 폴더로 옮기거나 runner.toml 의 [access] allow 에 그 폴더를 적어 주세요."
+        ));
+    }
     Ok(canonical)
 }
 

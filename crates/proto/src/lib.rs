@@ -317,6 +317,11 @@ impl ScopeRule {
     }
 }
 
+/// Home folders (relative to `~`) that hold the PC owner's personal files and app data (spec
+/// §12.6): personal documents and media, and `Library` (messengers, mail, browsers, keychain,
+/// photos, contacts, calendars, iCloud Drive). Nothing in them leaves the PC through a request.
+pub const PERSONAL_FOLDERS: [&str; 7] = ["Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music", "Library"];
+
 /// Turns an https/ssh git remote into `host/owner/repo` (no `.git`, no credentials).
 pub fn normalize_remote(url: &str) -> Option<String> {
     let url = url.trim();
