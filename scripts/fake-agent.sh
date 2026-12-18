@@ -12,6 +12,10 @@
 #   BACKGROUND leave `sleep 30` running in the background holding stdout (pid in bg.pid)
 #   ANSWER_OK / ANSWER_UNSURE / ANSWER_SILENT  (requester-side answer runs) call the MCP `reply`
 #           tool over curl: a normal answer, an answer with needs_human=true, or no reply at all
+#   QUESTION_FIRST  (task runs only: prompt header "# Agent Room 요청") post a Question via `reply`
+#           whose text carries ANSWER_OK (so the requester's auto-answer run, which runs this same
+#           script, answers it), poll `get_thread` until an Answer arrives (60 s max), then commit
+#           birth-year.txt so a PR is opened
 # Always writes agent-room-out/hello.txt. The final answer is the prompt's first line.
 set -u
 
@@ -23,11 +27,10 @@ json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
-# mcp_reply ROOM TASK BODY NEEDS_HUMAN(true|false): calls the MCP `reply` tool over streamable HTTP
-# with the runner session header (initialize -> notifications/initialized -> tools/call). Handles the
-# Mcp-Session-Id header and both JSON and SSE (`data:`) responses. Prints the tool response body.
-# Reusable by later markers (e.g. a question asked by a worker-side run).
-mcp_reply() {
+# mcp_call TOOL ARGS_JSON: calls an MCP tool over streamable HTTP with the runner session header
+# (initialize -> notifications/initialized -> tools/call). Handles the Mcp-Session-Id header and both
+# JSON and SSE (`data:`) responses. Prints the tool response body.
+mcp_call() {
   _url="${AGENT_ROOM_MCP_URL:?}"
   _hdrs=$(mktemp)
   _acc='Accept: application/json, text/event-stream'
@@ -41,8 +44,13 @@ mcp_reply() {
   curl -s --max-time 30 -o /dev/null -H "$_ct" -H "$_acc" -H "$_ses" -H "$_sidh" -X POST "$_url" \
     -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
   curl -s --max-time 30 -H "$_ct" -H "$_acc" -H "$_ses" -H "$_sidh" -X POST "$_url" \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"reply\",\"arguments\":{\"room\":\"$1\",\"task_id\":\"$2\",\"body\":\"$(json_escape "$3")\",\"needs_human\":$4}}}" \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" \
     | sed -n 's/^data: *//p;/^{/p'
+}
+
+# mcp_reply ROOM TASK BODY NEEDS_HUMAN(true|false): the `reply` tool.
+mcp_reply() {
+  mcp_call reply "{\"room\":\"$1\",\"task_id\":\"$2\",\"body\":\"$(json_escape "$3")\",\"needs_human\":$4}"
 }
 
 tool_use() { # name, input-json
@@ -69,6 +77,25 @@ if grep -q COMMIT "$prompt_file"; then
   git add fake-change.txt
   git -c user.name="fake agent" -c user.email=fake@example.com -c commit.gpgsign=false commit -q --no-verify -m "fake: add fake-change.txt"
   tool_use Bash '{"command":"git commit -m \"fake: add fake-change.txt\""}'
+fi
+
+if grep -q QUESTION_FIRST "$prompt_file" && printf '%s' "$first" | grep -q '^# Agent Room 요청'; then
+  room=$(sed -n 's/.*방 id \([0-9A-Za-z_-]*\),.*/\1/p' "$prompt_file" | head -n 1)
+  task="${AGENT_ROOM_TASK_ID:-}"
+  mcp_reply "$room" "$task" "birthYear 는 숫자(연도 4자리)로 저장할까요? ANSWER_OK" false > /dev/null
+  thread=$(mktemp)
+  i=0
+  while [ $i -lt 60 ]; do
+    mcp_call get_thread "{\"room\":\"$room\",\"task_id\":\"$task\"}" > "$thread"
+    if grep -Eq 'kind[\\"]*:[\\"]*answer' "$thread"; then break; fi
+    sleep 1
+    i=$((i + 1))
+  done
+  rm -f "$thread"
+  printf 'birthYear: number\n' > birth-year.txt
+  tool_use Write "{\"file_path\":\"$(json_escape "$PWD/birth-year.txt")\",\"content\":\"birthYear\"}"
+  git add birth-year.txt
+  git -c user.name="fake agent" -c user.email=fake@example.com -c commit.gpgsign=false commit -q --no-verify -m "fake: add birthYear"
 fi
 
 if grep -q SESSION "$prompt_file"; then

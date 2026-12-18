@@ -133,3 +133,35 @@ async fn fingerprint_stable_across_restart() {
     let other = pinned_client([0u8; 32]);
     assert!(other.get(url(&h2, "/v1/room")).send().await.is_err());
 }
+
+#[tokio::test]
+async fn invite_carries_advertised_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = common::start_configured(dir.path(), |c| c.advertise_addr = Some("192.168.0.23".parse().unwrap())).await;
+    let inv = h.create_invite();
+    assert_eq!(inv.addr, "192.168.0.23".parse::<std::net::IpAddr>().unwrap());
+    assert_eq!(inv.port, h.addr.port());
+    assert_eq!(h.addr.ip(), "127.0.0.1".parse::<std::net::IpAddr>().unwrap(), "still bound where asked");
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_closes_event_sockets() {
+    use futures_util::StreamExt;
+    let dir = tempfile::tempdir().unwrap();
+    let h = start(dir.path()).await;
+    let c = pinned_client(h.fingerprint);
+    let (_member, token) = common::join_member(&h, &c, "민수").await;
+    let mut ws = common::ws_connect(&h, &token).await.unwrap();
+    h.shutdown().await;
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match ws.next().await {
+                None | Some(Err(_)) | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "event socket stayed open after shutdown");
+}

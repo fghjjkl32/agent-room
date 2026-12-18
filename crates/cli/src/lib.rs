@@ -1,0 +1,540 @@
+//! Library side of the `agent-room` binary: the `serve` loop (runner, auto answer, local MCP)
+//! and small helpers shared by the subcommands. Kept as a library so the end-to-end test can run
+//! `serve` with injected token storage, git credentials and PR API addresses (no keychain, no
+//! network).
+
+use anyhow::{Context, Result};
+use futures_util::StreamExt;
+use mcp::{load_or_create_mcp_token, serve_mcp, McpHandle, RoomRegistry};
+use member::{load_saved_rooms, FileTokenStore, IfaceAddr, KeychainTokenStore, RoomClient, TokenStore};
+use proto::{AgentId, AnsweredBy, Event, Message, MsgKind, TaskId, TaskState, TaskView, Target, WorklogEntry, WorklogKind};
+use runner::{
+    handle_event, run_task, AgentCfg, AnswerCfg, AnswerTracker, ApiBases, CapabilityCfg, CapabilityKind, CredsSource, HumanNeeded, PrPostRun, RunContext,
+    RunOutcome, RunnerConfig,
+};
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use tokio::task::AbortHandle;
+
+/// Default port of the room host.
+pub const DEFAULT_HOST_PORT: u16 = 7420;
+/// Default port of the local MCP server (`127.0.0.1` only).
+pub const DEFAULT_MCP_PORT: u16 = 7421;
+
+/// Where `serve` writes its human-readable lines.
+pub type Output = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Prints to stdout.
+pub fn stdout_output() -> Output {
+    Arc::new(|l: &str| println!("{l}"))
+}
+
+/// The user's home directory (`~`).
+pub fn user_home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Token storage for this machine: the OS keychain, or files under `<home>/tokens` (0600) when
+/// `AGENT_ROOM_TOKENS=file` (machines without a usable keychain). The folder name matters: the
+/// runner's Claude deny rules cover `<home>/tokens/**` (R24a).
+pub fn token_store(home: &Path) -> Arc<dyn TokenStore> {
+    if std::env::var("AGENT_ROOM_TOKENS").is_ok_and(|v| v == "file") {
+        Arc::new(FileTokenStore::new(home.join("tokens")))
+    } else {
+        Arc::new(KeychainTokenStore)
+    }
+}
+
+/// The address the host listens on and puts in invites: the first private (RFC 1918),
+/// non-loopback IPv4 of this machine. The host binds to that one address rather than `0.0.0.0`,
+/// so it is not reachable on other interfaces (VPN, docker bridges, public addresses).
+pub fn pick_lan_ip(ifaces: &[IfaceAddr]) -> Option<Ipv4Addr> {
+    ifaces.iter().map(|i| i.ip).find(|ip| ip.is_private() && !ip.is_loopback())
+}
+
+/// What `agent-room mcp-config` prints: the Claude Code command and the Codex config snippet,
+/// both carrying the local bearer token (R22).
+pub fn mcp_config_text(port: u16, token: &str) -> String {
+    let url = format!("http://127.0.0.1:{port}/mcp");
+    format!(
+        "Claude Code 에 연결하려면 이 명령을 실행하세요:\n\
+         claude mcp add --transport http agent-room {url} --header \"Authorization: Bearer {token}\"\n\
+         \n\
+         Codex 는 ~/.codex/config.toml 에 아래 내용을 넣으세요:\n\
+         [mcp_servers.agent-room]\n\
+         url = \"{url}\"\n\
+         \n\
+         [mcp_servers.agent-room.http_headers]\n\
+         Authorization = \"Bearer {token}\"\n\
+         \n\
+         이 토큰은 이 PC 의 다른 프로그램이 내 이름으로 요청을 보내지 못하게 막는 비밀 값입니다. 다른 사람에게 보여 주지 마세요.\n"
+    )
+}
+
+/// Korean label for a message kind, as shown by `agent-room log` and `serve`.
+pub fn kind_label(m: &Message) -> String {
+    match m.kind {
+        MsgKind::Request => "요청".into(),
+        MsgKind::Question => "질문".into(),
+        MsgKind::Answer => match m.answered_by {
+            Some(AnsweredBy::Ai) => "답변 (AI 자동 답변)".into(),
+            Some(AnsweredBy::Human) => "답변 (사람)".into(),
+            None => "답변".into(),
+        },
+        MsgKind::Result => "결과".into(),
+        MsgKind::Failure => "실패".into(),
+        MsgKind::System => "안내".into(),
+    }
+}
+
+fn worklog_label(k: WorklogKind) -> &'static str {
+    match k {
+        WorklogKind::Read => "읽음",
+        WorklogKind::Edit => "수정",
+        WorklogKind::Command => "명령",
+        WorklogKind::Note => "메모",
+        WorklogKind::Usage => "사용량",
+    }
+}
+
+pub fn state_label(s: TaskState) -> &'static str {
+    match s {
+        TaskState::Queued => "대기 중",
+        TaskState::Claimed => "처리 중",
+        TaskState::Done => "완료",
+        TaskState::Failed => "실패",
+        TaskState::Paused => "멈춤 (메시지 한도)",
+    }
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()
+}
+
+/// `agent-room log`: the thread (the request first, AI vs human answers marked) and the worklog,
+/// merged in time order. `names` maps agent ids to names.
+pub fn format_log(task: &TaskView, thread: &[Message], worklog: &[WorklogEntry], names: &HashMap<AgentId, String>, fmt_time: &dyn Fn(i64) -> String) -> String {
+    let name = |id: &AgentId| names.get(id).cloned().unwrap_or_else(|| id.to_string());
+    let target = match &task.target {
+        Target::Agent(id) => name(id),
+        Target::Capability(c) => c.clone(),
+    };
+    let mut out = format!("작업 {} · {} → {} · 상태: {}\n", task.id, name(&task.from_agent), target, state_label(task.state));
+    // (time, order within the same time: messages before worklog lines, text)
+    let mut lines: Vec<(i64, u8, String)> = vec![(task.created_at, 0, format!("[요청] {}: {}", name(&task.from_agent), task.body.trim()))];
+    for m in thread {
+        let flag = if m.needs_human { " [사람 확인 필요]" } else { "" };
+        lines.push((m.at, 0, format!("[{}]{flag} {}: {}", kind_label(m), name(&m.from), m.body.trim())));
+    }
+    for w in worklog {
+        lines.push((w.at, 1, format!("  · 작업 기록 ({}): {}", worklog_label(w.kind), w.text.trim())));
+    }
+    lines.sort_by_key(|(at, o, _)| (*at, *o));
+    for (at, _, text) in lines {
+        out.push_str(&format!("{} {text}\n", fmt_time(at)));
+    }
+    out
+}
+
+/// Everything `serve` needs. [`ServeOptions::new`] gives production defaults except the parts a
+/// test must inject anyway (home, token store, git credentials).
+pub struct ServeOptions {
+    /// Agent Room home (`~/.agent-room` or `AGENT_ROOM_HOME`): rooms.json, runner.toml, mcp-token.
+    pub home: PathBuf,
+    /// `~` for scope rules and tilde expansion.
+    pub user_home: PathBuf,
+    /// `None` → `<home>/runner.toml`.
+    pub runner_config: Option<PathBuf>,
+    pub tokens: Arc<dyn TokenStore>,
+    /// Local MCP port (0 = any free port).
+    pub mcp_port: u16,
+    /// `None` → `~/AgentRoom/받은 파일/`.
+    pub download_dir: Option<PathBuf>,
+    /// Git host credentials for PRs (production: `KeychainCreds`).
+    pub creds: Arc<dyn CredsSource>,
+    pub api: ApiBases,
+    pub output: Output,
+}
+
+impl ServeOptions {
+    pub fn new(home: PathBuf, tokens: Arc<dyn TokenStore>, creds: Arc<dyn CredsSource>) -> ServeOptions {
+        ServeOptions {
+            home,
+            user_home: user_home(),
+            runner_config: None,
+            tokens,
+            mcp_port: DEFAULT_MCP_PORT,
+            download_dir: None,
+            creds,
+            api: ApiBases::default(),
+            output: stdout_output(),
+        }
+    }
+}
+
+/// A running `serve`. Dropping it stops the MCP server; call [`ServeHandle::shutdown`] to also stop
+/// the room loops and any runs.
+pub struct ServeHandle {
+    mcp: McpHandle,
+    mcp_token: String,
+    tasks: Arc<Mutex<Vec<AbortHandle>>>,
+}
+
+impl ServeHandle {
+    pub fn mcp_url(&self) -> String {
+        self.mcp.url()
+    }
+
+    /// The bearer token a user's AI client must send to the local MCP.
+    pub fn mcp_token(&self) -> &str {
+        &self.mcp_token
+    }
+
+    pub async fn shutdown(self) {
+        for t in self.tasks.lock().unwrap().drain(..) {
+            t.abort();
+        }
+        self.mcp.shutdown().await;
+    }
+}
+
+/// Starts the local MCP server, connects every saved room, registers this PC's agents and runs
+/// the room loops (take tasks, run them, answer questions on our own requests). Returns once
+/// everything is connected and registered.
+pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
+    let out = opts.output.clone();
+    let path = opts.runner_config.clone().unwrap_or_else(|| RunnerConfig::default_path(&opts.home));
+    let (cfg, warnings) = if path.exists() {
+        RunnerConfig::load(&path, &opts.user_home)?
+    } else {
+        out(&format!("{} 이 없어 이 PC 는 요청을 받지 않고 보내기만 합니다.", path.display()));
+        RunnerConfig::from_toml_str("", &opts.user_home)?
+    };
+    for w in warnings {
+        out(&w);
+    }
+
+    let token = load_or_create_mcp_token(&opts.home).context("로컬 MCP 토큰을 만들지 못했습니다")?;
+    let mut registry = RoomRegistry::new(token.clone());
+    if let Some(d) = &opts.download_dir {
+        registry = registry.with_download_dir(d.clone());
+    }
+    let registry = Arc::new(registry);
+    let mcp = serve_mcp(registry.clone(), opts.mcp_port).await.context("로컬 MCP 서버를 시작하지 못했습니다")?;
+    let mcp_url = mcp.url();
+    out(&format!("로컬 MCP: {mcp_url}"));
+
+    let tasks: Arc<Mutex<Vec<AbortHandle>>> = Arc::default();
+    let (human_tx, mut human_rx) = tokio::sync::mpsc::unbounded_channel::<HumanNeeded>();
+    {
+        let out = out.clone();
+        let h = tokio::spawn(async move {
+            while let Some(HumanNeeded { task_id }) = human_rx.recv().await {
+                out(&format!("[사람 확인 필요] 작업 {task_id}: 상대 에이전트의 질문에 AI 가 확실히 답하지 못했습니다. `agent-room log {task_id}` 로 확인해 주세요."));
+            }
+        });
+        tasks.lock().unwrap().push(h.abort_handle());
+    }
+
+    let rooms = load_saved_rooms(&opts.home)?;
+    if rooms.is_empty() {
+        out("저장된 방이 없습니다. 먼저 `agent-room join <초대 코드> --as <이름>` 으로 방에 참여해 주세요.");
+    }
+    let cfg = Arc::new(cfg);
+    for saved in rooms {
+        let client = match RoomClient::connect_with(&saved, &*opts.tokens).await {
+            Ok(c) => c,
+            Err(e) => {
+                out(&format!("방 '{}' 에 연결하지 못했습니다: {e}", saved.room_name));
+                continue;
+            }
+        };
+        registry.add_room(saved.room_name.clone(), client.clone());
+        let answer = cfg.agent.first().map(|a| {
+            let mut c = AnswerCfg::new(opts.home.clone(), registry.clone(), mcp_url.clone(), a.clone());
+            c.user_home = opts.user_home.clone();
+            c.notify = Some(human_tx.clone());
+            c
+        });
+        let room = Arc::new(Room {
+            name: saved.room_name.clone(),
+            client,
+            cfg: cfg.clone(),
+            registry: registry.clone(),
+            mcp_url: mcp_url.clone(),
+            home: opts.home.clone(),
+            user_home: opts.user_home.clone(),
+            creds: opts.creds.clone(),
+            api: opts.api.clone(),
+            out: out.clone(),
+            answer,
+            tracker: AnswerTracker::default(),
+            agent_ids: Mutex::default(),
+            running: Mutex::default(),
+            in_flight: Mutex::default(),
+            tasks: tasks.clone(),
+        });
+        room.register().await?;
+        out(&format!("방 '{}' 에 연결했습니다.", room.name));
+        let r = room.clone();
+        let h = tokio::spawn(async move { r.event_loop().await });
+        tasks.lock().unwrap().push(h.abort_handle());
+    }
+    Ok(ServeHandle { mcp, mcp_token: token, tasks })
+}
+
+type BoxFut = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// One connected room on this PC.
+struct Room {
+    name: String,
+    client: RoomClient,
+    cfg: Arc<RunnerConfig>,
+    registry: Arc<RoomRegistry>,
+    mcp_url: String,
+    home: PathBuf,
+    user_home: PathBuf,
+    creds: Arc<dyn CredsSource>,
+    api: ApiBases,
+    out: Output,
+    answer: Option<AnswerCfg>,
+    tracker: AnswerTracker,
+    /// This member's agents in the room: name → id.
+    agent_ids: Mutex<HashMap<String, AgentId>>,
+    /// Runs in progress per (agent, capability), for `max_concurrent`.
+    running: Mutex<HashMap<(String, String), u32>>,
+    /// Tasks being looked at or run here, so a repeated announcement does not start a second run.
+    in_flight: Mutex<HashSet<TaskId>>,
+    tasks: Arc<Mutex<Vec<AbortHandle>>>,
+}
+
+impl Room {
+    fn say(&self, line: &str) {
+        (self.out)(&format!("[{}] {line}", self.name));
+    }
+
+    fn spawn(&self, f: BoxFut) {
+        let h = tokio::spawn(f);
+        let mut tasks = self.tasks.lock().unwrap();
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(h.abort_handle());
+    }
+
+    /// Sends this PC's agents (enabled capabilities only) and learns their ids. Capabilities the
+    /// room's scope rules refuse are reported and never run.
+    async fn register(&self) -> Result<()> {
+        let resp = self.client.register_agents(&self.cfg.registrations(&self.user_home)).await.context("에이전트를 방에 등록하지 못했습니다")?;
+        for r in resp.rejected {
+            self.say(&format!("'{}' 의 할 줄 아는 일 '{}' 은 방 작업 범위 밖이라 등록하지 않았습니다 ({}).", r.agent, r.capability, r.reason));
+        }
+        let me = self.client.member_id().clone();
+        let mine: HashMap<String, AgentId> = self.client.agents().await?.into_iter().filter(|a| a.member_id == me).map(|a| (a.name, a.id)).collect();
+        if let Some(first) = self.cfg.agent.first().and_then(|a| mine.get(&a.name)) {
+            self.registry.set_default_agent(self.client.room_id().clone(), first.clone());
+        }
+        *self.agent_ids.lock().unwrap() = mine;
+        Ok(())
+    }
+
+    async fn event_loop(self: Arc<Self>) {
+        let mut events = Box::pin(self.client.events());
+        while let Some(ev) = events.next().await {
+            self.on_event(ev);
+        }
+    }
+
+    fn on_event(self: &Arc<Self>, ev: Event) {
+        match ev {
+            Event::TaskAvailable { task_id } => self.spawn(self.clone().take_boxed(task_id)),
+            Event::TaskStateChanged { task_id, state } => {
+                self.say(&format!("작업 {task_id}: {}", state_label(state)));
+                if state == TaskState::Queued {
+                    self.spawn(self.clone().take_boxed(task_id));
+                }
+            }
+            Event::NewMessage(m) => {
+                self.say(&format!("작업 {} [{}] {}", m.task_id, kind_label(&m), first_line(&m.body)));
+                if m.kind == MsgKind::Question {
+                    let me = self.clone();
+                    self.spawn(Box::pin(async move { me.answer(Event::NewMessage(m)).await }));
+                }
+            }
+            Event::ThreadPaused { task_id } => {
+                self.say(&format!("작업 {task_id} 의 대화가 메시지 한도에 닿아 멈췄습니다. 방장이 `resume {task_id}` 로 이어 갈 수 있습니다."));
+            }
+            Event::ScopeChanged => {
+                let me = self.clone();
+                self.spawn(Box::pin(async move {
+                    me.say("방 작업 범위가 바뀌어 에이전트를 다시 등록합니다.");
+                    if let Err(e) = me.register().await {
+                        me.say(&format!("{e:#}"));
+                    }
+                }));
+            }
+            Event::MemberPending { .. } => {}
+        }
+    }
+
+    async fn answer(&self, ev: Event) {
+        let Some(cfg) = &self.answer else { return };
+        match handle_event(cfg, &self.client, &self.tracker, &ev).await {
+            Ok(Some(o)) if o.ai_replied && !o.needs_human => self.say(&format!("작업 {} 의 질문에 AI 가 자동으로 답했습니다.", o.answer.task_id)),
+            Ok(_) => {}
+            Err(e) => self.say(&format!("질문에 자동으로 답하지 못했습니다: {e:#}")),
+        }
+    }
+
+    /// The capability of this PC that should take `task`, if any.
+    fn pick(&self, task: &TaskView) -> Option<(AgentCfg, CapabilityCfg, AgentId)> {
+        let ids = self.agent_ids.lock().unwrap();
+        let enabled = |a: &AgentCfg, c: &CapabilityCfg| !self.cfg.is_disabled(&a.name, &c.name);
+        for a in &self.cfg.agent {
+            let Some(id) = ids.get(&a.name) else { continue };
+            let cap = match &task.target {
+                Target::Capability(name) => a.capability.iter().find(|c| &c.name == name && enabled(a, c)),
+                Target::Agent(target) if target == id => a.capability.iter().find(|c| enabled(a, c)),
+                Target::Agent(_) => None,
+            };
+            if let Some(c) = cap {
+                return Some((a.clone(), c.clone(), id.clone()));
+            }
+        }
+        None
+    }
+
+    fn take_boxed(self: Arc<Self>, id: TaskId) -> BoxFut {
+        Box::pin(async move { self.take(id).await })
+    }
+
+    /// Takes and runs a task if one of our capabilities fits and has a free slot.
+    async fn take(self: Arc<Self>, id: TaskId) {
+        if !self.in_flight.lock().unwrap().insert(id.clone()) {
+            return;
+        }
+        let ran = self.try_run(&id).await;
+        self.in_flight.lock().unwrap().remove(&id);
+        if ran {
+            // A slot freed up: tasks that waited for it are still queued.
+            if let Ok(queued) = self.client.list_tasks(Some(TaskState::Queued), None).await {
+                for t in queued {
+                    self.spawn(self.clone().take_boxed(t.id));
+                }
+            }
+        }
+    }
+
+    /// Returns whether a run happened (claimed and ended), so a slot was released after real work.
+    /// A skipped attempt (scope, daily limit, lost claim race) returns false: rescanning after it
+    /// would retry the same still-queued task in a loop.
+    async fn try_run(&self, id: &TaskId) -> bool {
+        let task = match self.client.task(id).await {
+            Ok(t) if t.state == TaskState::Queued => t,
+            _ => return false,
+        };
+        let Some((agent, cap, agent_id)) = self.pick(&task) else { return false };
+        let key = (agent.name.clone(), cap.name.clone());
+        {
+            let mut running = self.running.lock().unwrap();
+            let n = running.entry(key.clone()).or_insert(0);
+            if *n >= cap.max_concurrent.max(1) {
+                // Stays queued; picked up when a run of this capability ends.
+                return false;
+            }
+            *n += 1;
+        }
+        let mut ctx = RunContext::new(self.home.clone(), self.registry.clone(), self.mcp_url.clone(), agent, agent_id);
+        ctx.user_home = self.user_home.clone();
+        ctx.access = self.cfg.access_rules();
+        if cap.kind == CapabilityKind::Code {
+            let requester = match self.client.agents().await {
+                Ok(list) => list.into_iter().find(|a| a.id == task.from_agent).map(|a| a.name),
+                Err(_) => None,
+            }
+            .unwrap_or_else(|| task.from_agent.to_string());
+            ctx.post_run = Some(Arc::new(PrPostRun::new(self.creds.clone(), self.api.clone(), requester)));
+        }
+        let ran = match run_task(&cap, &task, &self.client, &ctx).await {
+            Ok(RunOutcome::Finished(r)) => {
+                self.say(&format!("작업 {} 을 '{}' 로 처리했습니다: {}", r.task_id, cap.name, state_label(r.state)));
+                true
+            }
+            Ok(RunOutcome::Skipped { reason }) => {
+                self.say(&format!("작업 {id} 을 가져오지 않았습니다: {reason}"));
+                false
+            }
+            Err(e) => {
+                self.say(&format!("작업 {id} 처리 중 오류: {e:#}"));
+                true
+            }
+        };
+        let mut running = self.running.lock().unwrap();
+        if let Some(n) = running.get_mut(&key) {
+            *n = n.saturating_sub(1);
+        }
+        ran
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lan_ip_skips_loopback_and_public() {
+        let i = |s: &str, p| IfaceAddr::new(s.parse().unwrap(), p);
+        assert_eq!(pick_lan_ip(&[i("127.0.0.1", 8), i("8.8.8.8", 24), i("192.168.0.23", 24)]), Some("192.168.0.23".parse().unwrap()));
+        assert_eq!(pick_lan_ip(&[i("127.0.0.1", 8)]), None);
+    }
+
+    #[test]
+    fn mcp_config_carries_bearer_header() {
+        let t = mcp_config_text(7421, "abc123");
+        assert!(t.contains("claude mcp add --transport http agent-room http://127.0.0.1:7421/mcp --header \"Authorization: Bearer abc123\""), "{t}");
+        assert!(t.contains("[mcp_servers.agent-room]\nurl = \"http://127.0.0.1:7421/mcp\""), "{t}");
+        assert!(t.contains("[mcp_servers.agent-room.http_headers]\nAuthorization = \"Bearer abc123\""), "{t}");
+    }
+
+    #[test]
+    fn log_marks_ai_and_human_answers_in_time_order() {
+        let from = AgentId("a1".into());
+        let worker = AgentId("w1".into());
+        let task = TaskView {
+            id: TaskId("t1".into()),
+            room_id: proto::RoomId("r".into()),
+            from_agent: from.clone(),
+            target: Target::Capability("웹 코드 수정".into()),
+            kind: "code".into(),
+            body: "add birthYear".into(),
+            autonomy: proto::Autonomy::A,
+            attachments: vec![],
+            state: TaskState::Done,
+            claimed_by: Some(worker.clone()),
+            result: None,
+            created_at: 1,
+        };
+        let msg = |at, kind, from: &AgentId, by| Message {
+            id: proto::MessageId(format!("m{at}")),
+            task_id: task.id.clone(),
+            from: from.clone(),
+            kind,
+            body: format!("b{at}"),
+            needs_human: false,
+            answered_by: by,
+            at,
+        };
+        let thread = vec![msg(3, MsgKind::Question, &worker, None), msg(5, MsgKind::Answer, &from, Some(AnsweredBy::Ai)), msg(7, MsgKind::Answer, &from, Some(AnsweredBy::Human))];
+        let worklog = vec![WorklogEntry { at: 4, kind: WorklogKind::Edit, text: "src/a.rs".into() }];
+        let names = HashMap::from([(from.clone(), "app".to_string())]);
+        let s = format_log(&task, &thread, &worklog, &names, &|at| format!("t{at}"));
+        let lines: Vec<&str> = s.lines().collect();
+        assert!(lines[1].starts_with("t1 [요청] app: add birthYear"), "{s}");
+        assert!(lines[2].starts_with("t3 [질문] w1"), "{s}");
+        assert!(lines[3].contains("작업 기록 (수정): src/a.rs"), "{s}");
+        assert!(lines[4].contains("[답변 (AI 자동 답변)] app: b5"), "{s}");
+        assert!(lines[5].contains("[답변 (사람)] app: b7"), "{s}");
+    }
+}

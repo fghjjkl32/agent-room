@@ -199,7 +199,8 @@ async fn events(State(state): State<Shared>, Extension(Caller(member)): Extensio
     let rx = state.events.subscribe();
     let presence = Presence::new(state.clone(), member.clone());
     let backlog = queue::available_for_member(&state, &member).map_err(internal)?;
-    Ok(ws.on_upgrade(move |socket| pump_events(socket, rx, presence, member, backlog)))
+    let closing = state.closing.subscribe();
+    Ok(ws.on_upgrade(move |socket| pump_events(socket, rx, presence, member, backlog, closing)))
 }
 
 async fn pump_events(
@@ -208,6 +209,7 @@ async fn pump_events(
     _presence: Presence,
     member: MemberId,
     backlog: Vec<proto::Event>,
+    mut closing: tokio::sync::watch::Receiver<bool>,
 ) {
     use tokio::sync::broadcast::error::RecvError;
     for ev in backlog {
@@ -217,7 +219,12 @@ async fn pump_events(
         }
     }
     loop {
+        if *closing.borrow() {
+            let _ = socket.send(WsMessage::Close(None)).await;
+            break;
+        }
         tokio::select! {
+            _ = closing.changed() => continue,
             env = rx.recv() => match env {
                 Ok(Envelope { audience, event }) => {
                     let for_me = match &audience {

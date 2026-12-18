@@ -14,7 +14,7 @@ use proto::{AgentInfo, AgentStatus, Autonomy, Event, Invite, MemberId, RoomId, S
 pub use queue::{LEASE_MS, SWEEP_INTERVAL};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -97,12 +97,15 @@ pub struct HostConfig {
     /// Announce the room over mDNS. Off by default so tests never touch the network; the CLI
     /// turns it on for real use.
     pub advertise_mdns: bool,
+    /// Address put in invites and mDNS records. `None` = the bound address. Set it when binding
+    /// to `0.0.0.0` so invites carry a concrete, reachable LAN IP (R15).
+    pub advertise_addr: Option<IpAddr>,
 }
 
 impl HostConfig {
     /// Defaults: room max `A`, thread cap 20, artifact limit 200 MB.
     pub fn new(data_dir: PathBuf, bind: SocketAddr, room_name: String) -> Self {
-        Self { data_dir, bind, room_name, room_max: Autonomy::A, thread_cap: 20, artifact_max_bytes: 200 * 1024 * 1024, clock: Arc::new(SystemClock), advertise_mdns: false }
+        Self { data_dir, bind, room_name, room_max: Autonomy::A, thread_cap: 20, artifact_max_bytes: 200 * 1024 * 1024, clock: Arc::new(SystemClock), advertise_mdns: false, advertise_addr: None }
     }
 }
 
@@ -121,6 +124,9 @@ pub struct HostState {
     pub(crate) undelivered: Mutex<HashMap<MemberId, String>>,
     /// Open `/v1/events` sockets per member; a member is online while this is above zero.
     pub(crate) connections: Mutex<HashMap<MemberId, usize>>,
+    /// Flipped to `true` on shutdown so open `/v1/events` sockets close.
+    pub(crate) closing: tokio::sync::watch::Sender<bool>,
+    /// Address handed out in invites.
     addr: SocketAddr,
     fingerprint: [u8; 32],
 }
@@ -191,7 +197,8 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
 
     let listener = std::net::TcpListener::bind(cfg.bind).with_context(|| format!("bind {}", cfg.bind))?;
     listener.set_nonblocking(true)?;
-    let addr = listener.local_addr()?;
+    let bound = listener.local_addr()?;
+    let addr = SocketAddr::new(cfg.advertise_addr.unwrap_or(bound.ip()), bound.port());
 
     let (events, _) = broadcast::channel(256);
     let state = Arc::new(HostState {
@@ -206,6 +213,7 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
         clock: cfg.clock.clone(),
         undelivered: Mutex::new(HashMap::new()),
         connections: Mutex::new(HashMap::new()),
+        closing: tokio::sync::watch::Sender::new(false),
         addr,
         fingerprint,
     });
@@ -229,7 +237,7 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
         None
     };
 
-    Ok(HostHandle { addr, fingerprint, state, control, task, sweeper, _mdns: advertiser })
+    Ok(HostHandle { addr: bound, fingerprint, state, control, task, sweeper, _mdns: advertiser })
 }
 
 impl HostHandle {
@@ -238,7 +246,7 @@ impl HostHandle {
         Subscription(self.state.events.subscribe())
     }
 
-    /// Creates a single-use invite pointing at this host's bound address.
+    /// Creates a single-use invite pointing at the advertised address (default: the bound one).
     pub fn create_invite(&self) -> Invite {
         let secret = random_secret();
         let now = self.state.now();
@@ -294,6 +302,8 @@ impl HostHandle {
 
     /// Stops the server and waits for it to finish.
     pub async fn shutdown(self) {
+        // Close member event sockets; otherwise they outlive the server.
+        self.state.closing.send_replace(true);
         self.sweeper.abort();
         let _ = self.sweeper.await;
         self.control.shutdown();
