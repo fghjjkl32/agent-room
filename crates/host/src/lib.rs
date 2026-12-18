@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use axum_server::tls_rustls::RustlsConfig;
 use axum_server::Handle;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use proto::{Autonomy, Event, Invite, MemberId, RoomId};
+use proto::{AgentInfo, AgentStatus, Autonomy, Event, Invite, MemberId, RoomId, ScopeRule};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -43,8 +43,30 @@ pub struct HostState {
     pub(crate) events: broadcast::Sender<Event>,
     /// Freshly issued tokens, held in memory until the member's next poll collects them.
     pub(crate) undelivered: Mutex<HashMap<MemberId, String>>,
+    /// Open `/v1/events` sockets per member; a member is online while this is above zero.
+    pub(crate) connections: Mutex<HashMap<MemberId, usize>>,
     addr: SocketAddr,
     fingerprint: [u8; 32],
+}
+
+impl HostState {
+    /// All agents with presence: `Busy` while holding a claim, else `Online` while the member's
+    /// WebSocket is connected, else `Offline`.
+    pub(crate) fn agents_with_status(&self) -> Result<Vec<AgentInfo>> {
+        let mut agents = self.store.lock().unwrap().agents()?;
+        let connections = self.connections.lock().unwrap();
+        let store = self.store.lock().unwrap();
+        for a in &mut agents {
+            a.status = if store.agent_has_claim(&a.id)? {
+                AgentStatus::Busy
+            } else if connections.get(&a.member_id).is_some_and(|n| *n > 0) {
+                AgentStatus::Online
+            } else {
+                AgentStatus::Offline
+            };
+        }
+        Ok(agents)
+    }
 }
 
 pub struct HostHandle {
@@ -91,6 +113,7 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
         room_max: room.room_max,
         events,
         undelivered: Mutex::new(HashMap::new()),
+        connections: Mutex::new(HashMap::new()),
         addr,
         fingerprint,
     });
@@ -140,6 +163,18 @@ impl HostHandle {
 
     pub fn reject(&self, member: &MemberId) -> Result<()> {
         self.state.store.lock().unwrap().reject_member(member, now_ms())
+    }
+
+    /// Room-wide scope rules (spec §12.5).
+    pub fn scope_rules(&self) -> Result<Vec<ScopeRule>> {
+        self.state.store.lock().unwrap().scope_rules()
+    }
+
+    /// Replaces the room scope rules, re-filters registered capabilities and tells members to refresh.
+    pub fn set_scope_rules(&self, rules: Vec<ScopeRule>) -> Result<()> {
+        self.state.store.lock().unwrap().set_scope_rules(&rules, now_ms())?;
+        let _ = self.state.events.send(Event::ScopeChanged);
+        Ok(())
     }
 
     /// Stops the server and waits for it to finish.

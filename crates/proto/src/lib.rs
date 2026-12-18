@@ -3,6 +3,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProtoError {
@@ -132,14 +133,146 @@ pub struct Message {
     pub at: i64,
 }
 
+/// One thing an agent can do ("할 줄 아는 일"), tied to a working folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilityInfo {
+    pub name: String,
+    /// "code" or "lending".
+    pub kind: String,
+    /// Canonical absolute path on the member's PC.
+    pub workdir: String,
+    /// Normalized remote (`host/owner/repo`) of the workdir, if it has one.
+    pub repo: Option<String>,
+    /// The member's home directory, so the host can expand `~` in room rules.
+    pub home: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentInfo {
     pub id: AgentId,
     pub member_id: MemberId,
     pub name: String,
     pub runtime: String,
-    pub capabilities: Vec<String>,
+    pub capabilities: Vec<CapabilityInfo>,
     pub status: AgentStatus,
+}
+
+/// Body element of `PUT /v1/agents`: an agent as the member describes it (no id, no status).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRegistration {
+    pub name: String,
+    pub runtime: String,
+    pub capabilities: Vec<CapabilityInfo>,
+}
+
+/// A capability the host refused to register.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejectedCapability {
+    /// Agent name.
+    pub agent: String,
+    pub capability: String,
+    /// Short code, e.g. `out_of_room_scope`.
+    pub reason: String,
+}
+
+/// Response of `PUT /v1/agents`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RegisterAgentsResponse {
+    pub rejected: Vec<RejectedCapability>,
+}
+
+/// A work-scope rule (spec §12.5): a repository pattern or a folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeRule {
+    /// `host/owner/repo`; `*` stands for exactly one path segment.
+    Repo(String),
+    /// An absolute path or `~/...`; covers the folder and everything below it.
+    Folder(String),
+}
+
+impl ScopeRule {
+    /// Folder if it starts with `/` or `~`; repo if it looks like `host.tld/owner/...`; otherwise `None`.
+    pub fn parse(s: &str) -> Option<ScopeRule> {
+        let s = s.trim();
+        if s.starts_with('/') || s == "~" || s.starts_with("~/") {
+            return Some(ScopeRule::Folder(s.to_string()));
+        }
+        let mut segs = s.split('/');
+        let host = segs.next()?;
+        let rest: Vec<&str> = segs.collect();
+        if host.contains('.') && !host.contains('*') && !rest.is_empty() && rest.iter().all(|p| !p.is_empty()) {
+            return Some(ScopeRule::Repo(s.to_string()));
+        }
+        None
+    }
+}
+
+/// Turns an https/ssh git remote into `host/owner/repo` (no `.git`, no credentials).
+pub fn normalize_remote(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (host, path) = if let Some((_, rest)) = url.split_once("://") {
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority.rsplit('@').next()?;
+        // Drop an explicit port.
+        (host.split(':').next()?, path)
+    } else {
+        // scp-like: git@host:owner/repo.git
+        let (authority, path) = url.split_once(':')?;
+        (authority.rsplit('@').next()?, path)
+    };
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    if host.is_empty() || path.is_empty() || path.split('/').any(str::is_empty) {
+        return None;
+    }
+    Some(format!("{host}/{path}"))
+}
+
+/// Lexical component list of an absolute path; `None` if relative or containing `..`.
+fn abs_components(p: &Path) -> Option<Vec<Component<'_>>> {
+    if !p.is_absolute() {
+        return None;
+    }
+    let comps: Vec<_> = p.components().filter(|c| !matches!(c, Component::CurDir)).collect();
+    if comps.iter().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    Some(comps)
+}
+
+fn expand_home(rule: &str, home: &Path) -> PathBuf {
+    if rule == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = rule.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        PathBuf::from(rule)
+    }
+}
+
+fn repo_matches(pattern: &str, repo: &str) -> bool {
+    let norm = normalize_remote(repo).unwrap_or_else(|| repo.trim().trim_matches('/').to_string());
+    let (p, r): (Vec<_>, Vec<_>) = (pattern.split('/').collect(), norm.split('/').collect());
+    p.len() == r.len() && p.iter().zip(&r).all(|(a, b)| *a == "*" || a.eq_ignore_ascii_case(b))
+}
+
+/// Whether a capability's working folder / remote passes a rule list. Purely lexical: no filesystem
+/// access, so `workdir` must already be canonical. An empty list allows everything.
+pub fn scope_allows(rules: &[ScopeRule], workdir: &Path, repo: Option<&str>, home: &Path) -> bool {
+    if rules.is_empty() {
+        return true;
+    }
+    rules.iter().any(|rule| match rule {
+        ScopeRule::Repo(pattern) => repo.is_some_and(|r| repo_matches(pattern, r)),
+        ScopeRule::Folder(f) => {
+            let folder = expand_home(f, home);
+            match (abs_components(workdir), abs_components(&folder)) {
+                (Some(w), Some(f)) => w.len() >= f.len() && w[..f.len()] == f[..],
+                _ => false,
+            }
+        }
+    })
 }
 
 /// Events pushed to members over the WebSocket.
@@ -151,6 +284,8 @@ pub enum Event {
     TaskStateChanged { task_id: TaskId, state: TaskState },
     MemberPending { member_id: MemberId, name: String },
     ThreadPaused { task_id: TaskId },
+    /// Room scope rules changed; members should refresh their registered capabilities.
+    ScopeChanged,
 }
 
 mod hex32 {
@@ -231,6 +366,47 @@ mod tests {
     fn invite_rejects_garbage() {
         assert_eq!(Invite::decode("ar1_!!!"), Err(ProtoError::BadEncoding));
         assert_eq!(Invite::decode("xyz"), Err(ProtoError::BadPrefix));
+    }
+
+    #[test]
+    fn scope_rule_parse_and_match() {
+        let home = Path::new("/Users/me");
+        assert_eq!(ScopeRule::parse("github.com/exampleco/*"), Some(ScopeRule::Repo("github.com/exampleco/*".into())));
+        assert_eq!(ScopeRule::parse("bitbucket.org/a/b"), Some(ScopeRule::Repo("bitbucket.org/a/b".into())));
+        assert_eq!(ScopeRule::parse("~/dev"), Some(ScopeRule::Folder("~/dev".into())));
+        assert_eq!(ScopeRule::parse("/a/b"), Some(ScopeRule::Folder("/a/b".into())));
+        assert_eq!(ScopeRule::parse("hello"), None);
+        assert_eq!(ScopeRule::parse("a/b"), None);
+
+        assert_eq!(normalize_remote("https://github.com/exampleco/web.git").as_deref(), Some("github.com/exampleco/web"));
+        assert_eq!(normalize_remote("git@github.com:exampleco/web.git").as_deref(), Some("github.com/exampleco/web"));
+        assert_eq!(normalize_remote("ssh://git@bitbucket.org:22/a/b").as_deref(), Some("bitbucket.org/a/b"));
+        assert_eq!(normalize_remote("https://user:pw@github.com/o/r/").as_deref(), Some("github.com/o/r"));
+        assert_eq!(normalize_remote("nonsense"), None);
+
+        // Empty list allows everything.
+        assert!(scope_allows(&[], Path::new("/x"), None, home));
+        // Repo glob: `*` is exactly one segment, case-insensitive.
+        let repo = [ScopeRule::Repo("github.com/exampleco/*".into())];
+        assert!(scope_allows(&repo, Path::new("/x"), Some("github.com/exampleco/web"), home));
+        assert!(scope_allows(&repo, Path::new("/x"), Some("git@github.com:exampleco/web.git"), home));
+        assert!(!scope_allows(&repo, Path::new("/x"), Some("github.com/exampleco/web/extra"), home));
+        assert!(!scope_allows(&repo, Path::new("/x"), Some("github.com/other/web"), home));
+        assert!(!scope_allows(&repo, Path::new("/x"), None, home));
+        // Folder prefix by component, never by string.
+        let folder = [ScopeRule::Folder("/a/b".into())];
+        assert!(scope_allows(&folder, Path::new("/a/b"), None, home));
+        assert!(scope_allows(&folder, Path::new("/a/b/c"), None, home));
+        assert!(!scope_allows(&folder, Path::new("/a/bc"), None, home));
+        assert!(!scope_allows(&folder, Path::new("/a/b/../c"), None, home));
+        assert!(!scope_allows(&folder, Path::new("a/b"), None, home));
+        // `~` expands against the supplied home.
+        let tilde = [ScopeRule::Folder("~/dev".into())];
+        assert!(scope_allows(&tilde, Path::new("/Users/me/dev/web"), None, home));
+        assert!(!scope_allows(&tilde, Path::new("/Users/me/devx"), None, home));
+        // Any one matching rule passes.
+        let both = [folder[0].clone(), repo[0].clone()];
+        assert!(scope_allows(&both, Path::new("/z"), Some("github.com/exampleco/web"), home));
     }
 
     #[test]

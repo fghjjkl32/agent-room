@@ -1,5 +1,8 @@
 use anyhow::{bail, Result};
-use proto::{Autonomy, MemberId, RoomId};
+use proto::{
+    scope_allows, AgentId, AgentInfo, AgentRegistration, AgentStatus, Autonomy, CapabilityInfo, MemberId, RejectedCapability,
+    RoomId, ScopeRule,
+};
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -7,6 +10,7 @@ use std::path::Path;
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/001_init.sql")),
     (2, include_str!("../migrations/002_join.sql")),
+    (3, include_str!("../migrations/003_agents.sql")),
 ];
 
 pub struct Store {
@@ -153,6 +157,124 @@ impl Store {
         Ok(rows.next()?.map(|r| r.get::<_, String>(0)).transpose()?.map(MemberId))
     }
 
+    /// Room-wide scope rules (spec §12.5).
+    pub fn scope_rules(&self) -> Result<Vec<ScopeRule>> {
+        let json: String = self.conn.query_row("SELECT scope_rules FROM rooms LIMIT 1", [], |r| r.get(0))?;
+        Ok(serde_json::from_str(&json)?)
+    }
+
+    /// Replaces the room rules and re-filters every registered agent from what its member submitted.
+    pub fn set_scope_rules(&mut self, rules: &[ScopeRule], now: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("UPDATE rooms SET scope_rules = ?1", [serde_json::to_string(rules)?])?;
+        let rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, submitted_capabilities FROM agents")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for (id, submitted) in rows {
+            let submitted: Vec<CapabilityInfo> = serde_json::from_str(&submitted)?;
+            let (kept, _) = filter_capabilities(rules, submitted);
+            tx.execute(
+                "UPDATE agents SET capabilities = ?1, updated_at = ?2 WHERE id = ?3",
+                (serde_json::to_string(&kept)?, now, id),
+            )?;
+        }
+        Store::audit(&tx, "owner", "scope_rules_changed", &serde_json::to_string(rules)?, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Replaces the member's agents. Agents are matched by name so ids stay stable; capabilities
+    /// outside the room scope are not registered and come back as rejections.
+    pub fn register_agents(
+        &mut self,
+        member: &MemberId,
+        regs: &[AgentRegistration],
+        now: i64,
+    ) -> Result<Vec<RejectedCapability>> {
+        let rules = self.scope_rules()?;
+        let tx = self.conn.transaction()?;
+        let mut rejected = Vec::new();
+        let mut keep_ids = Vec::new();
+        for reg in regs {
+            let existing: Option<String> = tx
+                .query_row("SELECT id FROM agents WHERE member_id = ?1 AND name = ?2", (member.as_str(), &reg.name), |r| r.get(0))
+                .map(Some)
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    e => Err(e),
+                })?;
+            let id = existing.unwrap_or_else(|| AgentId::new().0);
+            let (kept, refused) = filter_capabilities(&rules, reg.capabilities.clone());
+            rejected.extend(refused.into_iter().map(|capability| RejectedCapability {
+                agent: reg.name.clone(),
+                capability,
+                reason: "out_of_room_scope".into(),
+            }));
+            tx.execute(
+                "INSERT INTO agents (id, member_id, name, runtime, capabilities, submitted_capabilities, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET runtime = excluded.runtime, capabilities = excluded.capabilities,
+                     submitted_capabilities = excluded.submitted_capabilities, updated_at = excluded.updated_at",
+                (
+                    &id,
+                    member.as_str(),
+                    &reg.name,
+                    &reg.runtime,
+                    serde_json::to_string(&kept)?,
+                    serde_json::to_string(&reg.capabilities)?,
+                    now,
+                ),
+            )?;
+            keep_ids.push(id);
+        }
+        let stale: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM agents WHERE member_id = ?1")?;
+            let ids = stmt.query_map([member.as_str()], |r| r.get::<_, String>(0))?;
+            ids.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for id in stale.into_iter().filter(|id| !keep_ids.contains(id)) {
+            tx.execute("DELETE FROM agents WHERE id = ?1", [&id])?;
+        }
+        Store::audit(&tx, member.as_str(), "agents_registered", &regs.len().to_string(), now)?;
+        tx.commit()?;
+        Ok(rejected)
+    }
+
+    /// All agents in the room. Status is always `Offline` here; presence is layered on by the host.
+    pub fn agents(&self) -> Result<Vec<AgentInfo>> {
+        let mut stmt =
+            self.conn.prepare("SELECT id, member_id, name, runtime, capabilities FROM agents ORDER BY name, id")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, member, name, runtime, caps) = row?;
+            out.push(AgentInfo {
+                id: AgentId(id),
+                member_id: MemberId(member),
+                name,
+                runtime,
+                capabilities: serde_json::from_str(&caps)?,
+                status: AgentStatus::Offline,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Whether the agent currently holds a claim on a task. This is the hook presence uses for
+    /// `Busy`; Task 5 defines claiming and may refine the query.
+    pub fn agent_has_claim(&self, agent: &AgentId) -> Result<bool> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE claimed_by = ?1 AND state = 'claimed'",
+            [agent.as_str()],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
     #[cfg(test)]
     fn table_names(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
@@ -184,6 +306,22 @@ pub enum JoinOutcome {
     Invalid,
     Used,
     Expired,
+}
+
+/// Splits capabilities into those passing the room rules and the names of those that do not.
+fn filter_capabilities(rules: &[ScopeRule], caps: Vec<CapabilityInfo>) -> (Vec<CapabilityInfo>, Vec<String>) {
+    let mut refused = Vec::new();
+    let kept = caps
+        .into_iter()
+        .filter(|c| {
+            let ok = scope_allows(rules, Path::new(&c.workdir), c.repo.as_deref(), Path::new(&c.home));
+            if !ok {
+                refused.push(c.name.clone());
+            }
+            ok
+        })
+        .collect();
+    (kept, refused)
 }
 
 fn autonomy_str(a: Autonomy) -> &'static str {
@@ -238,6 +376,6 @@ mod tests {
         let s = Store::open(&p).unwrap();
         let v: i64 = s.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         let n: i64 = s.conn.query_row("SELECT COUNT(*) FROM audit", [], |r| r.get(0)).unwrap();
-        assert_eq!((v, n), (2, 1));
+        assert_eq!((v, n), (3, 1));
     }
 }

@@ -2,13 +2,14 @@
 
 use crate::store::{JoinOutcome, JoinRequest};
 use crate::{now_ms, random_secret, sha256_hex, HostState};
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
-use proto::MemberId;
+use proto::{AgentInfo, AgentRegistration, MemberId, RegisterAgentsResponse};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
@@ -18,6 +19,8 @@ type Shared = Arc<HostState>;
 pub fn router(state: Shared) -> Router {
     let authed = Router::new()
         .route("/v1/room", get(room))
+        .route("/v1/agents", put(put_agents).get(list_agents))
+        .route("/v1/events", get(events))
         .layer(middleware::from_fn_with_state(state.clone(), require_member));
     Router::new()
         .route("/v1/join", post(join))
@@ -118,6 +121,93 @@ async fn join_status(
     }))
 }
 
-async fn room(State(state): State<Shared>, Extension(_caller): Extension<Caller>) -> Json<serde_json::Value> {
-    Json(json!({ "id": state.room_id, "name": state.room_name, "room_max": state.room_max }))
+async fn room(State(state): State<Shared>, Extension(_caller): Extension<Caller>) -> Result<Json<serde_json::Value>, ApiError> {
+    let scope_rules = state.store.lock().unwrap().scope_rules().map_err(internal)?;
+    Ok(Json(json!({
+        "id": state.room_id,
+        "name": state.room_name,
+        "room_max": state.room_max,
+        "scope_rules": scope_rules,
+    })))
+}
+
+/// Replaces the caller's agents. Capabilities outside the room scope are not registered.
+async fn put_agents(
+    State(state): State<Shared>,
+    Extension(Caller(member)): Extension<Caller>,
+    Json(regs): Json<Vec<AgentRegistration>>,
+) -> Result<Json<RegisterAgentsResponse>, ApiError> {
+    let mut names = std::collections::HashSet::new();
+    for r in &regs {
+        let mut caps = std::collections::HashSet::new();
+        if r.name.trim().is_empty()
+            || !names.insert(r.name.as_str())
+            || r.capabilities.iter().any(|c| c.name.trim().is_empty() || !caps.insert(c.name.as_str()))
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "bad_agents"));
+        }
+    }
+    let rejected = state.store.lock().unwrap().register_agents(&member, &regs, now_ms()).map_err(internal)?;
+    Ok(Json(RegisterAgentsResponse { rejected }))
+}
+
+async fn list_agents(State(state): State<Shared>, Extension(_caller): Extension<Caller>) -> Result<Json<Vec<AgentInfo>>, ApiError> {
+    state.agents_with_status().map(Json).map_err(internal)
+}
+
+/// Counts one open socket for a member; presence reads the count.
+struct Presence {
+    state: Shared,
+    member: MemberId,
+}
+
+impl Presence {
+    fn new(state: Shared, member: MemberId) -> Self {
+        *state.connections.lock().unwrap().entry(member.clone()).or_insert(0) += 1;
+        Self { state, member }
+    }
+}
+
+impl Drop for Presence {
+    fn drop(&mut self) {
+        let mut conns = self.state.connections.lock().unwrap();
+        if let Some(n) = conns.get_mut(&self.member) {
+            *n -= 1;
+            if *n == 0 {
+                conns.remove(&self.member);
+            }
+        }
+    }
+}
+
+/// Streams `proto::Event` JSON text frames. For now every member gets every event (Task 5 adds targeting).
+async fn events(State(state): State<Shared>, Extension(Caller(member)): Extension<Caller>, ws: WebSocketUpgrade) -> Response {
+    // Subscribe and count presence before the upgrade completes so nothing is missed and the
+    // member is online as soon as the client sees the handshake succeed.
+    let rx = state.events.subscribe();
+    let presence = Presence::new(state, member);
+    ws.on_upgrade(move |socket| pump_events(socket, rx, presence))
+}
+
+async fn pump_events(mut socket: WebSocket, mut rx: tokio::sync::broadcast::Receiver<proto::Event>, _presence: Presence) {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        tokio::select! {
+            ev = rx.recv() => match ev {
+                Ok(ev) => {
+                    let Ok(text) = serde_json::to_string(&ev) else { continue };
+                    if socket.send(WsMessage::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                // Slow consumer: skip what was missed and keep streaming.
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
 }
