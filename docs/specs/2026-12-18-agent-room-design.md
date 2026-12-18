@@ -416,12 +416,14 @@ AI 는 로컬 MCP 서버가 제공하는 도구로 요청을 보냅니다.
 
 사용자가 정한 방침은 다음과 같습니다. 프로젝트와 개발에 필요한 비밀 값(`.env`, 프로젝트 API 키, 서버 설정)은 요청에 필요하면 방 멤버에게 공유할 수 있습니다. 반면 PC 주인의 개인 정보(메신저 대화, 메일, 브라우저 데이터, 키체인, 사진, 개인 문서, 연락처·캘린더, `~/Library` 의 앱 데이터)는 어떤 요청으로도 PC 밖으로 나가면 안 됩니다. 안내문만으로는 부족하므로 운영체제 수준에서 막습니다. 자세한 설명은 `docs/security.md` 에 있습니다.
 
-- **운영체제 격리**: 러너가 실행하는 모든 AI(코드 작업, 빌려주기 작업, 자동 답변 AI, Claude 와 Codex 모두)는 실행마다 새로 만든 Seatbelt 규칙으로 `/usr/bin/sandbox-exec` 안에서 실행합니다. 개인 정보 위치와 Agent Room 비밀 값은 읽기와 쓰기를 모두 막고, 쓰기는 그 실행의 폴더, 작업 브랜치의 git 기록, 임시 폴더, AI 프로그램의 상태 폴더에서만 허용합니다. 막힌 위치 안에 있는 작업 폴더는 그 폴더만 다시 엽니다. `sandbox-exec` 가 없으면 AI 를 실행하지 않고, 이 동작은 `[privacy] unsafe_no_sandbox = true` 로만 바꿀 수 있습니다. Codex 는 격리를 겹쳐 켤 수 없으므로 `--sandbox danger-full-access` 로 실행합니다.
+- **운영체제 격리**: 러너가 실행하는 모든 AI(코드 작업, 빌려주기 작업, 자동 답변 AI, Claude 와 Codex 모두)는 실행마다 새로 만든 Seatbelt 규칙으로 `/usr/bin/sandbox-exec` 안에서 실행합니다. 홈 폴더 전체, `/Users/Shared`, `/Volumes`, `/private/var/folders` 를 막은 뒤 작업 폴더, 코드 저장소(읽기), 개발 도구 폴더(읽기)만 다시 엽니다. 개인 정보 위치, 내 AI 설정(`~/.claude`, `~/.claude.json`, `~/.codex`), Agent Room 비밀 값은 다시 연 폴더 안에 있어도 한 번 더 막습니다. 쓰기는 그 실행의 폴더(전용 `TMPDIR` 과 패키지 캐시 포함), 작업 브랜치의 git 기록, `/private/tmp` 에서만 허용합니다. LaunchServices·Apple Events·키체인(`/usr/bin/security`)·클립보드·Spotlight·Docker 소켓·홈 폴더의 Unix 소켓도 막습니다. 막힌 위치 안에 있는 작업 폴더는 그 폴더만 다시 엽니다. `sandbox-exec` 가 없으면 AI 를 실행하지 않고, 이 동작은 `[privacy] unsafe_no_sandbox = true` 로만 바꿀 수 있습니다. Codex 는 격리를 겹쳐 켤 수 없으므로 `--sandbox danger-full-access` 로 실행합니다.
 - **설정**: `runner.toml` 의 `[privacy]` 로 막을 위치를 늘릴 수 있습니다(`extra_deny`). `extra_read`·`extra_write` 로 개발 도구 폴더를 열 수 있지만, 기본 개인 정보 목록은 줄일 수 없습니다.
 - **요청 검사**: 러너는 요청을 가져가기 전에 내용이 개인 정보를 요구하는지 낱말 규칙으로 검사합니다. 해당하면 AI 를 실행하지 않고 요청을 가져가 `Failed` 로 끝내며, 한국어 이유를 요청한 쪽에 보내고 `serve` 화면에 한 줄을 출력합니다. 상대가 보낸 질문이 개인 정보를 요구하면 자동 답변 AI 를 실행하지 않고 거절 답변을 보냅니다.
 - **안내문**: AI 에게 개인 정보 목록과 "읽지도 보내지도 말 것", "프로젝트 비밀 값은 필요하면 다뤄도 됨", "개인 정보 요청은 거절할 것"을 알려 줍니다.
+- **Claude 로그인**: 러너가 실행하는 Claude 는 내 키체인 로그인(claude.ai 커넥터와 MCP 토큰 포함)을 쓰지 않고, `claude setup-token` 으로 만든 추론 전용 토큰을 `CLAUDE_CODE_OAUTH_TOKEN` 으로 받습니다. 토큰은 `agent-room claude-token` 으로 저장하며, 없으면 기본 Claude 명령을 쓰는 에이전트의 능력을 등록하지 않습니다.
 - **Claude 설정 격리**: `--strict-mcp-config`(내 MCP 서버와 claude.ai 커넥터 제외, Claude Code 2.1.352 에서 확인), `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `--setting-sources`(코드 작업은 `project` 만, 나머지는 없음), `--no-session-persistence` 로 실행합니다.
-- **첨부 파일**: `[access] allow` 규칙이 없으면 `send_request` 는 개인 폴더(데스크톱, 문서, 다운로드, 사진, 동영상, 음악, Library)의 파일을 첨부하지 않습니다.
+- **첨부 파일**: `[access] allow` 규칙이 없으면 `send_request` 는 개인 폴더(데스크톱, 문서, 다운로드, 사진, 동영상, 음악, Library), 홈 폴더 바로 아래의 파일, `/Users/Shared`, `/Volumes` 의 파일을 첨부하지 않습니다.
+- **PR 검토 안내**: 브랜치가 `.claude/`, `.codex/`, `.mcp.json` 을 바꾸면 PR 본문에 검토 안내와 파일 목록을 붙입니다.
 - **HOME**: HOME 이 비어 있거나 `/` 이면 `serve` 는 시작하지 않습니다. 홈 폴더를 알아야 개인 정보 위치를 정할 수 있기 때문입니다.
 - **PR 비밀 값 검사**: 브랜치 전체(`base..HEAD`)의 diff 에서 추가된 줄도 검사하므로, 병합 커밋으로 들어온 비밀 값도 찾습니다. 추가된 줄은 1 MB 를 넘어도 끝까지 검사합니다.
 - **버전**: 보호 장치는 요청을 실행하는 PC 에서 동작하므로, 방의 모든 PC 가 같은 버전을 써야 합니다.

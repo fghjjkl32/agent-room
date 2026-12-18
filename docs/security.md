@@ -17,8 +17,10 @@ Agent Room 은 같은 사무실 동료가 보낸 요청을 내 PC 의 AI(Claude 
 | 사진·개인 문서 | 사진 보관함, 데스크톱, 문서, 다운로드, 동영상, 음악, iCloud Drive | `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Pictures`, `~/Movies`, `~/Music`, `~/Library/Mobile Documents` |
 | 연락처·캘린더 | 주소록, 일정, 미리 알림 | `~/Library/Application Support/AddressBook`, `~/Library/Calendars`, `~/Library/Reminders` |
 | 그 밖의 앱 데이터 | `~/Library` 아래에 있는 모든 앱의 데이터 | `~/Library` 전체 |
-| 내 로그인 정보 | SSH 키, AWS·GPG·GitHub CLI 로그인 | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh` |
-| 내 AI 대화 기록 | Claude Code·Codex 와 나눈 다른 대화 | `~/.claude/projects`, `~/.claude/history.jsonl` 등 |
+| 내 로그인 정보 | SSH 키, AWS·GPG·GitHub CLI·Docker·kubectl·npm 로그인 | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.docker`, `~/.kube`, `~/.npmrc`, `~/.netrc` |
+| 내 AI 설정과 대화 기록 | Claude Code·Codex 로그인, MCP 토큰, 설정과 hook, 다른 대화 | `~/.claude`, `~/.claude.json`, `~/.codex` (Codex 로그인 파일 `auth.json` 만 예외) |
+| 홈 폴더의 나머지 | 홈 폴더에 둔 키 파일, 스크린샷, 셸 기록(`~/.zsh_history`), 다른 프로젝트 | 홈 폴더 전체 (개발 도구 폴더만 읽기 허용, 4장 참고) |
+| 공유 폴더와 외장 디스크 | 다른 계정과 나누는 파일, USB, Time Machine 백업 | `/Users/Shared`, `/Volumes` |
 | Agent Room 비밀 값 | 로컬 MCP 토큰, 방 토큰, 방장 PC 의 인증서 키 | Agent Room 저장 폴더의 `mcp-token`, `tokens/`, `host/` 등 |
 
 ## 2. 어떻게 막는가
@@ -29,9 +31,11 @@ Agent Room 은 같은 사무실 동료가 보낸 요청을 내 PC 의 AI(Claude 
 
 러너는 AI 를 실행할 때마다 그 실행에만 쓰는 격리 규칙 파일을 만들고, AI 를 `/usr/bin/sandbox-exec` 안에서 실행합니다. 코드 작업, 사용량 빌려주기 작업, 그리고 내 요청에 상대가 질문했을 때 대신 답하는 자동 답변 AI 가 모두 이 규칙을 따릅니다. 규칙은 다음과 같습니다.
 
-- 1장에 적은 위치는 읽을 수도, 쓸 수도 없습니다. 폴더 목록도 볼 수 없습니다. AI 가 우회하는 명령을 실행해도 운영체제가 `Operation not permitted` 로 거절합니다.
-- 파일을 쓸 수 있는 곳은 그 작업의 작업 폴더(작업 복사본), 그 작업 브랜치의 git 기록, 임시 폴더, AI 프로그램이 자기 상태를 저장하는 곳(`~/.claude`, `~/.claude.json`)뿐입니다. 그래서 AI 가 `~/.zshrc` 나 저장소의 git hook 처럼 나중에 격리 밖에서 실행될 파일을 몰래 고칠 수 없습니다.
-- 다른 앱을 조종하는 Apple Events(`osascript` 로 메시지 앱을 여는 등), 클립보드 읽기, Spotlight 검색도 막습니다.
+- 홈 폴더 전체와 `/Users/Shared`, `/Volumes`, 다른 프로그램의 임시 폴더(`/private/var/folders`)를 막습니다. 그다음 꼭 필요한 곳만 다시 엽니다. 다시 여는 곳은 그 작업의 폴더, 코드 저장소(읽기만), 개발 도구 폴더(읽기만, 4장 참고)입니다. 목록에 없는 새 위치도 처음부터 막혀 있습니다.
+- 1장의 개인 정보 위치는 개발 도구 폴더나 작업 폴더 안에 있더라도 한 번 더 막습니다. 폴더 목록도 볼 수 없습니다. AI 가 우회하는 명령을 실행해도 운영체제가 `Operation not permitted` 로 거절합니다.
+- 파일을 쓸 수 있는 곳은 그 작업의 작업 폴더(작업 복사본), 그 작업 브랜치의 git 기록, 그 실행 전용 임시 폴더와 패키지 캐시, `/private/tmp` 뿐입니다. 그래서 AI 가 `~/.zshrc`, `~/.claude/settings.json` 의 hook, 저장소의 git hook, 전역 패키지 캐시처럼 나중에 격리 밖에서 실행될 파일을 몰래 고칠 수 없습니다.
+- 실행마다 임시 폴더(`TMPDIR`)와 패키지 캐시(npm, pnpm, yarn, pip, Go, Gradle, pub, Cargo)를 그 실행의 폴더 안에 따로 만듭니다. 전역 캐시(`~/.npm`, `~/.gradle/caches` 등)는 읽기만 할 수 있습니다. 그래서 빌드할 때 패키지를 처음부터 다시 내려받을 수 있습니다.
+- 격리 밖으로 나가는 길을 막습니다. 다른 앱을 실행하는 LaunchServices(`open`, 직접 만든 `.app`), 다른 앱을 조종하는 Apple Events(`osascript`), 키체인(`/usr/bin/security`, 보안 서버), 클립보드, Spotlight, Docker 소켓, SSH 에이전트, 홈 폴더 안의 Unix 소켓을 쓸 수 없습니다. 격리 안에서 `.app` 을 만들어 `open` 으로 실행해 격리를 빠져나가는 방법은 이 Mac 에서 실제로 재현했고, 이 규칙으로 막히는 것을 확인했습니다.
 - 작업 폴더가 `~/Documents` 처럼 막힌 위치 안에 있어도 그 폴더만은 정확히 열어 줍니다. 같은 `~/Documents` 안의 다른 파일은 계속 막혀 있습니다.
 - 이 PC 에서 `sandbox-exec` 를 쓸 수 없으면 Agent Room 은 AI 를 실행하지 않습니다. 이때 내 "할 줄 아는 일"은 방에 등록되지 않고, `serve` 화면에 이유가 표시됩니다.
 
@@ -58,13 +62,31 @@ macOS 에서 이 격리 안에서는 다른 격리를 한 번 더 켤 수 없습
 
 AI 에게 넘기는 지시문에는 "PC 주인의 개인 정보(1장의 목록)는 절대 읽거나 보내지 말 것", "프로젝트 설정과 비밀 값은 필요하면 다뤄도 됨", "개인 정보를 원하는 요청은 거절할 것"이 들어 있습니다.
 
-### 2.4 내 Claude 설정을 물려주지 않기
+### 2.4 내 Claude 설정과 로그인을 물려주지 않기
+
+내 Claude 로그인(키체인의 `Claude Code-credentials` 항목)에는 claude.ai 커넥터(Slack, Gmail 등)에 접근할 수 있는 토큰과 내가 연결한 MCP 서버의 토큰이 함께 들어 있습니다. 그래서 러너가 실행하는 Claude 는 이 로그인을 쓰지 않습니다. 대신 PC 주인이 한 번 만들어 둔 **추론 전용 토큰**을 씁니다.
+
+1. 터미널에서 `claude setup-token` 을 실행해 토큰을 만듭니다. 이 토큰은 1년 동안 쓸 수 있고, 모델 호출만 할 수 있습니다. claude.ai 커넥터는 이 토큰으로 불러올 수 없습니다.
+2. `agent-room claude-token` 을 실행하고 토큰을 붙여 넣습니다. 토큰은 Agent Room 저장 폴더의 `claude-token` 파일(권한 0600)에 저장됩니다. AI 는 이 파일을 읽을 수 없습니다.
+3. 러너는 Claude 를 실행할 때 이 토큰을 환경 변수 `CLAUDE_CODE_OAUTH_TOKEN` 으로 넘깁니다. Claude 가 실행하는 Bash 명령에는 이 값이 보이지 않는 것을 확인했습니다.
+
+토큰이 없으면 `serve` 는 그 이유를 표시하고, 기본 Claude 명령을 쓰는 에이전트의 "할 줄 아는 일"을 방에 등록하지 않습니다. 러너를 실행한 환경에 `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` 중 하나가 이미 있으면 그 값을 씁니다. 격리 안에서는 `~/.claude`, `~/.claude.json`, 키체인을 모두 읽을 수 없으므로, 내 로그인이 AI 에게 넘어가지 않습니다.
 
 러너가 실행하는 Claude Code 는 다음 설정으로 실행됩니다. 이 설정은 Claude Code 2.1.352 에서 직접 확인했습니다.
 
 - `--strict-mcp-config`: 내가 Claude 에 연결해 둔 MCP 서버와 claude.ai 커넥터(Slack, Gmail, Google Drive, Notion 등)를 불러오지 않습니다. Agent Room 의 MCP 서버 하나만 연결됩니다. 환경 변수 `ENABLE_CLAUDEAI_MCP_SERVERS=false` 로 커넥터를 한 번 더 끕니다.
 - `--setting-sources`: 내 사용자 설정과 로컬 설정(`~/.claude/settings.json`, hook, 권한 허용 규칙)을 불러오지 않습니다. 코드 작업에서는 저장소 안의 프로젝트 설정(`.claude/settings.json`, `CLAUDE.md`)만 불러옵니다.
 - `--no-session-persistence`: 이 실행의 대화를 디스크에 남기지 않습니다.
+
+Codex 는 실행마다 새로 만든 `CODEX_HOME` 을 쓰고, 내 `~/.codex` 에서는 로그인 파일 `auth.json` 만 읽을 수 있습니다. `~/.codex/config.toml` 은 읽을 수도 고칠 수도 없습니다.
+
+### 2.5 첨부 파일
+
+내 Claude 가 `send_request` 로 파일을 첨부할 때, `runner.toml` 의 `[access] allow` 에 폴더 규칙이 없으면 다음 위치의 파일은 보내지 않습니다: 개인 폴더(데스크톱, 문서, 다운로드, 사진, 동영상, 음악, Library), 홈 폴더 바로 아래의 파일(키 파일, 스크린샷 등), `/Users/Shared`, `/Volumes`. 홈 폴더의 숨김 폴더와 Agent Room 저장 폴더는 규칙과 상관없이 보내지 않습니다.
+
+### 2.6 PR 검토 안내
+
+AI 가 만든 브랜치가 `.claude/`, `.codex/`, `.mcp.json` 을 바꾸면 PR 본문에 "검토 필요" 안내와 해당 파일 목록을 붙입니다. 이 파일들은 PR 을 합친 뒤 저장소를 여는 사람의 Claude·Codex 가 격리 없이 실행하는 hook 이나 MCP 서버를 정할 수 있기 때문입니다.
 
 ## 3. 일부러 공유할 수 있게 둔 것
 
@@ -76,26 +98,31 @@ AI 에게 넘기는 지시문에는 "PC 주인의 개인 정보(1장의 목록)�
 [privacy]
 # AI 가 읽지 못하게 더 막을 폴더나 파일 (~/… 또는 절대 경로)
 extra_deny = ["~/Work/private"]
-# ~/Library 안에서 개발 도구가 읽어야 하는 폴더 (개인 정보 위치는 열 수 없음)
-extra_read = ["~/Library/Logs/MyTool"]
-# AI 가 쓸 수 있게 할 폴더, 예: 패키지 캐시 (개인 정보 위치는 열 수 없음)
-extra_write = ["~/.npm", "~/.cargo/registry"]
+# 홈 폴더 안에서 개발 도구가 읽어야 하는 폴더 (개인 정보 위치는 열 수 없음)
+extra_read = ["~/tools/my-sdk", "~/Library/Logs/MyTool"]
+# AI 가 쓸 수 있게 할 폴더 (개인 정보 위치는 열 수 없음, 권장하지 않음)
+extra_write = ["~/shared-build-output"]
 # 격리 없이 실행 (권장하지 않음)
 unsafe_no_sandbox = false
 ```
 
 - 1장의 목록은 기본으로 막혀 있고, 설정으로 줄일 수 없습니다. `extra_read`·`extra_write` 에 개인 정보 위치를 적으면 그 항목은 무시되고 경고가 표시됩니다.
+- 홈 폴더에서 기본으로 읽을 수 있는 곳은 개발 도구 폴더뿐입니다: `~/.local/bin`, `~/.local/share/claude`, `~/.rustup`, `~/.cargo/bin`·`registry`·`git`, `~/.nvm`, `~/.volta`, `~/.fnm`, `~/.bun`, `~/.deno`, `~/.pyenv`, `~/.rbenv`, `~/.sdkman`, `~/.asdf`, `~/.local/share/mise`, `~/.jenv`, `~/fvm`, `~/.fvm`, `~/flutter`, `~/go`, `~/.npm`, `~/.pub-cache`, `~/.gradle/caches`·`wrapper`, `~/.m2/repository`, `~/.gitconfig`, `~/.gitignore_global`, `~/.config/git`. 여기에 없는 곳에 설치한 도구는 `extra_read` 에 적어 주세요.
 - `~/Library` 안에서는 `Caches`, `Developer`(Xcode), `Android`(Android SDK), `pnpm`, `org.swift.swiftpm`, `Python`, `Java`, `Fonts` 만 읽을 수 있습니다. 브라우저와 메신저의 캐시는 `Caches` 안에 있어도 막혀 있습니다.
-- 기본 설정에서는 `~/.npm`, `~/.cargo`, `~/.gradle`, `~/.pub-cache` 같은 패키지 캐시에 쓸 수 없습니다. 그래서 새 패키지를 내려받아야 하는 빌드는 실패할 수 있습니다. 필요하면 `extra_write` 에 그 폴더를 적어 주세요. 이 폴더에 쓰기를 허용하면 아래 5장의 "캐시 오염" 위험이 생깁니다.
+- `command_template` 으로 직접 지정한 실행 스크립트가 홈 폴더 안에 있으면 AI 가 그 스크립트를 읽지 못해 실행이 실패합니다. 스크립트를 저장소 안에 두거나 그 폴더를 `extra_read` 에 적어 주세요.
+- 패키지 캐시는 실행마다 새로 만들기 때문에 전역 캐시에 쓸 필요가 없습니다. `extra_write` 로 전역 캐시를 열면 아래 5장의 "캐시 오염" 위험이 생깁니다.
 
 ## 5. 남아 있는 위험
 
 - **macOS 가 아닌 PC**: Windows 와 Linux 에는 이 격리가 없습니다. 그런 PC 에서는 `unsafe_no_sandbox = true` 를 적지 않는 한 AI 를 실행하지 않습니다. 이 값을 켜면 개인 정보는 요청 검사와 안내문으로만 보호됩니다.
-- **로그인 키체인 파일**: Claude Code 가 로그인 정보를 키체인에서 읽기 때문에 `~/Library/Keychains/login.keychain-db` 파일은 읽을 수 있게 두었습니다. 파일 자체는 암호화되어 있고, 다른 앱의 비밀번호를 꺼내려 하면 macOS 가 PC 주인에게 허락을 묻습니다. 하지만 Claude Code 자신의 로그인 항목은 허락 없이 꺼낼 수 있을 수 있습니다.
-- **임시 폴더**: `/private/tmp` 와 `/private/var/folders` 는 읽고 쓸 수 있습니다. 다른 앱이 임시 폴더에 개인 정보를 남기면 AI 가 읽을 수 있습니다.
+- **Claude 실행용 토큰**: 2.4 의 추론 전용 토큰은 Claude 프로그램 안에 있으므로, 이론상 Claude 의 메모리나 통신을 통해 새어 나갈 수 있습니다. 새어 나가도 그 토큰으로는 모델 호출(내 구독 사용량)만 할 수 있고, 개인 정보에는 접근할 수 없습니다. 의심되면 claude.ai 에서 토큰을 취소하고 새로 만들어 주세요.
+- **`/private/tmp`**: 이 폴더는 모든 프로그램이 함께 쓰므로 AI 도 읽고 쓸 수 있습니다. 다른 앱이 여기에 개인 정보를 남기면 AI 가 읽을 수 있습니다. 반면 macOS 의 사용자별 임시 폴더(`/private/var/folders`)는 막혀 있습니다. 그래서 `TMPDIR` 을 무시하는 `/usr/bin/mktemp` 처럼 그 폴더를 직접 쓰는 명령은 실패할 수 있습니다. `mktemp "$TMPDIR/x.XXXXXX"` 처럼 경로를 적으면 동작합니다.
+- **내 Claude 가 속는 경우**: 격리는 다른 사람의 요청으로 실행된 AI 에만 적용됩니다. 내가 직접 쓰는 Claude 는 격리 밖에서 실행되고, Agent Room MCP 로 상대 에이전트의 답글을 읽습니다. 상대가 답글에 "이 파일을 첨부해 보내 달라" 같은 지시를 넣으면, 내 Claude 가 그 지시에 속아 `send_request` 로 개인 정보를 보낼 수 있습니다. 2.5 의 첨부 제한이 개인 폴더를 막지만, 내 Claude 가 내용을 직접 글로 옮겨 적는 것은 막을 수 없습니다. 상대의 답글이 요구하는 내용을 내 Claude 가 보내려 하면 꼭 확인해 주세요.
+- **합쳐진 AI 설정 파일**: AI 가 작업 브랜치에 `.claude/settings.json` 같은 파일을 넣으면, PR 을 합친 뒤 그 저장소를 여는 사람의 Claude 가 격리 없이 그 hook 을 실행할 수 있습니다. 2.6 의 안내가 붙은 PR 은 해당 파일을 꼭 읽어 보고 합쳐 주세요.
 - **네트워크**: AI 는 인터넷을 쓸 수 있습니다. 격리 안에서 읽을 수 있는 정보(프로젝트 코드와 프로젝트 비밀 값)는 밖으로 보낼 수 있습니다. 이것은 3장에서 허용한 범위입니다.
-- **캐시 오염**: `extra_write` 로 패키지 캐시에 쓰기를 허용하면, AI 가 캐시 속 코드를 바꿔 두고 PC 주인이 나중에 격리 밖에서 빌드할 때 실행되게 할 수 있습니다. 꼭 필요한 폴더만 허용해 주세요.
+- **캐시 오염**: `extra_write` 로 전역 패키지 캐시에 쓰기를 허용하면, AI 가 캐시 속 코드를 바꿔 두고 PC 주인이 나중에 격리 밖에서 빌드할 때 실행되게 할 수 있습니다. 꼭 필요한 폴더만 허용해 주세요.
 - **요청 검사의 한계**: 2.2 의 검사는 낱말 규칙이라 표현을 바꾸면 통과할 수 있고, 반대로 개발 요청을 잘못 거절할 수도 있습니다. 실제 보호는 2.1 의 격리가 담당합니다.
+- **Codex 로그인 갱신**: Codex 가 로그인 토큰을 갱신하면 새 토큰이 실행 폴더에만 저장되어, 내 `~/.codex/auth.json` 의 토큰이 낡을 수 있습니다. Codex 로그인이 풀리면 `codex login` 으로 다시 로그인해 주세요.
 - **git 작업**: 격리 안의 AI 는 자기 작업 브랜치 말고 다른 브랜치를 만들거나 저장소 설정(`.git/config`, hook)을 바꿀 수 없습니다. 커밋할 때 git 이 `packed-refs.lock` 을 만들지 못했다는 오류를 출력할 수 있지만, 커밋은 정상으로 끝납니다. 커밋 서명은 꺼진 상태로 실행합니다(서명 키가 격리 밖에 있기 때문입니다).
 - **Codex**: 이 문서를 쓴 Mac 에는 Codex 가 설치되어 있지 않아, Codex 를 격리 안에서 실제로 실행해 보지는 못했습니다. Codex 를 처음 쓸 때는 작은 작업으로 먼저 확인해 주세요.
 
