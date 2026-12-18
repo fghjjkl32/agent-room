@@ -399,3 +399,37 @@ async fn default_branch_reads_the_remote_head() {
     git(&e.repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
     assert_eq!(default_branch(&e.repo).await, "develop");
 }
+
+#[tokio::test]
+async fn push_runs_no_hooks_the_ai_could_have_written() {
+    let e = env("https://github.com/exampleco/web.git").await;
+    // A pre-push hook in the shared hooks folder (a worktree's AI can write there).
+    let hooks = e.repo.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let marker = e.user_home.join("hook-ran");
+    std::fs::write(hooks.join("pre-push"), format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display())).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(hooks.join("pre-push"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (task, _) = e.run(github_creds(), "COMMIT x").await;
+    assert_eq!(task.state, TaskState::Done, "{:?}", task.result);
+    assert!(!marker.exists(), "pre-push hook ran");
+    assert!(task.result.unwrap().contains("/pull/42"));
+}
+
+#[tokio::test]
+async fn push_error_never_shows_url_credentials() {
+    let e = env("https://github.com/exampleco/web.git").await;
+    git(&e.repo, &["config", "--unset", &format!("url.file://{}.insteadOf", e.bare.display())]);
+    git(&e.repo, &["config", "url.http://alice:sekret-tok-99@127.0.0.1:9/web.git.insteadOf", "https://github.com/exampleco/web.git"]);
+    let (task, _) = e.run(github_creds(), "COMMIT x").await;
+    assert_eq!(task.state, TaskState::Failed);
+    let text = task.result.unwrap();
+    assert!(text.contains("푸시"), "{text}");
+    assert!(!text.contains("sekret-tok-99") && !text.contains("alice:"), "{text}");
+    for w in e.client.worklog(&task.id).await.unwrap() {
+        assert!(!w.text.contains("sekret-tok-99"), "{}", w.text);
+    }
+}

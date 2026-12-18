@@ -147,6 +147,10 @@ fn secret_patterns() -> &'static [(Regex, &'static str)] {
             (r"\bxox[abposr]-[A-Za-z0-9\-]{10,}", MASK),
             (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", MASK),
             (r"(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]{8,}", "Bearer [가림]"),
+            // User info in URLs: any for http(s) (a token alone works as the user name), and
+            // `user:password` for other schemes.
+            (r#"(?i)\b(https?://)[^\s/@'"]+@"#, "${1}[가림]@"),
+            (r#"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s/@:'"]+:[^\s/@'"]+@"#, "${1}[가림]@"),
         ]
         .into_iter()
         .map(|(re, with)| (Regex::new(re).expect("valid secret pattern"), with))
@@ -155,7 +159,7 @@ fn secret_patterns() -> &'static [(Regex, &'static str)] {
 }
 
 /// Masks strings shaped like secrets (`sk-…`, `ghp_…`, `xox…-…`, `AKIA…`, PEM blocks,
-/// `Bearer …`) as `[가림]`.
+/// `Bearer …`, user info in URLs such as `https://user:token@`) as `[가림]`.
 pub fn redact(text: &str) -> String {
     let mut out = text.to_string();
     for (re, with) in secret_patterns() {
@@ -164,4 +168,23 @@ pub fn redact(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_user_info_is_masked() {
+        let push_err = "fatal: unable to access 'https://alice:ghx-sekret-123@github.com/exampleco/web.git/': Could not resolve host";
+        let red = redact(push_err);
+        assert!(!red.contains("sekret") && !red.contains("alice"), "{red}");
+        assert!(red.contains("https://[가림]@github.com/exampleco/web.git/"), "{red}");
+        assert_eq!(redact("http://tokenonly123@host/x"), "http://[가림]@host/x");
+        assert_eq!(redact("ftp://u:p@host/x"), "ftp://[가림]@host/x");
+        // No user info, or ssh with only a user name: unchanged.
+        for s in ["https://github.com/exampleco/web/pull/42", "ssh://git@github.com/a/b.git", "mail me: a@b.com", "https://x.com/a@b"] {
+            assert_eq!(redact(s), s);
+        }
+    }
 }

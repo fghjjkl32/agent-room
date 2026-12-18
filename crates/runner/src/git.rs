@@ -71,7 +71,8 @@ async fn run_git(dir: &Path, args: &[&str], limit: Duration) -> Result<String> {
         .map_err(|_| anyhow!("git {} 가 {}초 안에 끝나지 않았습니다", args.first().copied().unwrap_or(""), limit.as_secs()))?
         .context("git 을 실행하지 못했습니다")?;
     if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+        // Remote URLs in git's messages may carry `user:token@`.
+        bail!("{}", crate::worklog::redact(String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -105,7 +106,9 @@ pub async fn default_branch(dir: &Path) -> String {
     "main".to_string()
 }
 
-/// `git push origin <branch>` from the worktree.
+/// `git push origin <branch>` from the worktree. Hooks never run: the AI could have written a
+/// `pre-push` hook (the repo's hooks folder is shared with the worktree), and the push runs with
+/// the user's credentials.
 pub async fn push_branch(worktree: &Path, branch: &str) -> Result<()> {
-    run_git(worktree, &["push", "origin", &format!("{branch}:refs/heads/{branch}")], GIT_NETWORK_TIMEOUT).await.map(|_| ())
+    run_git(worktree, &["-c", "core.hooksPath=/dev/null", "push", "--no-verify", "origin", &format!("{branch}:refs/heads/{branch}")], GIT_NETWORK_TIMEOUT).await.map(|_| ())
 }
