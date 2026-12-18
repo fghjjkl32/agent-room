@@ -208,6 +208,42 @@ async fn preview_rejects_non_image() {
 }
 
 #[tokio::test]
+async fn preview_stops_at_size_cap() {
+    let r = room().await;
+    // An image header, so only the size can reject it.
+    let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+    big.resize(appcore::queries::PREVIEW_MAX_BYTES as usize + 1024 * 1024, 0);
+    let id = r.worker_client.upload_artifact(None, "big.png", big).await.unwrap();
+    let err = r.owner.preview_artifact(&r.room, id.as_str()).await.unwrap_err();
+    assert_eq!(err.message, "미리보기는 10MB 이하 이미지에만 됩니다.");
+    r.close().await;
+}
+
+#[tokio::test]
+async fn activity_reports_unreachable_rooms() {
+    let r = room().await;
+    let task = r.task(&r.owner_client, &r.owner_agent, &r.worker_agent, "보낸 일").await;
+    // A second room the owner joined whose host then goes away.
+    let gone_home = tempfile::tempdir().unwrap();
+    let gone = app(gone_home.path());
+    let (gone_room, invite) = gone.hosted.create("꺼진 방", proto::Autonomy::A, &[]).await.unwrap();
+    let pending = cli::join_room(&r.owner.home, &invite.encode(), "방장", true, r.owner.tokens.clone(), None).await.unwrap();
+    gone.hosted.approve(&gone_room, &MemberId(pending.member_id().to_string())).unwrap();
+    pending.wait_approved().await.unwrap();
+    gone.hosted.shutdown_all().await;
+
+    let started = std::time::Instant::now();
+    let report = r.owner.activity_report(None).await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+    assert_eq!(report.rows.iter().map(|a| a.task.id.as_str()).collect::<Vec<_>>(), vec![task.as_str()]);
+    assert_eq!(report.unreachable.len(), 1, "{:?}", report.unreachable);
+    assert_eq!((report.unreachable[0].room_id.as_str(), report.unreachable[0].room_name.as_str()), (gone_room.as_str(), "꺼진 방"));
+    // The plain list still works and skips the room.
+    assert_eq!(r.owner.activity(None).await.len(), 1);
+    r.close().await;
+}
+
+#[tokio::test]
 async fn room_list_and_detail_for_host_and_member() {
     let r = room().await;
     let owner_rooms = r.owner.list_rooms().await;

@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use member::{EventItem, EventOptions, RoomClient};
 use proto::{AgentId, Event, MemberId, RoomId, TaskId, TaskState, TaskView};
 use runner::HumanNeeded;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -64,10 +64,19 @@ pub fn short_title(body: &str) -> String {
     }
 }
 
-/// Decides notifications; each (kind, task or member) is shown once.
+/// How many shown notices [`Decider`] remembers; the oldest are forgotten first.
+pub const SEEN_CAP: usize = 4096;
+
+type SeenKey = (&'static str, String);
+
+/// Decides notifications; each (kind, task or member) is shown once (among the last
+/// [`SEEN_CAP`] shown).
 #[derive(Debug, Default)]
 pub struct Decider {
-    seen: HashSet<(&'static str, String)>,
+    seen: HashSet<SeenKey>,
+    order: VecDeque<SeenKey>,
+    /// Rooms whose current tasks were read once (see [`Decider::catch_up`]).
+    caught_up: HashSet<RoomId>,
 }
 
 impl Decider {
@@ -82,8 +91,55 @@ impl Decider {
             (None, AppEvent::HostEvent { room, event: Event::MemberPending { member_id, .. }, .. }) => format!("{room}/{member_id}"),
             (None, _) => n.body.clone(),
         };
-        self.seen.insert((n.kind, key)).then_some(n)
+        self.remember((n.kind, key)).then_some(n)
     }
+
+    fn remember(&mut self, key: SeenKey) -> bool {
+        if !self.seen.insert(key.clone()) {
+            return false;
+        }
+        self.order.push_back(key);
+        if self.order.len() > SEEN_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.seen.remove(&old);
+            }
+        }
+        true
+    }
+
+    /// Notices for events rebuilt from a room's current tasks (after the event connection was
+    /// down, or when a new bridge starts after `serve` restarted), so nothing that happened
+    /// meanwhile is lost; already shown notices are not repeated.
+    ///
+    /// The first catch-up of a room in this app run only records what is already there and
+    /// returns nothing: tasks that finished before the app started are history, not news. As the
+    /// decider lives as long as the app, later catch-ups (reconnects, restarted bridges) report
+    /// everything new since then. Changes while the app itself was closed are not notified.
+    pub fn catch_up(&mut self, room: &RoomId, events: &[AppEvent], ctx: &NotifyCtx) -> Vec<Notice> {
+        let first = self.caught_up.insert(room.clone());
+        let shown: Vec<Notice> = events.iter().filter_map(|ev| self.decide(ev, ctx)).collect();
+        if first {
+            Vec::new()
+        } else {
+            shown
+        }
+    }
+}
+
+/// Events that would have announced the current state of `tasks` (finished, failed, paused at
+/// the message cap), plus `waiting`: the AI answers flagged `needs_human` that still wait for a
+/// person.
+pub fn replay_events(room: &RoomId, tasks: &[TaskView], waiting: Vec<proto::Message>) -> Vec<AppEvent> {
+    let state = tasks.iter().filter_map(|t| {
+        let event = match t.state {
+            TaskState::Done | TaskState::Failed => Event::TaskStateChanged { task_id: t.id.clone(), state: t.state },
+            TaskState::Paused => Event::ThreadPaused { task_id: t.id.clone() },
+            TaskState::Queued | TaskState::Claimed => return None,
+        };
+        Some(AppEvent::MemberEvent { room: room.clone(), event })
+    });
+    let human = waiting.into_iter().map(|m| AppEvent::MemberEvent { room: room.clone(), event: Event::NewMessage(m) });
+    state.chain(human).collect()
 }
 
 fn task_notice(kind: &'static str, title: &str, body: String, room: Option<&RoomId>, task: &TaskId) -> Option<Notice> {
@@ -141,6 +197,11 @@ fn event_task(e: &Event) -> Option<&TaskId> {
         Event::MemberPending { .. } | Event::ScopeChanged => None,
     }
 }
+
+/// Most recent tasks per room read when catching up.
+const CATCH_UP_SCAN: u32 = 100;
+/// Most message lists fetched at once when catching up.
+const CATCH_UP_FETCHES: usize = 8;
 
 /// How long a join request may stay pending before it is shown: the app's own join of a room it
 /// hosts is approved at once and must not show up as a request.
@@ -203,6 +264,36 @@ impl Shared {
         }
         if let Some(ctx) = self.task_ctx(client, &task).await {
             self.emit(&ev, &ctx);
+        }
+    }
+
+    /// Re-reads the room's recent tasks and notifies what the event connection missed (see
+    /// [`Decider::catch_up`]).
+    async fn catch_up(&self, client: &RoomClient) {
+        let (tasks, agents) = tokio::join!(client.list_tasks(None, Some(CATCH_UP_SCAN)), client.agents());
+        let (Ok(tasks), Ok(agents)) = (tasks, agents) else { return };
+        let my_agents = mine(&agents, client.member_id());
+        // A question my open task's sender could not answer for sure.
+        let open_sent: Vec<TaskId> =
+            tasks.iter().filter(|t| my_agents.contains(&t.from_agent) && matches!(t.state, TaskState::Queued | TaskState::Claimed | TaskState::Paused)).map(|t| t.id.clone()).collect();
+        let waiting: Vec<proto::Message> = futures_util::stream::iter(open_sent.into_iter().map(|id| {
+            let client = client.clone();
+            async move {
+                let messages = client.messages(&id, None).await.ok()?;
+                crate::queries::waiting_question(&messages)?;
+                messages.into_iter().rfind(|m| m.kind == proto::MsgKind::Answer && m.needs_human)
+            }
+        }))
+        .buffer_unordered(CATCH_UP_FETCHES)
+        .filter_map(std::future::ready)
+        .collect()
+        .await;
+        let room = client.room_id().clone();
+        let events = replay_events(&room, &tasks, waiting);
+        let ctx = NotifyCtx { self_member_ids: self.self_members.clone(), my_agents, tasks: tasks.into_iter().map(|t| (t.id.clone(), t)).collect() };
+        let notices = self.decider.lock().unwrap().catch_up(&room, &events, &ctx);
+        for n in notices {
+            (self.on_notice)(n);
         }
     }
 
@@ -291,11 +382,16 @@ impl App {
             let shared = shared.clone();
             tasks.push(
                 tokio::spawn(async move {
+                    // Subscribe first, then read what is already there, so nothing falls in between.
                     let mut feed = Box::pin(client.event_feed(EventOptions::default()));
+                    shared.catch_up(&client).await;
                     while let Some(item) = feed.next().await {
                         match item {
                             EventItem::Event(e) => shared.member_event(&client, e).await,
-                            EventItem::Resync => (shared.on_ui)(UiEvent::RoomsChanged),
+                            EventItem::Resync => {
+                                (shared.on_ui)(UiEvent::RoomsChanged);
+                                shared.catch_up(&client).await;
+                            }
                             EventItem::Fatal(_) => {
                                 (shared.on_ui)(UiEvent::RoomsChanged);
                                 return;
@@ -451,6 +547,53 @@ mod tests {
         assert_eq!(shown, 3);
         // Another member's request is a different notice.
         assert!(d.decide(&pending("q", "영희"), &ctx(tasks)).is_some());
+    }
+
+    #[test]
+    fn seen_set_is_bounded() {
+        let mut d = Decider::new();
+        let paused = |i: usize| member(Event::ThreadPaused { task_id: TaskId(format!("t{i}")) });
+        let tasks: Vec<TaskView> = (0..=SEEN_CAP).map(|i| task(&format!("t{i}"), "mine", None, "일")).collect();
+        let c = ctx(tasks);
+        for i in 0..=SEEN_CAP {
+            assert!(d.decide(&paused(i), &c).is_some());
+        }
+        assert_eq!((d.seen.len(), d.order.len()), (SEEN_CAP, SEEN_CAP));
+        // The oldest was forgotten, the newest is still remembered.
+        assert!(d.decide(&paused(SEEN_CAP), &c).is_none());
+        assert!(d.decide(&paused(0), &c).is_some());
+    }
+
+    #[test]
+    fn catch_up_skips_history_then_reports_missed() {
+        let room = RoomId("r".into());
+        let mut old = task("old", "mine", Some("other"), "예전 일");
+        old.state = TaskState::Done;
+        let mut d = Decider::new();
+        // First read of the room: history, no notices.
+        let first = vec![old.clone(), task("open", "mine", Some("other"), "진행 중")];
+        assert!(d.catch_up(&room, &replay_events(&room, &first, vec![]), &ctx(first.clone())).is_empty());
+        // Later (a reconnect or a restarted bridge): only what changed meanwhile.
+        let mut done = task("open", "mine", Some("other"), "진행 중");
+        done.state = TaskState::Failed;
+        let mut paused = task("p", "other", Some("mine"), "멈춘 일");
+        paused.state = TaskState::Paused;
+        let asked = task("q", "mine", Some("other"), "질문 있는 일");
+        let answer = match needs_human("q") {
+            AppEvent::MemberEvent { event: Event::NewMessage(m), .. } => m,
+            _ => unreachable!(),
+        };
+        let now = vec![old, done, paused, asked];
+        let shown = d.catch_up(&room, &replay_events(&room, &now, vec![answer.clone()]), &ctx(now.clone()));
+        let kinds: Vec<(&str, &str)> = shown.iter().map(|n| (n.kind, n.task.as_ref().unwrap().as_str())).collect();
+        assert_eq!(kinds, vec![("task_failed", "open"), ("thread_paused", "p"), ("human_needed", "q")]);
+        // Nothing twice.
+        assert!(d.catch_up(&room, &replay_events(&room, &now, vec![answer]), &ctx(now)).is_empty());
+        // Another room's first read is history too.
+        let mut other = task("x", "mine", None, "다른 방 일");
+        other.state = TaskState::Done;
+        let r2 = RoomId("r2".into());
+        assert!(d.catch_up(&r2, &replay_events(&r2, &[other.clone()], vec![]), &ctx(vec![other])).is_empty());
     }
 
     #[test]

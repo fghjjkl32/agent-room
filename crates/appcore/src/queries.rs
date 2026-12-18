@@ -6,8 +6,10 @@ use crate::{message_dto, steps, task_row, ActivityRow, App, AppError, ArtifactPr
 use base64::Engine;
 use member::RoomClient;
 use proto::{AgentId, AnsweredBy, ArtifactId, Message, MsgKind, PostMessage, RoomId, TaskId, TaskState, TaskView};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Default page size of thread and activity lists.
 pub const DEFAULT_LIMIT: u32 = 50;
@@ -15,6 +17,12 @@ pub const DEFAULT_LIMIT: u32 = 50;
 pub const PREVIEW_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// Most tasks read per room for the activity log.
 const ACTIVITY_SCAN: u32 = 500;
+/// How long one room may take to answer the activity log before it is reported unreachable.
+pub const ACTIVITY_WAIT: Duration = Duration::from_secs(3);
+/// Most message lists fetched at once when marking which tasks wait for a person.
+const MESSAGE_FETCHES: usize = 8;
+/// How often a preview download's size is checked against [`PREVIEW_MAX_BYTES`].
+const PREVIEW_POLL: Duration = Duration::from_millis(5);
 
 pub const NOT_MY_TASK: &str = "이 PC 의 에이전트가 보낸 작업에만 답할 수 있습니다.";
 pub const PREVIEW_ONLY_IMAGES: &str = "미리보기는 10MB 이하 이미지에만 됩니다.";
@@ -37,13 +45,60 @@ fn is_open(t: &TaskView) -> bool {
     matches!(t.state, TaskState::Queued | TaskState::Claimed | TaskState::Paused)
 }
 
-/// Whether each open task waits for a person; finished tasks never do.
+/// Whether each open task waits for a person; finished tasks never do. At most
+/// [`MESSAGE_FETCHES`] message lists are fetched at once; rows keep the order of `tasks`.
 async fn rows(client: &RoomClient, tasks: &[TaskView], names: &HashMap<AgentId, String>) -> Vec<TaskRow> {
-    futures_util::future::join_all(tasks.iter().map(|t| async move {
+    use futures_util::StreamExt;
+    futures_util::stream::iter(tasks.iter().map(|t| async move {
         let waiting = is_open(t) && client.messages(&t.id, None).await.is_ok_and(|m| waiting_question(&m).is_some());
         task_row(t, names, waiting)
     }))
+    .buffered(MESSAGE_FETCHES)
+    .collect()
     .await
+}
+
+/// A joined room that did not answer the activity log in time (or could not be reached).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreachableRoom {
+    pub room_id: String,
+    pub room_name: String,
+}
+
+/// The activity log plus the rooms left out of it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityReport {
+    pub rows: Vec<ActivityRow>,
+    pub unreachable: Vec<UnreachableRoom>,
+}
+
+/// A scratch folder removed when dropped, also when the future using it is cancelled.
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Downloads into `path`, giving up as soon as the file grows past `max` bytes (the member
+/// client has no size-limited download, so the partly written file is watched and the
+/// download dropped, which closes the connection).
+async fn download_capped(client: &RoomClient, id: &ArtifactId, path: &Path, max: u64) -> Result<u64, AppError> {
+    let too_big = async {
+        loop {
+            tokio::time::sleep(PREVIEW_POLL).await;
+            if tokio::fs::metadata(path).await.is_ok_and(|m| m.len() > max) {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        size = client.download_artifact(id, path) => Ok(size?),
+        () = too_big => Err(AppError::msg(PREVIEW_ONLY_IMAGES)),
+    }
 }
 
 fn artifact_id(id: &str) -> Result<ArtifactId, AppError> {
@@ -135,34 +190,41 @@ impl App {
     pub async fn preview_artifact(&self, room: &RoomId, id: &str) -> Result<ArtifactPreview, AppError> {
         let id = artifact_id(id)?;
         let client = self.client(room).await?;
-        let dir = std::env::temp_dir().join(format!("agent-room-preview-{}", proto::MessageId::new()));
-        std::fs::create_dir_all(&dir).map_err(|e| AppError::msg(format!("미리보기를 준비하지 못했습니다: {e}")))?;
-        let path = dir.join("artifact");
-        let res = async {
-            let size = client.download_artifact(&id, &path).await?;
-            if size > PREVIEW_MAX_BYTES {
-                return Err(AppError::msg(PREVIEW_ONLY_IMAGES));
-            }
-            let bytes = std::fs::read(&path).map_err(|e| AppError::msg(format!("미리보기를 읽지 못했습니다: {e}")))?;
-            let mime = image_mime(&bytes).ok_or_else(|| AppError::msg(PREVIEW_ONLY_IMAGES))?;
-            Ok(ArtifactPreview { mime: mime.into(), data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes) })
+        let dir = TempDir(std::env::temp_dir().join(format!("agent-room-preview-{}", proto::MessageId::new())));
+        std::fs::create_dir_all(&dir.0).map_err(|e| AppError::msg(format!("미리보기를 준비하지 못했습니다: {e}")))?;
+        let path = dir.0.join("artifact");
+        let size = download_capped(&client, &id, &path, PREVIEW_MAX_BYTES).await?;
+        if size > PREVIEW_MAX_BYTES {
+            return Err(AppError::msg(PREVIEW_ONLY_IMAGES));
         }
-        .await;
-        let _ = std::fs::remove_dir_all(&dir);
-        res
+        let bytes = std::fs::read(&path).map_err(|e| AppError::msg(format!("미리보기를 읽지 못했습니다: {e}")))?;
+        let mime = image_mime(&bytes).ok_or_else(|| AppError::msg(PREVIEW_ONLY_IMAGES))?;
+        Ok(ArtifactPreview { mime: mime.into(), data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes) })
     }
 
     /// Tasks this PC's agents sent or took, across all joined rooms, newest first. Rooms that
-    /// cannot be reached now are skipped.
+    /// cannot be reached now are skipped; [`App::activity_report`] also names them.
     pub async fn activity(&self, limit: Option<u32>) -> Vec<ActivityRow> {
-        let mut out = Vec::new();
-        for saved in saved_rooms(self) {
-            let Ok(found) = self.room_activity(&saved.room_id).await else { continue };
-            out.extend(found.into_iter().map(|(direction, task)| ActivityRow { room_id: saved.room_id.to_string(), room_name: saved.room_name.clone(), direction: direction.into(), task }));
+        self.activity_report(limit).await.rows
+    }
+
+    /// The activity log, asking all joined rooms at once. A room that fails or takes longer
+    /// than [`ACTIVITY_WAIT`] is listed in `unreachable` instead of holding up the others.
+    pub async fn activity_report(&self, limit: Option<u32>) -> ActivityReport {
+        let saved = saved_rooms(self);
+        let found = futures_util::future::join_all(saved.iter().map(|s| tokio::time::timeout(ACTIVITY_WAIT, self.room_activity(&s.room_id)))).await;
+        let mut report = ActivityReport::default();
+        for (saved, found) in saved.into_iter().zip(found) {
+            match found {
+                Ok(Ok(found)) => report.rows.extend(
+                    found.into_iter().map(|(direction, task)| ActivityRow { room_id: saved.room_id.to_string(), room_name: saved.room_name.clone(), direction: direction.into(), task }),
+                ),
+                _ => report.unreachable.push(UnreachableRoom { room_id: saved.room_id.to_string(), room_name: saved.room_name }),
+            }
         }
-        out.sort_by_key(|a| std::cmp::Reverse(a.task.created_at));
-        out.truncate(limit.unwrap_or(DEFAULT_LIMIT) as usize);
-        out
+        report.rows.sort_by_key(|a| std::cmp::Reverse(a.task.created_at));
+        report.rows.truncate(limit.unwrap_or(DEFAULT_LIMIT) as usize);
+        report
     }
 
     async fn room_activity(&self, room: &RoomId) -> Result<Vec<(&'static str, TaskRow)>, AppError> {

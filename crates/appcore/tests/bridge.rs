@@ -82,3 +82,51 @@ async fn bridge_emits_member_pending_and_thread_updated() {
     assert_eq!(notices.lock().unwrap().iter().filter(|n| n.kind == "member_pending").count(), 1);
     app.hosted.shutdown_all().await;
 }
+
+#[tokio::test]
+async fn restarted_bridge_notifies_what_it_missed_but_not_history() {
+    let oh = tempfile::tempdir().unwrap();
+    let tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let (h, t) = (oh.path().to_path_buf(), tokens.clone());
+    let serve = ServeSupervisor::new(Box::new(move || ServeOptions::new(h.clone(), t.clone(), Arc::new(StaticCreds { github: None, bitbucket: None }))));
+    let net = NetCfg { allow_loopback: true, mdns: false, first_port: 0, ifaces: None };
+    let app = App::new(AppConfig { home: oh.path().to_path_buf(), tokens: tokens.clone(), net, download_dir: oh.path().join("dl"), human_needed: None }, serve);
+    let notices: Arc<Mutex<Vec<Notice>>> = Arc::default();
+    let n = notices.clone();
+    let on_notice = Arc::new(move |x: Notice| n.lock().unwrap().push(x));
+    let on_ui = Arc::new(|_: UiEvent| {});
+
+    let (room, _) = app.hosted.create("팀", proto::Autonomy::A, &[]).await.unwrap();
+    self_join(&app.home, &app.hosted, &room, "방장", tokens.clone()).await.unwrap();
+    let owner = app.client(&room).await.unwrap();
+    let reg = |name: &str| AgentRegistration { name: name.into(), runtime: "claude".into(), capabilities: vec![] };
+    owner.register_agents(&[reg("sender"), reg("worker")]).await.unwrap();
+    let agents = owner.agents().await.unwrap();
+    let id = |name: &str| agents.iter().find(|a| a.name == name).unwrap().id.clone();
+    let (sender, worker) = (id("sender"), id("worker"));
+    let finished = |body: &'static str| {
+        let (owner, sender, worker) = (owner.clone(), sender.clone(), worker.clone());
+        async move {
+            let task = owner.create_task(&NewTask { from_agent: sender, target: Target::Agent(worker.clone()), kind: "code".into(), body: body.into(), autonomy: None, attachments: vec![] }).await.unwrap();
+            let lease = owner.claim(&task, &worker).await.unwrap().lease_id;
+            owner.finish(&task, TaskState::Done, "됐습니다", &lease).await.unwrap();
+            task
+        }
+    };
+
+    // Finished before the app listened: history, not news.
+    finished("예전 일").await;
+    let first = app.spawn_bridge(on_notice.clone(), on_ui.clone()).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert!(notices.lock().unwrap().is_empty(), "{:?}", notices.lock().unwrap());
+
+    // Finished while no bridge listened (serve restarting): told once the next bridge starts.
+    drop(first);
+    let missed = finished("놓친 일").await;
+    let _second = app.spawn_bridge(on_notice, on_ui).await;
+    let done = wait_for("missed done", &notices, |n| n.kind == "task_done").await;
+    assert_eq!((done.task.as_ref(), done.body.as_str()), (Some(&missed), "'놓친 일' 작업이 끝났습니다."));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(notices.lock().unwrap().len(), 1, "{:?}", notices.lock().unwrap());
+    app.hosted.shutdown_all().await;
+}
