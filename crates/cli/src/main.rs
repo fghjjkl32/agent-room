@@ -3,10 +3,10 @@
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::TimeZone;
 use clap::{Parser, Subcommand};
-use cli::{absolute_home, format_log, mcp_config_text, pick_lan_ip, serve, state_label, token_store, ServeOptions, DEFAULT_HOST_PORT, DEFAULT_MCP_PORT};
-use host::{start_host, HostConfig, HostHandle};
+use cli::{watch_join_requests, absolute_home, format_log, mcp_config_text, pick_lan_ip, serve, state_label, token_store, ServeOptions, DEFAULT_HOST_PORT, DEFAULT_MCP_PORT};
+use host::{start_host, HostConfig, HostHandle, RoomOpened};
 use member::{agent_room_home, load_saved_rooms, local_ifaces, network_notice, JoinOptions, NetHint, RoomClient};
-use proto::{Autonomy, Event, Invite, MemberId, ScopeRule, TaskId};
+use proto::{Autonomy, Invite, MemberId, ScopeRule, TaskId};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -149,25 +149,26 @@ async fn run_host(home: &Path, name: String, port: u16, max_autonomy: &str, allo
     }
 
     println!("{}", network_notice(NetHint::Create));
-    println!("방을 열었습니다: {}:{}", ip, h.addr.port());
+    if let Some(line) = reopen_notice(&h) {
+        println!("{line}");
+    }
+    println!("방을 열었습니다: '{}' {}:{} (최대 자율 단계 {:?})", h.room_name(), ip, h.addr.port(), h.room_max());
     print_scope(&h)?;
     println!("초대 코드 (한 번만 쓸 수 있습니다):\n{}", h.create_invite().encode());
     println!("명령: approve <이름|id> · reject <이름|id> · invite · allow <규칙> · disallow <규칙> · scope · resume <작업 id> · quit");
 
     // Join requests seen so far: name or id → member id.
     let pending: Arc<Mutex<HashMap<String, MemberId>>> = Arc::default();
-    let mut events = h.subscribe();
+    let events = h.subscribe();
     let p = pending.clone();
-    tokio::spawn(async move {
-        while let Ok(ev) = events.recv().await {
-            if let Event::MemberPending { member_id, name } = ev {
-                println!("참여 요청: {name} (id {member_id}). 승인하려면 `approve {name}` 을 입력하세요.");
-                let mut p = p.lock().unwrap();
-                p.insert(name, member_id.clone());
-                p.insert(member_id.to_string(), member_id);
-            }
+    // Join requests already waiting (from before this start) are shown too.
+    if let Ok(list) = h.pending_members() {
+        for (member_id, name) in list {
+            note_pending(&pending, member_id, name);
         }
-    });
+    }
+    let catch_up = h.pending_lister();
+    tokio::spawn(watch_join_requests(events, catch_up, move |member_id, name| note_pending(&p, member_id, name)));
 
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     loop {
@@ -186,6 +187,30 @@ async fn run_host(home: &Path, name: String, port: u16, max_autonomy: &str, allo
     println!("방을 닫습니다.");
     h.shutdown().await;
     Ok(())
+}
+
+/// What the owner is told when the data folder already held a room.
+fn reopen_notice(h: &HostHandle) -> Option<String> {
+    match &h.opened {
+        RoomOpened::Created => None,
+        RoomOpened::Reopened { requested_name } if requested_name != h.room_name() => Some(format!(
+            "이 PC 에 저장된 방 '{}' 을 다시 엽니다. 참여자와 초대 코드를 지키기 위해 방 이름은 그대로 두었고, 요청한 이름 '{requested_name}' 은 쓰지 않았습니다. \
+             이름이 다른 새 방을 만들려면 다른 저장 폴더(--home)를 쓰세요.",
+            h.room_name()
+        )),
+        RoomOpened::Reopened { .. } => Some(format!("이 PC 에 저장된 방 '{}' 을 다시 엽니다. 참여자는 그대로 이어서 연결됩니다.", h.room_name())),
+    }
+}
+
+/// Shows a join request once and remembers it for `approve` / `reject`.
+fn note_pending(pending: &Mutex<HashMap<String, MemberId>>, member_id: MemberId, name: String) {
+    let mut p = pending.lock().unwrap();
+    if p.contains_key(member_id.as_str()) {
+        return;
+    }
+    println!("참여 요청: {name} (id {member_id}). 승인하려면 `approve {name}` 을 입력하세요.");
+    p.insert(name, member_id.clone());
+    p.insert(member_id.to_string(), member_id);
 }
 
 fn host_command(h: &HostHandle, pending: &Mutex<HashMap<String, MemberId>>, cmd: &str, arg: &str) -> Result<()> {
@@ -234,7 +259,8 @@ fn host_command(h: &HostHandle, pending: &Mutex<HashMap<String, MemberId>>, cmd:
 async fn run_join(home: &Path, invite: &str, name: &str, allow_loopback: bool) -> Result<()> {
     println!("{}", network_notice(NetHint::Join));
     let invite = Invite::decode(invite).map_err(|e| anyhow!("초대 코드를 읽을 수 없습니다: {e}"))?;
-    let opts = JoinOptions { allow_loopback, home: Some(home.to_path_buf()), tokens: Some(token_store(home)), ..JoinOptions::default() };
+    let notice: member::Notice = Arc::new(|l: &str| println!("{l}"));
+    let opts = JoinOptions { allow_loopback, home: Some(home.to_path_buf()), tokens: Some(token_store(home)), notice: Some(notice), ..JoinOptions::default() };
     let pending = RoomClient::join_with(&invite, name, opts).await?;
     println!("'{}' 방에 참여를 요청했습니다 (내 id {}). 방장이 승인할 때까지 기다립니다…", invite.room_name, pending.member_id());
     let client = pending.wait_approved().await?;

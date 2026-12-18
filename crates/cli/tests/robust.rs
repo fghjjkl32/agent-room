@@ -1,0 +1,181 @@
+//! `serve` and host-side listeners keep working when events are missed or the host is away:
+//! periodic rescans (B1), registration retry (B4) and the join-request catch-up after a lagged
+//! event bus (B3/M-6). In-process host on loopback, fake agent, no keychain.
+
+use cli::{serve, watch_join_requests, ServeOptions, ServeTiming};
+use host::{start_host, HostConfig, HostHandle};
+use member::{JoinOptions, MemoryTokenStore, RoomClient, TokenStore};
+use proto::*;
+use runner::{ApiBases, StaticCreds};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const CAP: &str = "이미지 생성";
+const ROOM: &str = "테스트방";
+
+fn fake_agent() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fake-agent.sh").canonicalize().unwrap()
+}
+
+async fn start(dir: &Path, port: u16) -> HostHandle {
+    let mut cfg = HostConfig::new(dir.to_path_buf(), format!("127.0.0.1:{port}").parse().unwrap(), ROOM.into());
+    cfg.advertise_addr = Some("127.0.0.1".parse().unwrap());
+    start_host(cfg).await.unwrap()
+}
+
+async fn join(h: &HostHandle, home: &Path, name: &str, tokens: Arc<dyn TokenStore>) -> RoomClient {
+    let mut events = h.subscribe();
+    let opts = JoinOptions { allow_loopback: true, home: Some(home.to_path_buf()), tokens: Some(tokens), poll_interval: Duration::from_millis(20), ..JoinOptions::default() };
+    let pending = RoomClient::join_with(&h.create_invite(), name, opts).await.unwrap();
+    let id = pending.member_id().clone();
+    loop {
+        if let Event::MemberPending { member_id, .. } = events.recv().await.unwrap() {
+            if member_id == id {
+                break;
+            }
+        }
+    }
+    h.approve(&id).unwrap();
+    pending.wait_approved().await.unwrap()
+}
+
+/// `web` lends a folder through the fake agent; returns the serve options for it.
+fn lender_opts(home: &Path, lend: &Path, tokens: Arc<dyn TokenStore>, lines: Arc<Mutex<Vec<String>>>, timing: ServeTiming) -> ServeOptions {
+    std::fs::write(
+        home.join("runner.toml"),
+        format!(
+            "[[agent]]\nname = \"web-agent\"\nruntime = \"claude\"\ncommand_template = {:?}\n\n[[agent.capability]]\nname = \"{CAP}\"\nworkdir = {:?}\nkind = \"lending\"\n",
+            format!("sh '{}' {{prompt_file}} claude", fake_agent().display()),
+            lend.display().to_string()
+        ),
+    )
+    .unwrap();
+    let mut o = ServeOptions::new(home.to_path_buf(), tokens, Arc::new(StaticCreds { github: None, bitbucket: None }));
+    o.user_home = lend.parent().unwrap().to_path_buf();
+    o.mcp_port = 0;
+    o.api = ApiBases::default();
+    o.download_dir = Some(home.join("downloads"));
+    o.output = Arc::new(move |l: &str| lines.lock().unwrap().push(l.to_string()));
+    o.timing = timing;
+    o
+}
+
+async fn wait_until<F: Fn() -> Fut, Fut: std::future::Future<Output = bool>>(what: &str, lines: &Arc<Mutex<Vec<String>>>, f: F) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !f().await {
+        assert!(Instant::now() < deadline, "{what}: timed out\nserve: {:#?}", lines.lock().unwrap());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rescan_takes_queued_work_without_any_event() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let app_home = tempfile::tempdir().unwrap();
+    let web_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let lend = work.path().canonicalize().unwrap().join("lend");
+    std::fs::create_dir_all(&lend).unwrap();
+    let h = start(host_dir.path(), 0).await;
+    let web_tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let app = join(&h, app_home.path(), "app", Arc::new(MemoryTokenStore::default())).await;
+    let _web = join(&h, web_home.path(), "web", web_tokens.clone()).await;
+    app.register_agents(&[AgentRegistration { name: "app-agent".into(), runtime: "claude".into(), capabilities: vec![] }]).await.unwrap();
+
+    // No event connection at all: only the periodic rescan can find the task.
+    let timing = ServeTiming { rescan_every: Duration::from_millis(300), listen_events: false, ..ServeTiming::default() };
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let web_serve = serve(lender_opts(web_home.path(), &lend, web_tokens, lines.clone(), timing)).await.unwrap();
+
+    let from = app.agents().await.unwrap().into_iter().find(|a| a.name == "app-agent").unwrap().id;
+    let task = app
+        .create_task(&NewTask { from_agent: from, target: Target::Capability(CAP.into()), kind: "lending".into(), body: "그림 하나".into(), autonomy: None, attachments: vec![] })
+        .await
+        .unwrap();
+    wait_until("task leaves the queue", &lines, || async { app.task(&task).await.unwrap().state == TaskState::Done }).await;
+
+    web_serve.shutdown().await;
+    h.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_registers_once_the_host_comes_back() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let app_home = tempfile::tempdir().unwrap();
+    let web_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let lend = work.path().canonicalize().unwrap().join("lend");
+    std::fs::create_dir_all(&lend).unwrap();
+    let h = start(host_dir.path(), 0).await;
+    let port = h.addr.port();
+    let web_tokens: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::default());
+    let app = join(&h, app_home.path(), "app", Arc::new(MemoryTokenStore::default())).await;
+    let _web = join(&h, web_home.path(), "web", web_tokens.clone()).await;
+    // The host PC is off when web starts serving.
+    h.shutdown().await;
+
+    let timing = ServeTiming {
+        register_retry: Duration::from_millis(100),
+        register_retry_max: Duration::from_millis(300),
+        events: member::EventOptions { initial_backoff: Duration::from_millis(50), max_backoff: Duration::from_millis(200), ..member::EventOptions::default() },
+        ..ServeTiming::default()
+    };
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let web_serve = serve(lender_opts(web_home.path(), &lend, web_tokens, lines.clone(), timing)).await.expect("serve starts while the host is away");
+    assert!(lines.lock().unwrap().iter().any(|l| l.contains("연결될 때까지 계속 다시 시도합니다")), "{:#?}", lines.lock().unwrap());
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let h = start(host_dir.path(), port).await;
+    wait_until("web's agent is registered", &lines, || async {
+        app.agents().await.map(|list| list.iter().any(|a| a.name == "web-agent" && a.capabilities.iter().any(|c| c.name == CAP))).unwrap_or(false)
+    })
+    .await;
+    wait_until("registration is reported", &lines, || async { lines.lock().unwrap().iter().any(|l| l.contains("에이전트를 방에 등록했습니다")) }).await;
+
+    // And it takes work afterwards.
+    app.register_agents(&[AgentRegistration { name: "app-agent".into(), runtime: "claude".into(), capabilities: vec![] }]).await.unwrap();
+    let from = app.agents().await.unwrap().into_iter().find(|a| a.name == "app-agent").unwrap().id;
+    let task = app
+        .create_task(&NewTask { from_agent: from, target: Target::Capability(CAP.into()), kind: "lending".into(), body: "그림 하나".into(), autonomy: None, attachments: vec![] })
+        .await
+        .unwrap();
+    wait_until("task done", &lines, || async { app.task(&task).await.unwrap().state == TaskState::Done }).await;
+
+    web_serve.shutdown().await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn join_requests_survive_a_lagged_event_bus() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let h = start(host_dir.path(), 0).await;
+    let events = h.subscribe();
+    // Flood the bus past its capacity before the listener reads anything, with a join among it.
+    let c = reqwest::Client::builder().use_preconfigured_tls(member::pinned_tls_config(h.fingerprint)).build().unwrap();
+    let r: serde_json::Value = c
+        .post(format!("https://{}/v1/join", h.addr))
+        .json(&serde_json::json!({"secret": h.create_invite().secret, "member_name": "민수"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = MemberId(r["member_id"].as_str().unwrap().to_string());
+    for _ in 0..400 {
+        h.set_scope_rules(vec![]).unwrap();
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = seen.clone();
+    let lister = h.pending_lister();
+    let listener = tokio::spawn(watch_join_requests(events, lister, move |m, n| s.lock().unwrap().push((m, n))));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while seen.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the dropped join request was never shown");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(seen.lock().unwrap()[0], (id, "민수".to_string()));
+    listener.abort();
+    h.shutdown().await;
+}

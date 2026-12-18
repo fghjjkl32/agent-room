@@ -6,7 +6,7 @@
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use mcp::{load_or_create_mcp_token, serve_mcp, McpHandle, RoomRegistry};
-use member::{load_saved_rooms, FileTokenStore, IfaceAddr, KeychainTokenStore, RoomClient, TokenStore};
+use member::{load_saved_rooms, EventItem, EventOptions, FileTokenStore, IfaceAddr, KeychainTokenStore, RoomClient, TokenStore};
 use proto::{AgentId, AnsweredBy, Event, Message, MsgKind, TaskId, TaskState, TaskView, Target, WorklogEntry, WorklogKind};
 use runner::{
     handle_event, run_task, AgentCfg, AnswerCfg, AnswerTracker, ApiBases, CapabilityCfg, CapabilityKind, CredsSource, HumanNeeded, PrPostRun, RunContext,
@@ -18,6 +18,7 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::task::AbortHandle;
 
 /// Default port of the room host.
@@ -82,6 +83,28 @@ pub fn mcp_config_text(port: u16, token: &str) -> String {
          \n\
          이 토큰은 이 PC 의 다른 프로그램이 내 이름으로 요청을 보내지 못하게 막는 비밀 값입니다. 다른 사람에게 보여 주지 마세요.\n"
     )
+}
+
+/// Feeds every join request on the host's event bus to `on`. When the bus dropped events (a slow
+/// reader), the waiting requests are re-read with `list` instead, so none goes unseen; `on` may
+/// therefore see a request twice. Returns when the host stops.
+pub async fn watch_join_requests(
+    mut events: host::Subscription,
+    list: impl Fn() -> Result<Vec<(proto::MemberId, String)>>,
+    mut on: impl FnMut(proto::MemberId, String),
+) {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        match events.recv().await {
+            Ok(Event::MemberPending { member_id, name }) => on(member_id, name),
+            Ok(_) => {}
+            Err(RecvError::Lagged(_)) => match list() {
+                Ok(waiting) => waiting.into_iter().for_each(|(m, n)| on(m, n)),
+                Err(e) => println!("참여 요청 목록을 다시 읽지 못했습니다: {e:#}"),
+            },
+            Err(RecvError::Closed) => break,
+        }
+    }
 }
 
 /// Korean label for a message kind, as shown by `agent-room log` and `serve`.
@@ -178,7 +201,37 @@ pub struct ServeOptions {
     pub creds: Arc<dyn CredsSource>,
     pub api: ApiBases,
     pub output: Output,
+    pub timing: ServeTiming,
 }
+
+/// How often `serve` looks again on its own, and how it retries. Production values by default.
+#[derive(Debug, Clone, Copy)]
+pub struct ServeTiming {
+    /// Queued tasks are re-listed this often, so a task never waits forever on a missed event.
+    pub rescan_every: Duration,
+    /// Retry delay after a failed agent registration; doubles up to `register_retry_max`.
+    pub register_retry: Duration,
+    pub register_retry_max: Duration,
+    /// Keepalive and reconnect timing of the room event connection.
+    pub events: EventOptions,
+    /// Listen to room events at all. Only tests turn this off, to prove rescans alone suffice.
+    pub listen_events: bool,
+}
+
+impl Default for ServeTiming {
+    fn default() -> Self {
+        Self {
+            rescan_every: Duration::from_secs(45),
+            register_retry: Duration::from_secs(2),
+            register_retry_max: Duration::from_secs(60),
+            events: EventOptions::default(),
+            listen_events: true,
+        }
+    }
+}
+
+/// Largest page the host returns for `GET /v1/tasks`.
+const RESCAN_LIMIT: u32 = 500;
 
 impl ServeOptions {
     pub fn new(home: PathBuf, tokens: Arc<dyn TokenStore>, creds: Arc<dyn CredsSource>) -> ServeOptions {
@@ -192,6 +245,7 @@ impl ServeOptions {
             creds,
             api: ApiBases::default(),
             output: stdout_output(),
+            timing: ServeTiming::default(),
         }
     }
 }
@@ -272,8 +326,19 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
     }
     let cfg = Arc::new(cfg);
     for saved in rooms {
-        let client = match RoomClient::connect_with(&saved, &*opts.tokens).await {
-            Ok(c) => c,
+        let (client, reachable) = match RoomClient::connect_with(&saved, &*opts.tokens).await {
+            Ok(c) => (c, true),
+            // The host PC may be off or restarting: keep the room and keep trying in the background.
+            Err(e) if e.is_transient() => match RoomClient::offline_with(&saved, &*opts.tokens) {
+                Ok(c) => {
+                    out(&format!("방 '{}' 에 지금 연결하지 못했습니다: {e} 연결될 때까지 계속 다시 시도합니다.", saved.room_name));
+                    (c, false)
+                }
+                Err(e) => {
+                    out(&format!("방 '{}' 에 연결하지 못했습니다: {e}", saved.room_name));
+                    continue;
+                }
+            },
             Err(e) => {
                 out(&format!("방 '{}' 에 연결하지 못했습니다: {e}", saved.room_name));
                 continue;
@@ -297,17 +362,43 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
             creds: opts.creds.clone(),
             api: opts.api.clone(),
             out: out.clone(),
+            timing: opts.timing,
             answer,
             tracker: AnswerTracker::default(),
             agent_ids: Mutex::default(),
             running: Mutex::default(),
             in_flight: Mutex::default(),
+            registering: Mutex::default(),
             tasks: tasks.clone(),
         });
-        room.register().await?;
-        out(&format!("방 '{}' 에 연결했습니다.", room.name));
+        let registered = if reachable {
+            match room.register().await {
+                Ok(()) => {
+                    out(&format!("방 '{}' 에 연결했습니다.", room.name));
+                    true
+                }
+                Err(e) if e.is_transient() => {
+                    room.say(&format!("에이전트를 방에 등록하지 못했습니다: {e} 등록될 때까지 계속 다시 시도합니다."));
+                    false
+                }
+                Err(e) => {
+                    room.say(&format!("에이전트를 방에 등록하지 못했습니다: {e}"));
+                    continue;
+                }
+            }
+        } else {
+            false
+        };
+        if !registered {
+            room.clone().register_in_background();
+        }
+        if opts.timing.listen_events {
+            let r = room.clone();
+            let h = tokio::spawn(async move { r.event_loop().await });
+            tasks.lock().unwrap().push(h.abort_handle());
+        }
         let r = room.clone();
-        let h = tokio::spawn(async move { r.event_loop().await });
+        let h = tokio::spawn(async move { r.rescan_loop().await });
         tasks.lock().unwrap().push(h.abort_handle());
     }
     Ok(ServeHandle { mcp, mcp_token: token, tasks })
@@ -327,6 +418,7 @@ struct Room {
     creds: Arc<dyn CredsSource>,
     api: ApiBases,
     out: Output,
+    timing: ServeTiming,
     answer: Option<AnswerCfg>,
     tracker: AnswerTracker,
     /// This member's agents in the room: name → id.
@@ -335,6 +427,8 @@ struct Room {
     running: Mutex<HashMap<(String, String), u32>>,
     /// Tasks being looked at or run here, so a repeated announcement does not start a second run.
     in_flight: Mutex<HashSet<TaskId>>,
+    /// A background registration retry is running (only one at a time).
+    registering: Mutex<bool>,
     tasks: Arc<Mutex<Vec<AbortHandle>>>,
 }
 
@@ -352,8 +446,8 @@ impl Room {
 
     /// Sends this PC's agents (enabled capabilities only) and learns their ids. Capabilities the
     /// room's scope rules refuse are reported and never run.
-    async fn register(&self) -> Result<()> {
-        let resp = self.client.register_agents(&self.cfg.registrations(&self.user_home)).await.context("에이전트를 방에 등록하지 못했습니다")?;
+    async fn register(&self) -> member::Result<()> {
+        let resp = self.client.register_agents(&self.cfg.registrations(&self.user_home)).await?;
         for r in resp.rejected {
             self.say(&format!("'{}' 의 할 줄 아는 일 '{}' 은 방 작업 범위 밖이라 등록하지 않았습니다 ({}).", r.agent, r.capability, r.reason));
         }
@@ -366,10 +460,103 @@ impl Room {
         Ok(())
     }
 
+    /// Registers, retrying network and host (5xx) errors with backoff until it works, then looks
+    /// for work that arrived meanwhile. Other errors are shown and end the retry. At most one
+    /// retry loop runs per room.
+    fn register_in_background(self: Arc<Self>) {
+        {
+            let mut busy = self.registering.lock().unwrap();
+            if *busy {
+                return;
+            }
+            *busy = true;
+        }
+        let me = self.clone();
+        self.spawn(Box::pin(async move {
+            let mut delay = me.timing.register_retry;
+            loop {
+                tokio::time::sleep(delay).await;
+                match me.register().await {
+                    Ok(()) => {
+                        me.say("에이전트를 방에 등록했습니다. 이제 이 방의 요청을 받습니다.");
+                        *me.registering.lock().unwrap() = false;
+                        me.resync().await;
+                        return;
+                    }
+                    Err(e) if e.is_transient() => delay = (delay * 2).min(me.timing.register_retry_max),
+                    Err(e) => {
+                        me.say(&format!("에이전트를 방에 등록하지 못했습니다: {e}"));
+                        *me.registering.lock().unwrap() = false;
+                        return;
+                    }
+                }
+            }
+        }));
+    }
+
+    /// Registers once; on a network or host error says so and keeps retrying in the background.
+    async fn register_or_retry(self: &Arc<Self>) {
+        match self.register().await {
+            Ok(()) => {}
+            Err(e) if e.is_transient() => {
+                self.say(&format!("에이전트를 방에 등록하지 못했습니다: {e} 등록될 때까지 계속 다시 시도합니다."));
+                self.clone().register_in_background();
+            }
+            Err(e) => self.say(&format!("에이전트를 방에 등록하지 못했습니다: {e}")),
+        }
+    }
+
     async fn event_loop(self: Arc<Self>) {
-        let mut events = Box::pin(self.client.events());
-        while let Some(ev) = events.next().await {
-            self.on_event(ev);
+        let mut events = Box::pin(self.client.event_feed(self.timing.events));
+        while let Some(item) = events.next().await {
+            match item {
+                EventItem::Event(ev) => self.on_event(ev),
+                // Reconnected: events in between may be lost, so look again.
+                EventItem::Resync => {
+                    let me = self.clone();
+                    self.spawn(Box::pin(async move { me.resync().await }));
+                }
+            }
+        }
+    }
+
+    /// Every `rescan_every`: re-lists queued tasks, so a task never waits forever on a missed
+    /// event or a failed attempt.
+    async fn rescan_loop(self: Arc<Self>) {
+        let every = self.timing.rescan_every;
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        loop {
+            tick.tick().await;
+            self.clone().rescan_queued().await;
+        }
+    }
+
+    /// Starts a take for every queued task one of our capabilities fits. Tasks already being
+    /// looked at are skipped by `take` (the in-flight set).
+    async fn rescan_queued(self: Arc<Self>) {
+        let Ok(queued) = self.client.list_tasks(Some(TaskState::Queued), Some(RESCAN_LIMIT)).await else { return };
+        for t in queued {
+            if self.pick(&t).is_some() && !self.in_flight.lock().unwrap().contains(&t.id) {
+                self.spawn(self.clone().take_boxed(t.id));
+            }
+        }
+    }
+
+    /// After a reconnect: queued work, and questions on our own requests that came in while the
+    /// connection was down (a missed question would otherwise wait for a person forever).
+    async fn resync(self: Arc<Self>) {
+        self.clone().rescan_queued().await;
+        if self.answer.is_none() {
+            return;
+        }
+        let mine: HashSet<AgentId> = self.agent_ids.lock().unwrap().values().cloned().collect();
+        let Ok(claimed) = self.client.list_tasks(Some(TaskState::Claimed), Some(RESCAN_LIMIT)).await else { return };
+        for t in claimed.into_iter().filter(|t| mine.contains(&t.from_agent)) {
+            let Ok(thread) = self.client.messages(&t.id, None).await else { continue };
+            if let Some(last) = thread.into_iter().last().filter(|m| m.kind == MsgKind::Question) {
+                let me = self.clone();
+                self.spawn(Box::pin(async move { me.answer(Event::NewMessage(last)).await }));
+            }
         }
     }
 
@@ -396,9 +583,7 @@ impl Room {
                 let me = self.clone();
                 self.spawn(Box::pin(async move {
                     me.say("방 작업 범위가 바뀌어 에이전트를 다시 등록합니다.");
-                    if let Err(e) = me.register().await {
-                        me.say(&format!("{e:#}"));
-                    }
+                    me.register_or_retry().await;
                 }));
             }
             Event::MemberPending { .. } => {}
@@ -451,11 +636,7 @@ impl Room {
         self.in_flight.lock().unwrap().remove(&id);
         if ran {
             // A slot freed up: tasks that waited for it are still queued.
-            if let Ok(queued) = self.client.list_tasks(Some(TaskState::Queued), None).await {
-                for t in queued {
-                    self.spawn(self.clone().take_boxed(t.id));
-                }
-            }
+            self.rescan_queued().await;
         }
     }
 
