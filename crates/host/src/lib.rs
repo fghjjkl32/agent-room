@@ -224,7 +224,7 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle> {
 
     // Discovery is a convenience: failing to advertise must not stop the room.
     let advertiser = if cfg.advertise_mdns {
-        mdns::Advertiser::start(&state.room_name, addr).map_err(|e| eprintln!("mDNS advertise failed: {e}")).ok()
+        mdns::Advertiser::start(&state.room_name, state.room_id.as_str(), addr).map_err(|e| eprintln!("mDNS advertise failed: {e}")).ok()
     } else {
         None
     };
