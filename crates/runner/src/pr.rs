@@ -215,6 +215,7 @@ impl PrPostRun {
     }
 
     async fn run(&self, task: &TaskView, wt: &Worktree, result: &str) -> Result<String> {
+        worktree::verify(wt)?;
         let summary = worktree::change_summary(wt).context("변경 내용을 확인하지 못했습니다")?;
         if summary.is_none() {
             // Edits the AI did not commit are not on the branch; never delete them (R27).
@@ -225,6 +226,15 @@ impl PrPostRun {
             }
             let _ = worktree::remove(wt);
             return Ok(result.to_string());
+        }
+        // Secret-looking files never leave this PC: no push, the worktree stays for the owner.
+        let blocked = worktree::pushed_secrets(wt).context("올릴 파일을 검사하지 못했습니다")?;
+        if !blocked.is_empty() {
+            bail!(
+                "비밀 값이 들어 있을 수 있는 새 파일이 커밋에 있어 push 와 PR 을 하지 않았습니다. 작업 복사본은 남겨 두었습니다: {}\n{}",
+                wt.path.display(),
+                crate::exec::held_list(&blocked)
+            );
         }
         // Everything that can say "no PR possible" comes before the push, so nothing is pushed in vain.
         let remote = git::origin_url(&wt.path).await?;

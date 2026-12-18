@@ -7,13 +7,31 @@ use proto::TaskId;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Options on every git command the runner runs: no file-system monitor program (it would run
+/// whatever `core.fsmonitor` names).
+pub const SAFE_GIT: [&str; 2] = ["-c", "core.fsmonitor=false"];
+
 /// Runs git in `dir`, returning trimmed stdout; stderr goes into the error.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().context("git 을 실행하지 못했습니다")?;
-    if !out.status.success() {
-        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    Ok(String::from_utf8_lossy(&git_bytes(dir, args, None)?).trim_end().to_string())
+}
+
+/// Runs git in `dir` with optional stdin, returning raw stdout.
+pub fn git_bytes(dir: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut cmd = Command::new("git");
+    cmd.args(SAFE_GIT).arg("-C").arg(dir).args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    let mut child = cmd.spawn().context("git 을 실행하지 못했습니다")?;
+    if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(input).context("git 에 입력을 넘기지 못했습니다")?;
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+    let out = child.wait_with_output().context("git 을 실행하지 못했습니다")?;
+    if !out.status.success() {
+        bail!("git {}: {}", args.join(" "), crate::worklog::redact(String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(out.stdout)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +47,9 @@ pub struct Worktree {
     /// Where the AI works: `path` plus the capability folder's place inside its repo, so a
     /// capability on `repo/web` runs in `<worktree>/web`, not the whole repo.
     pub workdir: PathBuf,
+    /// The worktree's git dir as git made it (`<source common dir>/worktrees/<name>`), checked by
+    /// [`verify`] before the runner runs git in the worktree after the AI.
+    pub git_dir: PathBuf,
 }
 
 pub fn branch_name(task: &TaskId) -> String {
@@ -60,7 +81,9 @@ pub fn create(source: &Path, home: &Path, task: &TaskId) -> Result<Worktree> {
     exclude_run_dirs(&path)?;
     let workdir = if prefix.is_empty() { path.clone() } else { path.join(&prefix) };
     std::fs::create_dir_all(&workdir).with_context(|| format!("{} 를 만들지 못했습니다", workdir.display()))?;
-    Ok(Worktree { path, branch, base, source: source.to_path_buf(), workdir })
+    let git_dir = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])?);
+    let git_dir = git_dir.canonicalize().unwrap_or(git_dir);
+    Ok(Worktree { path, branch, base, source: source.to_path_buf(), workdir, git_dir })
 }
 
 /// Adds `agent-room-out/` and `agent-room-in/` (any depth) to the repo's `info/exclude` (shared by
@@ -103,18 +126,106 @@ pub fn change_summary(wt: &Worktree) -> Result<Option<String>> {
     Ok(Some(format!("커밋:\n{log}\n\n바뀐 파일:\n{stat}")))
 }
 
+/// Checks that the worktree still belongs to the owner's repository before the runner runs git
+/// in it after the AI: the worktree folder is not a symlink, its `.git` is a file pointing at
+/// [`Worktree::git_dir`], and git agrees. An AI that rewrote `.git` could otherwise make the
+/// runner read a config of its choosing (fsmonitor, filters, credential helpers) outside the
+/// AI's sandbox.
+pub fn verify(wt: &Worktree) -> Result<()> {
+    let refuse = |why: &str| anyhow::anyhow!("작업 복사본 {} 의 git 연결이 바뀌어 더 진행하지 않았습니다 ({why}). 이 작업 복사본은 검사용으로 남겨 두었습니다.", wt.path.display());
+    let meta = std::fs::symlink_metadata(&wt.path).map_err(|_| refuse("작업 복사본 폴더가 없음"))?;
+    if !meta.is_dir() {
+        return Err(refuse("작업 복사본 폴더가 폴더가 아님"));
+    }
+    let gitfile = wt.path.join(".git");
+    let meta = std::fs::symlink_metadata(&gitfile).map_err(|_| refuse(".git 이 없음"))?;
+    if !meta.is_file() {
+        return Err(refuse(".git 이 파일이 아님"));
+    }
+    let text = std::fs::read_to_string(&gitfile).map_err(|_| refuse(".git 을 읽지 못함"))?;
+    let target = text.trim().strip_prefix("gitdir:").map(str::trim).ok_or_else(|| refuse(".git 형식이 다름"))?;
+    let target = if Path::new(target).is_absolute() { PathBuf::from(target) } else { wt.path.join(target) };
+    let same = |p: &Path| p.canonicalize().is_ok_and(|c| c == wt.git_dir);
+    if !same(&target) {
+        return Err(refuse(".git 이 다른 저장소를 가리킴"));
+    }
+    let reported = git(&wt.path, &["rev-parse", "--absolute-git-dir"]).map_err(|_| refuse("git 이 저장소를 찾지 못함"))?;
+    if !same(Path::new(&reported)) {
+        return Err(refuse("git 이 다른 저장소를 씀"));
+    }
+    Ok(())
+}
+
+/// What [`commit_all`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommitOutcome {
+    pub committed: bool,
+    /// New files left out of the commit (kept in the worktree, unstaged): `(path, reason)`.
+    pub held_back: Vec<(String, String)>,
+}
+
+/// New files (not in `HEAD`) staged in the index, with the reason each must not be committed.
+fn staged_secrets(dir: &Path) -> Result<Vec<(String, String)>> {
+    let names = git_bytes(dir, &["diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD"], None)?;
+    let mut out = Vec::new();
+    for p in String::from_utf8_lossy(&names).split('\0').filter(|p| !p.is_empty()) {
+        let blob = git_bytes(dir, &["cat-file", "blob", &format!(":{p}")], None).ok();
+        if let Some(r) = crate::secrets::reason(p, blob.as_deref()) {
+            out.push((p.to_string(), r));
+        }
+    }
+    Ok(out)
+}
+
+/// Removes paths from the index only (literal paths, passed on stdin).
+fn unstage(dir: &Path, paths: &[String]) -> Result<()> {
+    let mut input = Vec::new();
+    for p in paths {
+        input.extend_from_slice(p.as_bytes());
+        input.push(0);
+    }
+    git_bytes(dir, &["--literal-pathspecs", "rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(&input)).map(|_| ())
+}
+
+/// New files added on the branch (`base..HEAD`, in any of its commits) that must not be pushed:
+/// `(path, reason)`, in commit order, each path once.
+pub fn pushed_secrets(wt: &Worktree) -> Result<Vec<(String, String)>> {
+    let commits = git(&wt.path, &["rev-list", "--reverse", &format!("{}..HEAD", wt.base)])?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    for c in commits.lines().filter(|c| !c.is_empty()) {
+        let names = git_bytes(&wt.path, &["diff-tree", "--no-commit-id", "-r", "--root", "--no-renames", "--diff-filter=A", "--name-only", "-z", c], None)?;
+        for p in String::from_utf8_lossy(&names).split('\0').filter(|p| !p.is_empty()) {
+            if out.iter().any(|(q, _)| q == p) {
+                continue;
+            }
+            let blob = git_bytes(&wt.path, &["cat-file", "blob", &format!("{c}:{p}")], None).ok();
+            if let Some(r) = crate::secrets::reason(p, blob.as_deref()) {
+                out.push((p.to_string(), r));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Commits everything left uncommitted in the worktree (`git add -A`, so ignored and excluded
 /// files stay out) on its branch, for an AI that cannot commit itself (codex). Uses the repo's
 /// configured identity, or `Agent Room <agent-room@localhost>` if it has none. Hooks are not run
 /// (the AI could have written them) and the commit is not signed (nobody is there to unlock a
-/// key). Returns whether a commit was made.
-pub fn commit_all(wt: &Worktree, message: &str) -> Result<bool> {
+/// key). New files that look like secrets (see `secrets`) are left out of the commit.
+pub fn commit_all(wt: &Worktree, message: &str) -> Result<CommitOutcome> {
+    let mut outcome = CommitOutcome::default();
     if git(&wt.path, &["status", "--porcelain"])?.trim().is_empty() {
-        return Ok(false);
+        return Ok(outcome);
     }
     git(&wt.path, &["-c", "core.hooksPath=/dev/null", "add", "-A"])?;
+    // Secret-looking new files stay in the worktree but out of the commit (and so out of the PR).
+    outcome.held_back = staged_secrets(&wt.path)?;
+    if !outcome.held_back.is_empty() {
+        let paths: Vec<String> = outcome.held_back.iter().map(|(p, _)| p.clone()).collect();
+        unstage(&wt.path, &paths)?;
+    }
     if git(&wt.path, &["diff", "--cached", "--name-only"])?.trim().is_empty() {
-        return Ok(false);
+        return Ok(outcome);
     }
     let mut args: Vec<&str> = vec!["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"];
     let has_identity = git(&wt.path, &["config", "user.email"]).is_ok_and(|e| !e.trim().is_empty());
@@ -123,7 +234,8 @@ pub fn commit_all(wt: &Worktree, message: &str) -> Result<bool> {
     }
     args.extend(["commit", "-q", "--no-verify", "-m", message]);
     git(&wt.path, &args)?;
-    Ok(true)
+    outcome.committed = true;
+    Ok(outcome)
 }
 
 /// Removes the worktree and its branch (Task 10 calls this after the PR step succeeded).

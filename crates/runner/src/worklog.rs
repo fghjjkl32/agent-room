@@ -137,32 +137,40 @@ pub fn reported_error(runtime: &str, lines: &[String]) -> bool {
 
 pub const MASK: &str = "[가림]";
 
-fn secret_patterns() -> &'static [(Regex, &'static str)] {
-    static P: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+/// `(pattern, replacement, label)`. A label means a match in a file's contents is a secret
+/// (see `secrets`); patterns without one are masked in text but too broad to block a push on
+/// (any PEM block, e.g. a certificate; a user name alone in an http URL).
+fn secret_patterns() -> &'static [(Regex, &'static str, Option<&'static str>)] {
+    static P: OnceLock<Vec<(Regex, &'static str, Option<&'static str>)>> = OnceLock::new();
     P.get_or_init(|| {
         [
-            (r"(?s)-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----", MASK),
-            (r"\bsk-[A-Za-z0-9_\-]{16,}", MASK),
-            (r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})", MASK),
-            (r"\bxox[abposr]-[A-Za-z0-9\-]{10,}", MASK),
-            (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", MASK),
-            (r"(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]{8,}", "Bearer [가림]"),
+            (r"(?s)-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----", MASK, None),
+            (r"\bsk-[A-Za-z0-9_\-]{16,}", MASK, Some("API 키(sk-…)")),
+            (r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})", MASK, Some("GitHub 토큰")),
+            (r"\bxox[abposr]-[A-Za-z0-9\-]{10,}", MASK, Some("Slack 토큰")),
+            (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", MASK, Some("AWS 키")),
+            (r"(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]{8,}", "Bearer [가림]", Some("Bearer 토큰")),
             // User info in URLs: any for http(s) (a token alone works as the user name), and
             // `user:password` for other schemes.
-            (r#"(?i)\b(https?://)[^\s/@'"]+@"#, "${1}[가림]@"),
-            (r#"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s/@:'"]+:[^\s/@'"]+@"#, "${1}[가림]@"),
+            (r#"(?i)\b(https?://)[^\s/@'"]+@"#, "${1}[가림]@", None),
+            (r#"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s/@:'"]+:[^\s/@'"]+@"#, "${1}[가림]@", Some("주소 속 비밀번호")),
         ]
         .into_iter()
-        .map(|(re, with)| (Regex::new(re).expect("valid secret pattern"), with))
+        .map(|(re, with, label)| (Regex::new(re).expect("valid secret pattern"), with, label))
         .collect()
     })
+}
+
+/// Labels of the secret shapes found in `text` (only the specific ones, see [`secret_patterns`]).
+pub(crate) fn secret_kinds(text: &str) -> Vec<&'static str> {
+    secret_patterns().iter().filter_map(|(re, _, label)| label.filter(|_| re.is_match(text))).collect()
 }
 
 /// Masks strings shaped like secrets (`sk-…`, `ghp_…`, `xox…-…`, `AKIA…`, PEM blocks,
 /// `Bearer …`, user info in URLs such as `https://user:token@`) as `[가림]`.
 pub fn redact(text: &str) -> String {
     let mut out = text.to_string();
-    for (re, with) in secret_patterns() {
+    for (re, with, _) in secret_patterns() {
         if re.is_match(&out) {
             out = re.replace_all(&out, *with).into_owned();
         }

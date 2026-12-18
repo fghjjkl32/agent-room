@@ -8,13 +8,14 @@ pub mod git;
 pub mod lending;
 pub mod pr;
 pub mod prompt;
+pub mod secrets;
 pub mod worklog;
 pub mod worktree;
 
 pub use answer::{answer_question, builtin_answer_template, handle_event, AnswerCfg, AnswerOutcome, AnswerTracker, HumanNeeded, DEFAULT_ANSWER};
 pub use config::{capability_info, expand_tilde, parse_rules, repo_of, AccessCfg, AgentCfg, CapabilityCfg, CapabilityKind, RunnerConfig};
 pub use exec::{
-    builtin_template, claude_deny_rules, claude_mcp_config, has_builtin_template, codex_mcp_config, render_command, run_task, scope_block, shell_quote, Invocation, PostRun,
+    builtin_template, claude_deny_rules, claude_mcp_config, has_builtin_template, codex_mcp_config, render_command, run_task, scope_block, shell_quote, sweep_lending_dirs, Invocation, PostRun,
     RunContext, RunOutcome, RunReport,
 };
 pub use git::{default_branch, detect_host, GitHost};

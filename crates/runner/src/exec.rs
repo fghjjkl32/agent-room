@@ -213,6 +213,7 @@ pub struct RunReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // one value per run; boxing buys nothing here
 pub enum RunOutcome {
     /// Not claimed (scope, daily limit, or someone else got it); the task stays queued.
     Skipped { reason: String },
@@ -403,6 +404,25 @@ impl LendingRunDir {
         std::fs::write(dir.join(LENDING_MARKER), task.as_str()).with_context(|| format!("{} 를 쓰지 못했습니다", dir.display()))?;
         Ok(LendingRunDir(dir))
     }
+}
+
+/// Removes per-task lending folders left behind (e.g. the app was stopped mid-run): only folders
+/// named like a task id that carry Agent Room's marker, never symlinks or the user's own files.
+/// Returns what was removed. Call before any lending run starts.
+pub fn sweep_lending_dirs(folder: &Path) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    let Ok(rd) = std::fs::read_dir(folder) else { return removed };
+    for e in rd.flatten() {
+        let path = e.path();
+        let name = e.file_name();
+        let ours = name.to_str().is_some_and(proto::is_safe_id)
+            && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir())
+            && std::fs::symlink_metadata(path.join(LENDING_MARKER)).is_ok_and(|m| m.is_file());
+        if ours && std::fs::remove_dir_all(&path).is_ok() {
+            removed.push(path);
+        }
+    }
+    removed
 }
 
 impl Drop for LendingRunDir {
@@ -730,14 +750,30 @@ async fn execute(
     let _ = stop_flush.send(true);
     let _ = (&mut flusher.0).await;
 
+    // Nothing below runs git in the worktree unless it still belongs to the owner's repo.
+    if let Some(wt) = worktree_out.as_ref() {
+        if let Err(e) = worktree::verify(wt) {
+            flush(&pending, client, &task.id).await;
+            return Err(e);
+        }
+    }
+
     let ran_ok = !timed_out && status.success() && !reported_failure;
     let mut commit_note = None;
     if let (true, true, Some(wt)) = (runner_commits, ran_ok, worktree_out.as_ref()) {
         let (wt, message) = (wt.clone(), runner_commit_message(task));
         let committed = tokio::task::spawn_blocking(move || worktree::commit_all(&wt, &message)).await.unwrap_or_else(|e| Err(anyhow!("{e}")));
         match committed {
-            Ok(true) => pending.lock().unwrap().push(WorklogEntry { at: now_ms(), kind: WorklogKind::Note, text: "AI 가 남긴 변경을 앱이 이 작업 브랜치에 커밋했습니다.".into() }),
-            Ok(false) => {}
+            Ok(o) => {
+                if o.committed {
+                    pending.lock().unwrap().push(WorklogEntry { at: now_ms(), kind: WorklogKind::Note, text: "AI 가 남긴 변경을 앱이 이 작업 브랜치에 커밋했습니다.".into() });
+                }
+                if !o.held_back.is_empty() {
+                    let note = format!("비밀 값이 들어 있을 수 있는 새 파일은 커밋하지 않고 작업 복사본에만 남겼습니다:\n{}", held_list(&o.held_back));
+                    pending.lock().unwrap().push(WorklogEntry { at: now_ms(), kind: WorklogKind::Note, text: redact(&note) });
+                    commit_note = Some(redact(&note));
+                }
+            }
             Err(e) => commit_note = Some(redact(&format!("AI 가 남긴 변경을 커밋하지 못했습니다: {e:#}"))),
         }
     }
@@ -805,6 +841,11 @@ async fn changes_entry(client: &RoomClient, task: &TaskId, wt: &Worktree) -> (Op
         Err(e) => (changes::PatchRef::Failed(redact(&e.to_string())), None),
     };
     (Some(WorklogEntry { at: now_ms(), kind: WorklogKind::Changes, text: changes::summary_text(&c, &patch) }), id)
+}
+
+/// `- <path>: <reason>` lines (paths escaped, never contents).
+pub(crate) fn held_list(files: &[(String, String)]) -> String {
+    files.iter().map(|(p, r)| format!("- {}: {r}", changes::escape_path(p))).collect::<Vec<_>>().join("\n")
 }
 
 /// Commit message when the runner commits for the AI: `agent-room: <PR title>` and the task id.

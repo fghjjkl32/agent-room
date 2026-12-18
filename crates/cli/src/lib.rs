@@ -10,7 +10,7 @@ use member::{load_saved_rooms, FileTokenStore, IfaceAddr, KeychainTokenStore, Ro
 use proto::{AgentId, AnsweredBy, Event, Message, MsgKind, TaskId, TaskState, TaskView, Target, WorklogEntry, WorklogKind};
 use runner::{
     handle_event, run_task, AgentCfg, AnswerCfg, AnswerTracker, ApiBases, CapabilityCfg, CapabilityKind, CredsSource, HumanNeeded, PrPostRun, RunContext,
-    RunOutcome, RunnerConfig,
+    RunOutcome, RunnerConfig, sweep_lending_dirs,
 };
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -236,6 +236,12 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
     };
     for w in warnings {
         out(&w);
+    }
+    // Per-task lending folders left by a run that never finished (the app was stopped).
+    for cap in cfg.agent.iter().flat_map(|a| &a.capability).filter(|c| c.kind == CapabilityKind::Lending) {
+        for dir in sweep_lending_dirs(&cap.workdir) {
+            out(&format!("이전 빌려주기 작업 폴더를 정리했습니다: {}", dir.display()));
+        }
     }
 
     let token = load_or_create_mcp_token(&opts.home).context("로컬 MCP 토큰을 만들지 못했습니다")?;

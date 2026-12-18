@@ -433,3 +433,54 @@ async fn push_error_never_shows_url_credentials() {
         assert!(!w.text.contains("sekret-tok-99"), "{}", w.text);
     }
 }
+
+#[tokio::test]
+async fn secret_file_committed_by_the_ai_blocks_the_push() {
+    let e = env("https://github.com/exampleco/web.git").await;
+    let (task, report) = e.run(github_creds(), "LEAK a token").await;
+    assert_eq!(task.state, TaskState::Failed);
+    let text = task.result.unwrap();
+    assert!(text.contains("push 와 PR 을 하지 않았습니다"), "{text}");
+    assert!(text.contains("leak.txt: 내용에 GitHub 토큰"), "{text}");
+    assert!(!text.contains("ghp_0123"), "{text}");
+    let branch = format!("agent-room/{}", task.id);
+    assert!(git(&e.bare, &["branch", "--list", &branch]).is_empty(), "nothing pushed");
+    assert!(e.mock.seen.lock().unwrap().is_empty(), "no PR");
+    assert!(report.worktree.unwrap().path.exists(), "worktree kept");
+}
+
+#[tokio::test]
+async fn secret_file_added_then_removed_in_a_later_commit_still_blocks() {
+    let e = env("https://github.com/exampleco/web.git").await;
+    let mut ctx = e.ctx(github_creds());
+    let fake = fake_agent();
+    ctx.agent.command_template = Some(format!(
+        "printf 'x\\n' > id_rsa && git add id_rsa && git -c user.name=a -c user.email=a@x -c commit.gpgsign=false commit -qm k && git rm -q id_rsa && git -c user.name=a -c user.email=a@x -c commit.gpgsign=false commit -qm rm && sh '{}' {{prompt_file}}",
+        fake.display()
+    ));
+    let cap = e.cfg.agent[0].capability[0].clone();
+    let id = e
+        .client
+        .create_task(&NewTask { from_agent: e.requester.clone(), target: Target::Capability(CAP.into()), kind: "code".into(), body: "x".into(), autonomy: None, attachments: vec![] })
+        .await
+        .unwrap();
+    let task = e.client.task(&id).await.unwrap();
+    let RunOutcome::Finished(r) = run_task(&cap, &task, &e.client, &ctx).await.unwrap() else { panic!() };
+    assert_eq!(r.state, TaskState::Failed, "{}", r.result);
+    assert!(r.result.contains("id_rsa: SSH 키 파일"), "{}", r.result);
+    assert!(e.mock.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn push_uses_the_origin_url_not_repo_local_remote_settings() {
+    let e = env("https://github.com/exampleco/web.git").await;
+    // A repo-local receive-pack command would run on push via the remote name.
+    let marker = e.user_home.join("receivepack-ran");
+    git(&e.repo, &["config", "remote.origin.receivepack", &format!("touch '{}'; git-receive-pack", marker.display())]);
+    git(&e.repo, &["config", "credential.helper", &format!("!touch '{}.cred'; true", marker.display())]);
+    git(&e.repo, &["config", "credential.https://github.com.helper", &format!("!touch '{}.cred'; true", marker.display())]);
+    let (task, _) = e.run(github_creds(), "COMMIT x").await;
+    assert_eq!(task.state, TaskState::Done, "{:?}", task.result);
+    assert!(!marker.exists());
+    assert!(!e.user_home.join("receivepack-ran.cred").exists());
+}

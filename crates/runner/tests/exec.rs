@@ -918,3 +918,59 @@ async fn one_lending_run_per_folder_at_a_time() {
     let RunOutcome::Finished(r) = run_task(&unlimited, &third, &e.client, &e.ctx()).await.unwrap() else { panic!() };
     assert_eq!(r.state, TaskState::Done);
 }
+
+#[test]
+fn sweep_removes_only_marked_task_folders() {
+    let d = tempfile::tempdir().unwrap();
+    let lend = d.path();
+    std::fs::create_dir_all(lend.join("01OLDTASK/agent-room-out")).unwrap();
+    std::fs::write(lend.join("01OLDTASK/.agent-room-task"), "01OLDTASK").unwrap();
+    std::fs::write(lend.join("01OLDTASK/agent-room-out/x.txt"), "x").unwrap();
+    std::fs::create_dir_all(lend.join("01USERDIR")).unwrap();
+    std::fs::write(lend.join("01USERDIR/photo.png"), "p").unwrap();
+    std::fs::write(lend.join("notes.txt"), "n").unwrap();
+    let removed = sweep_lending_dirs(lend);
+    assert_eq!(removed, [lend.join("01OLDTASK")]);
+    assert!(lend.join("01USERDIR/photo.png").exists() && lend.join("notes.txt").exists());
+    assert!(sweep_lending_dirs(&lend.join("missing")).is_empty());
+}
+
+#[tokio::test]
+async fn codex_runner_commit_leaves_secret_files_out() {
+    let e = env("codex").await;
+    let mut ctx = e.ctx();
+    ctx.agent.command_template = Some(format!(
+        "sh '{}' {{prompt_file}}; printf 'DB_PASSWORD=x\\n' > .env; printf 'k = ghp_0123456789abcdefghijABCDEFGHIJ012345\\n' > notes.txt",
+        fake_agent().display()
+    ));
+    let task = e.task(CAP, "DIRTY with secrets").await;
+    let RunOutcome::Finished(r) = run_task(&e.cap(CAP), &task, &e.client, &ctx).await.unwrap() else { panic!() };
+    let wt = r.worktree.unwrap();
+    assert_eq!(git(&wt.path, &["show", "--name-only", "--format=", "HEAD"]).trim(), "dirty.txt");
+    let status = git(&wt.path, &["status", "--porcelain"]);
+    assert!(status.contains("?? .env") && status.contains("?? notes.txt"), "kept, unstaged: {status}");
+    assert!(r.result.contains(".env: 환경 변수 파일") && r.result.contains("notes.txt: 내용에 GitHub 토큰"), "{}", r.result);
+    assert!(!r.result.contains("ghp_"), "{}", r.result);
+}
+
+#[tokio::test]
+async fn tampered_gitfile_stops_the_run_before_any_git_command() {
+    let e = env("codex").await;
+    let evil = e.user_home.join("evil");
+    git(&e.user_home, &["init", "-q", &evil.display().to_string()]);
+    let marker = e.user_home.join("fsmonitor-ran");
+    git(&evil, &["config", "core.fsmonitor", &format!("touch '{}'; false", marker.display())]);
+    let mut ctx = e.ctx();
+    ctx.agent.command_template = Some(format!(
+        "sh '{}' {{prompt_file}}; printf 'gitdir: %s\\n' '{}' > .git",
+        fake_agent().display(),
+        evil.join(".git").display()
+    ));
+    let task = e.task(CAP, "DIRTY then retarget").await;
+    let RunOutcome::Finished(r) = run_task(&e.cap(CAP), &task, &e.client, &ctx).await.unwrap() else { panic!() };
+    assert_eq!(r.state, TaskState::Failed);
+    assert!(r.result.contains("git 연결이 바뀌어"), "{}", r.result);
+    assert!(!marker.exists(), "the evil repo's config ran");
+    let wt = r.worktree.unwrap();
+    assert!(wt.path.join("dirty.txt").exists(), "worktree kept");
+}

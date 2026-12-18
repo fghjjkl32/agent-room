@@ -115,10 +115,13 @@ pub fn collect(wt: &Worktree) -> Result<Option<Changes>> {
     let tracked_env = [("GIT_INDEX_FILE", tracked.0.as_os_str())];
     git_raw(dir, &["add", "-u"], &tracked_env)?;
     if !staged_new.is_empty() {
-        let mut args = vec!["rm", "--cached", "-q", "--ignore-unmatch", "--"];
-        args.extend(staged_new.iter().map(String::as_str));
-        let env = [("GIT_INDEX_FILE", tracked.0.as_os_str()), ("GIT_LITERAL_PATHSPECS", std::ffi::OsStr::new("1"))];
-        git_raw(dir, &args, &env)?;
+        let mut input = Vec::new();
+        for p in &staged_new {
+            input.extend_from_slice(p.as_bytes());
+            input.push(0);
+        }
+        let args = ["--literal-pathspecs", "rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"];
+        git_with(dir, &args, &tracked_env, Some(&input))?;
     }
     let mut patch = git_raw(dir, &["diff", "-M", "--cached", &wt.base], &tracked_env)?;
     untracked.extend(staged_new);
@@ -168,14 +171,25 @@ impl Drop for TempIndex {
 
 /// Runs git with extra environment and returns stdout untrimmed.
 fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<String> {
+    git_with(dir, args, env, None)
+}
+
+fn git_with(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)], stdin: Option<&[u8]>) -> Result<String> {
+    use std::io::Write;
+    use std::process::Stdio;
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).args(args);
+    cmd.args(worktree::SAFE_GIT).arg("-C").arg(dir).args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let out = cmd.output().context("git 을 실행하지 못했습니다")?;
+    let mut child = cmd.spawn().context("git 을 실행하지 못했습니다")?;
+    if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(input).context("git 에 입력을 넘기지 못했습니다")?;
+    }
+    let out = child.wait_with_output().context("git 을 실행하지 못했습니다")?;
     if !out.status.success() {
-        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        bail!("git {}: {}", args.join(" "), redact(String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -333,7 +347,7 @@ mod tests {
         git(dir, &["add", "-A"]);
         git(dir, &["commit", "-q", "-m", "init"]);
         let base = worktree::git(dir, &["rev-parse", "HEAD"]).unwrap();
-        Worktree { path: dir.to_path_buf(), branch: "main".into(), base, source: dir.to_path_buf(), workdir: dir.to_path_buf() }
+        Worktree { path: dir.to_path_buf(), branch: "main".into(), base, source: dir.to_path_buf(), workdir: dir.to_path_buf(), git_dir: dir.join(".git") }
     }
 
     fn edit_all(dir: &Path) {
