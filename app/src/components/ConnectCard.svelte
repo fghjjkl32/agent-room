@@ -224,7 +224,7 @@
   .rows li {
     display: grid;
     grid-template-columns: 12px 110px 1fr;
-    align-items: baseline;
+    align-items: start;
     gap: 8px;
     line-height: 1.5;
   }
@@ -236,7 +236,8 @@
     height: 9px;
     border-radius: 50%;
     box-shadow: inset 0 0 0 1.5px var(--text-tertiary);
-    align-self: center;
+    align-self: start;
+    margin-top: 6px;
   }
   .mark.on {
     background: var(--ok);

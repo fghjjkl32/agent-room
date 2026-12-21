@@ -280,7 +280,7 @@
 </section>
 
 <section aria-labelledby="mcp-title" data-tour="mcp">
-  <h2 class="section-title" id="mcp-title">MCP 연결</h2>
+  <h2 class="section-title" id="mcp-title">MCP 직접 연결</h2>
   <div class="group"><McpBox /></div>
 </section>
 

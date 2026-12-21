@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..", "app");
-const OUT = process.env.APP_SHOTS_DIR ?? "<tmp>";
+const OUT = process.env.APP_SHOTS_DIR ?? join(tmpdir(), "agent-room-app-shots");
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const PORT = 4318;
 const DEBUG_PORT = 9334;
@@ -79,6 +79,13 @@ const SHOTS = [
     themes: ["light"],
     action: `for (const [x, y] of [[100, 32], [100, 100], [700, 400]]) { const el = document.elementFromPoint(x, y); if (!el || !el.closest('[data-onboarding="tour"]')) throw new Error("tour overlay does not cover " + x + "," + y + ": " + (el && el.outerHTML.slice(0, 80))); }`,
   },
+  // AI 연결하기: the tour's first card and the settings section, before and after connecting.
+  { name: "setup-tour-connect", route: "rooms", query: "?onboarding=tour&step=1", wait: 1600 },
+  { name: "setup-tour-connect-prompt", route: "rooms", query: "?onboarding=tour&step=1", wait: 1600, themes: ["light"], action: `clickText("복사되는 내용 보기");` },
+  { name: "setup-tour-connect-terminal", route: "rooms", query: "?onboarding=tour&step=1", wait: 1600, themes: ["light"], action: `clickText("AI 없이 터미널에서");` },
+  { name: "setup-tour-connected", route: "rooms", query: "?onboarding=tour&step=1", wait: 1600, action: `window.__agentRoomMock.simulateConnect();` },
+  { name: "setup-agents-connect", route: "agents", action: `document.querySelector('[data-tour="connect"]').scrollIntoView();` },
+  { name: "setup-agents-connected", route: "agents", scenario: "connected", action: `document.querySelector('[data-tour="connect"]').scrollIntoView();` },
   { name: "onboarding-tour-8-no-room", route: "rooms", query: "?onboarding=tour&step=8&scenario=empty", wait: 2000 },
 ];
 
