@@ -9,7 +9,10 @@
   import RoomList from "./screens/RoomList.svelte";
   import Thread from "./screens/Thread.svelte";
   import Workspace from "./screens/Workspace.svelte";
-  import { ipc, onEvent } from "./lib/ipc";
+  import Intro from "./components/Intro.svelte";
+  import Tour from "./components/Tour.svelte";
+  import { ipc, ipcMode, onEvent } from "./lib/ipc";
+  import { finishOnboarding, loadDone, onboarding, shouldAutoStart, startIntro, startTour } from "./lib/onboarding";
   import { navigate, route } from "./lib/router";
   import type { RoomSummary } from "./lib/types";
 
@@ -24,6 +27,8 @@
   }
 
   onMount(() => {
+    // First launch of the real app: what it is, then the tour (once; replay from 내 에이전트 설정).
+    if ($onboarding.kind === "off" && shouldAutoStart(loadDone(), ipcMode())) startIntro();
     void loadRooms();
     const offRooms = onEvent("rooms-changed", () => void loadRooms());
     const offNav = onEvent("navigate", (p) => navigate(p.route));
@@ -58,6 +63,12 @@
     </div>
   </main>
 </div>
+
+{#if $onboarding.kind === "intro"}
+  <Intro slide={$onboarding.slide} onstarttour={() => startTour()} onclose={finishOnboarding} />
+{:else if $onboarding.kind === "tour"}
+  <Tour step={$onboarding.step} onclose={finishOnboarding} />
+{/if}
 
 <style>
   .shell {

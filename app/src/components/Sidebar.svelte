@@ -58,7 +58,7 @@
     <ul>
       {#each nav as item (item.route)}
         <li>
-          <button type="button" class="item" aria-current={navActive(item.route) ? "page" : undefined} onclick={() => navigate({ name: item.route })}>
+          <button type="button" class="item" data-tour="nav-{item.route}" aria-current={navActive(item.route) ? "page" : undefined} onclick={() => navigate({ name: item.route })}>
             <Icon name={item.icon} />
             <span class="label">{item.label}</span>
           </button>
@@ -105,7 +105,7 @@
     {/if}
   </nav>
 
-  <div class="foot">
+  <div class="foot" data-tour="room-actions">
     <button type="button" class="item" aria-current={current.name === "createRoom" ? "page" : undefined} onclick={() => navigate({ name: "createRoom" })}>
       <Icon name="plus" />
       <span class="label">방 만들기</span>

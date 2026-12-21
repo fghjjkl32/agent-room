@@ -8,6 +8,7 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Spinner from "../components/Spinner.svelte";
   import { ipc, onEvent, toAppError } from "../lib/ipc";
+  import { startIntro, startTour } from "../lib/onboarding";
   import type { AgentSettings, AppStatus, CapabilitySettings, DetectedCommand } from "../lib/types";
 
   // 내 에이전트 설정: runner.toml (AI, 할 줄 아는 일, 허용 범위), Claude 실행 토큰, MCP 연결,
@@ -224,7 +225,7 @@
     {/each}
     <div class="under"><Button icon="plus" onclick={addAgent}>에이전트 추가</Button></div>
 
-    <section aria-labelledby="allow-title">
+    <section aria-labelledby="allow-title" data-tour="allow">
       <h2 class="section-title" id="allow-title">허용 저장소·폴더</h2>
       <div class="group">
         <div class="row rules-row">
@@ -268,12 +269,12 @@
   </form>
 {/if}
 
-<section aria-labelledby="token-title">
+<section aria-labelledby="token-title" data-tour="claude-token">
   <h2 class="section-title" id="token-title">Claude 실행 토큰</h2>
   <div class="group"><ClaudeTokenBox /></div>
 </section>
 
-<section aria-labelledby="mcp-title">
+<section aria-labelledby="mcp-title" data-tour="mcp">
   <h2 class="section-title" id="mcp-title">MCP 연결</h2>
   <div class="group"><McpBox /></div>
 </section>
@@ -290,6 +291,26 @@
     </div>
   </div>
   {#if autostartError}<p class="foot err" role="alert">{autostartError}</p>{/if}
+</section>
+
+<section aria-labelledby="help-title" data-tour="help">
+  <h2 class="section-title" id="help-title">도움말</h2>
+  <div class="group">
+    <div class="row">
+      <span class="toggle-label">
+        <span>처음 소개</span>
+        <span class="hint">Agent Room 이 어떤 앱인지 그림으로 다시 봅니다.</span>
+      </span>
+      <Button onclick={() => startIntro()}>처음 소개 다시 보기</Button>
+    </div>
+    <div class="row">
+      <span class="toggle-label">
+        <span>튜토리얼</span>
+        <span class="hint">화면을 차례로 짚으며 처음 쓰는 순서를 안내합니다.</span>
+      </span>
+      <Button onclick={() => startTour()}>튜토리얼 다시 보기</Button>
+    </div>
+  </div>
 </section>
 
 <section aria-labelledby="safety-title">

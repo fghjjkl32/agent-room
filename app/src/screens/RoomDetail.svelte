@@ -223,7 +223,7 @@
     </section>
   {/if}
 
-  <section aria-labelledby="workspaces-title">
+  <section aria-labelledby="workspaces-title" data-tour="workspaces">
     <h2 class="section-title" id="workspaces-title">공동 작업 공간</h2>
     {#if workspacesError}
       <Notice tone="error" text={workspacesError}>
