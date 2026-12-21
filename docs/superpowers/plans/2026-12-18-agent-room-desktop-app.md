@@ -336,7 +336,7 @@ README.md, docs/manual-checks.md (modify)
 
 **Files:**
 - Create: `scripts/app-shots.mjs`; Modify: `app/package.json` (`"shots": "vite build --mode mock && node ../scripts/app-shots.mjs"`)
-- Behaviour: starts `vite preview --port 4318 --strictPort`, launches `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --mute-audio --window-size=1040,700 --force-device-scale-factor=2`, visits each route via `#/route` hash for light and dark (`--force-dark-mode` second pass), writes `<tmp>`, then kills Chrome and preview it started (by PID).
+- Behaviour: starts `vite preview --port 4318 --strictPort`, launches `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --mute-audio --window-size=1040,700 --force-device-scale-factor=2`, visits each route via `#/route` hash for light and dark (`--force-dark-mode` second pass), writes `<tmp>/agent-room-app-shots/<route>-<light|dark>.png`, then kills Chrome and preview it started (by PID).
 - [ ] **Step 1:** `cd app && npm run shots`; Expected: 14 PNGs (7 routes × 2) exist, each > 20 KB.
 - [ ] **Step 2:** Look at every PNG; fix layout issues (overflow, cut Korean text, emoji, boxed cards) in the owning screen task's files.
 - [ ] **Step 3:** Commit `chore(app): mock-mode screenshot script`.

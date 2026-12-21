@@ -167,7 +167,7 @@ async fn bitbucket_pr_request_shape() {
     let r = &seen[0];
     assert_eq!((r.method.as_str(), r.path.as_str()), ("POST", "/2.0/repositories/ws/repo/pullrequests"));
     // base64("alice:pw:with:colons")
-    assert_eq!(r.auth.as_deref(), Some("Basic aml5b3VuZzpwdzp3aXRoOmNvbG9ucw=="));
+    assert_eq!(r.auth.as_deref(), Some("Basic YWxpY2U6cHc6d2l0aDpjb2xvbnM="));
     assert_eq!(
         r.body,
         serde_json::json!({"title": "제목", "description": "본문", "source": {"branch": {"name": "agent-room/t1"}}, "destination": {"branch": {"name": "develop"}}})

@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust stable (edition 2021), tokio, axum (+ ws), rustls + rcgen (self-signed TLS), reqwest + tokio-tungstenite (client, custom verifier), rusqlite (bundled), rmcp (official MCP Rust SDK, streamable HTTP server), mdns-sd, serde/serde_json, ulid, base64, sha2, keyring, tracing.
 
-**Spec:** `/Users/exampleco/development/projects/agent-room/docs/specs/2026-12-18-agent-room-design.md` (read §7 and §12 before any task).
+**Spec:** `docs/specs/2026-12-18-agent-room-design.md` (read §7 and §12 before any task).
 
 ## Global Constraints
 
@@ -72,7 +72,7 @@ agent-room/
   - Wire DTOs (serde): `NewTask { target: Target, kind: String, body: String, autonomy: Option<Autonomy>, attachments: Vec<ArtifactId> }`, `Message { id, task_id, from: AgentId, kind: MsgKind, body: String, needs_human: bool, at: i64 }`, `AgentInfo { id, member_id, name: String, runtime: String, capabilities: Vec<String>, status: AgentStatus }`, `Event` enum pushed over WS: `TaskAvailable{task_id}`, `NewMessage(Message)`, `TaskStateChanged{task_id, state}`, `MemberPending{member_id, name}`, `ThreadPaused{task_id}`.
   - `pub enum ProtoError { BadPrefix, BadEncoding, BadJson }`
 
-- [ ] **Step 1:** `git init` in `/Users/exampleco/development/projects/agent-room`, create the workspace with the six crate members (empty `lib.rs`/`main.rs` stubs for the others so `cargo build` passes).
+- [ ] **Step 1:** `git init` in the repository root, create the workspace with the six crate members (empty `lib.rs`/`main.rs` stubs for the others so `cargo build` passes).
 - [ ] **Step 2: Write failing tests**
   - `invite_roundtrip`: encode then decode equals original; encoded string starts with `ar1_`.
   - `invite_rejects_garbage`: `decode("ar1_!!!")` is `Err(BadEncoding)`, `decode("xyz")` is `Err(BadPrefix)`.

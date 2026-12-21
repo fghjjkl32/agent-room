@@ -754,7 +754,7 @@ mod tests {
         assert!(scope_allows(&[], Path::new("/x"), None, home));
         // Repo glob: `*` is exactly one segment, case-insensitive.
         let repo = [ScopeRule::Repo("github.com/exampleco/*".into())];
-        assert!(scope_allows(&repo, Path::new("/x"), Some("github.com/exampleco/web"), home));
+        assert!(scope_allows(&repo, Path::new("/x"), Some("github.com/Exampleco/web"), home));
         assert!(scope_allows(&repo, Path::new("/x"), Some("git@github.com:exampleco/web.git"), home));
         assert!(!scope_allows(&repo, Path::new("/x"), Some("github.com/exampleco/web/extra"), home));
         assert!(!scope_allows(&repo, Path::new("/x"), Some("github.com/other/web"), home));
