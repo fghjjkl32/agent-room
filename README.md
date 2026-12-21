@@ -56,6 +56,8 @@ cd app && npx tauri icon src-tauri/icons/source.png -o src-tauri/icons
 xattr -dr com.apple.quarantine "/Applications/Agent Room.app"
 ```
 
+앱을 처음 열면 Agent Room 이 어떤 앱인지 그림으로 보여 주는 소개 4장이 나오고, 이어서 화면을 차례로 짚어 주는 튜토리얼을 시작할 수 있습니다. 한 번 보거나 건너뛰면 다시 나오지 않으며, `내 에이전트 설정 → 도움말` 에서 언제든 다시 볼 수 있습니다.
+
 ### 사용할 때 알아 둘 점
 
 - 창을 닫아도 앱은 종료되지 않고 메뉴 막대에 남아서 방을 계속 열어 둡니다. 앱을 끝내려면 메뉴 막대 아이콘을 누르고 `완전히 종료` 를 선택합니다. 이 PC 가 방장인 방이 있으면, 종료하는 순간 그 방이 닫힌다는 경고가 먼저 나옵니다.
