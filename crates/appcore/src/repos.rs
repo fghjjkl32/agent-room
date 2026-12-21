@@ -70,11 +70,14 @@ fn origin_remote(repo: &Path) -> Option<String> {
 pub fn scan_repos(home: &Path) -> RepoScan {
     let mut roots = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let home_canon = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
     for name in DEV_ROOTS {
         let p = home.join(name);
         // Same folder under two names (case-insensitive disks: Projects and projects).
         let Ok(canon) = p.canonicalize() else { continue };
-        if canon.is_dir() && !proto::PERSONAL_FOLDERS.iter().any(|f| canon.starts_with(home.join(f))) && seen.insert(canon) {
+        // A root that is (a link to) home or a folder above it would walk into Documents, Desktop….
+        let personal = home_canon.starts_with(&canon) || proto::PERSONAL_FOLDERS.iter().any(|f| canon.starts_with(home_canon.join(f)) || canon.starts_with(home.join(f)));
+        if canon.is_dir() && !personal && seen.insert(canon) {
             roots.push(p);
         }
     }
@@ -140,6 +143,18 @@ mod tests {
         assert!(!s.truncated);
         let got: Vec<(&str, Option<&str>)> = s.repos.iter().map(|r| (r.path.as_str(), r.remote.as_deref())).collect();
         assert_eq!(got, [("~/development/clients/acme/api", Some("github.com/acme/api")), ("~/development/notes", None), ("~/development/web", Some("github.com/team/web"))]);
+    }
+
+    #[test]
+    fn a_dev_root_linked_to_home_is_not_walked() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        repo(&home.join("Documents/secret"), None);
+        std::os::unix::fs::symlink(&home, home.join("dev")).unwrap();
+        std::os::unix::fs::symlink(home.parent().unwrap(), home.join("code")).unwrap();
+        std::os::unix::fs::symlink(home.join("Documents"), home.join("work")).unwrap();
+        let s = scan_repos(&home);
+        assert!(s.roots.is_empty() && s.repos.is_empty(), "{s:?}");
     }
 
     #[test]

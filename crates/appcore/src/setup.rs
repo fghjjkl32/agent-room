@@ -52,7 +52,9 @@ pub fn link_path(user_home: &Path) -> PathBuf {
 
 /// The CLI next to the app's own executable, if the bundle has one.
 pub fn bundled_cli(app_exe: Option<&Path>) -> Option<PathBuf> {
-    app_exe?.parent().map(|d| d.join(CLI_NAME)).filter(|p| p.is_file())
+    // An app opened from a quarantined download runs from a temporary AppTranslocation copy;
+    // a link or prompt pointing there would break once the app quits.
+    app_exe?.parent().map(|d| d.join(CLI_NAME)).filter(|p| p.is_file() && !p.to_string_lossy().contains("/AppTranslocation/"))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

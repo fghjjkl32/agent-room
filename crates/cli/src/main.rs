@@ -161,7 +161,9 @@ fn read_claude_token(home: &Path, from_clipboard: bool) -> Result<()> {
         std::io::stdin().read_to_string(&mut all).context("토큰을 읽지 못했습니다")?;
         all
     };
-    let Some(token) = cli::setup::parse_pasted_token(&text) else {
+    // The clipboard holds anything; only an `sk-ant-` value counts there.
+    let found = if from_clipboard { cli::setup::extract_claude_token(&text) } else { cli::setup::parse_pasted_token(&text) };
+    let Some(token) = found else {
         anyhow::bail!(if from_clipboard { "클립보드에서 토큰을 찾지 못했습니다. `claude setup-token` 이 보여 준 토큰(sk-ant- 로 시작)을 복사한 뒤 다시 실행해 주세요." } else { "토큰을 찾지 못했습니다. `claude setup-token` 이 보여 준 토큰(sk-ant- 로 시작)을 붙여 넣어 주세요." });
     };
     let path = cli::save_claude_token(home, &token)?;
@@ -216,6 +218,7 @@ fn run_setup(home: &Path, agent: Option<&str>, mcp_port: u16, no_login: bool) ->
     let token = mcp::load_or_create_mcp_token(home).context("로컬 MCP 토큰을 만들지 못했습니다")?;
     let url = mcp_url(mcp_port);
     let mut done_any = false;
+    let mut failed = Vec::new();
     for a in agents_arg(agent)? {
         let cmd = match find_agent(a) {
             Ok(c) => c,
@@ -226,8 +229,12 @@ fn run_setup(home: &Path, agent: Option<&str>, mcp_port: u16, no_login: bool) ->
         println!("[{}]", a.label());
         if mcp_registration(a, &user_home, &url, &token) == McpRegistration::Registered {
             println!("  MCP 등록: 이미 되어 있습니다 ({url}).");
+        } else if let Err(e) = register_mcp(a, &cmd, &user_home, &url, &token) {
+            // One tool failing should not leave the others unset.
+            println!("  MCP 등록: 하지 못했습니다. {e:#}");
+            failed.push(a.label());
+            continue;
         } else {
-            register_mcp(a, &cmd, &user_home, &url, &token)?;
             println!("  MCP 등록: 했습니다 ({url}, 모든 폴더). 열려 있는 {} 는 다시 시작해야 agent-room 도구가 보입니다.", a.label());
         }
         match cli::setup::runner_ready(a, home, &user_home) {
@@ -236,12 +243,18 @@ fn run_setup(home: &Path, agent: Option<&str>, mcp_port: u16, no_login: bool) ->
             RunnerReady::NeedsLogin if no_login => println!("  일 받기: 로그인이 필요합니다. `agent-room login --agent {}` 로 할 수 있습니다.", a.id()),
             RunnerReady::NeedsLogin => {
                 print!("  일 받기: ");
-                run_login(home, a, false)?;
+                if let Err(e) = run_login(home, a, false) {
+                    println!("로그인하지 못했습니다. {e:#}");
+                    failed.push(a.label());
+                }
             }
         }
     }
     if !done_any {
         anyhow::bail!("Claude Code, Codex, Gemini CLI 중 설치된 것이 없습니다. 하나를 먼저 설치해 주세요.");
+    }
+    if !failed.is_empty() {
+        anyhow::bail!("{} 설정을 마치지 못했습니다. 위의 내용을 확인해 주세요.", failed.join(", "));
     }
     Ok(())
 }

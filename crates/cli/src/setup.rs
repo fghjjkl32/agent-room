@@ -60,7 +60,8 @@ pub fn extract_claude_token(text: &str) -> Option<String> {
     while let Some(i) = rest.find("sk-ant-") {
         let tail = &rest[i..];
         let end = tail.find(|c: char| !is_tok(c)).unwrap_or(tail.len());
-        if end >= 20 {
+        // The longest run wins (the last on a tie): a redraw can repeat a cut-off copy.
+        if end >= 20 && found.as_ref().is_none_or(|f: &String| end >= f.len()) {
             found = Some(tail[..end].to_string());
         }
         rest = &tail[end.max(1)..];
@@ -224,13 +225,28 @@ fn is_agent_room_header(line: &str) -> bool {
 pub fn upsert_codex_mcp(text: &str, url: &str, token: &str) -> Result<String> {
     let mut out = String::new();
     let mut skipping = false;
+    // Comments and blank lines met while skipping: they may belong to the next table.
+    let mut held = String::new();
     for line in text.lines() {
         if line.trim_start().starts_with('[') {
+            let was = skipping;
             skipping = is_agent_room_header(line);
+            if was && !skipping {
+                out.push_str(&held);
+            }
+            held.clear();
         }
         if !skipping {
             out.push_str(line);
             out.push('\n');
+        } else {
+            let t = line.trim_start();
+            if t.is_empty() || t.starts_with('#') {
+                held.push_str(line);
+                held.push('\n');
+            } else {
+                held.clear();
+            }
         }
     }
     out.truncate(out.trim_end().len());
@@ -258,11 +274,14 @@ pub fn register_codex_mcp(config_toml: &Path, url: &str, token: &str) -> Result<
         Err(e) => return Err(e).with_context(|| format!("{} 을 읽지 못했습니다", config_toml.display())),
     };
     let text = upsert_codex_mcp(old.as_deref().unwrap_or(""), url, token)?;
+    // A config.toml that is a link (dotfiles) stays a link: write where it points.
+    let target = config_toml.canonicalize().unwrap_or_else(|_| config_toml.to_path_buf());
+    let config_toml = target.as_path();
     let save = || -> std::io::Result<()> {
         if let Some(d) = config_toml.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let mode = std::fs::metadata(config_toml).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o600);
+        let mode = std::fs::metadata(config_toml).map(|m| m.permissions().mode() & 0o600).unwrap_or(0o600); // the file now holds a token: never group/world readable
         if let Some(old) = &old {
             let bak = config_toml.with_extension("toml.bak");
             std::fs::write(&bak, old)?;
@@ -390,6 +409,16 @@ pub fn claude_login(claude: &Path, home: &Path) -> Result<PathBuf> {
 /// A new 0700 folder under the system temporary folder (per user on macOS).
 fn private_temp_dir() -> Result<PathBuf> {
     let base = std::env::temp_dir();
+    // A login whose process was killed (its Terminal window closed) may have left its capture
+    // behind; nothing takes an hour, so older ones are leftovers holding a token.
+    if let Ok(rd) = std::fs::read_dir(&base) {
+        for e in rd.flatten() {
+            let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(3600));
+            if old && e.file_name().to_string_lossy().starts_with("agent-room-login-") {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
     for n in 0..100u32 {
         let dir = base.join(format!("agent-room-login-{}-{n}", std::process::id()));
         let mut b = std::fs::DirBuilder::new();
@@ -565,6 +594,28 @@ mod tests {
         // Running it again changes nothing.
         assert_eq!(upsert_codex_mcp(&new, "http://127.0.0.1:7421/mcp", "t1").unwrap(), new);
         assert!(upsert_codex_mcp("", "u", "t").unwrap().starts_with("[mcp_servers.agent-room]"));
+    }
+
+    #[test]
+    fn codex_upsert_keeps_the_next_tables_comments() {
+        let old = "[mcp_servers.agent-room]\nurl = \"http://old\"\n\n# work server\n[mcp_servers.other]\ncommand = \"x\"\n";
+        let new = upsert_codex_mcp(old, "u", "t").unwrap();
+        assert!(new.contains("# work server\n[mcp_servers.other]\n") && !new.contains("old"), "{new}");
+    }
+
+    #[test]
+    fn codex_register_writes_through_a_link_and_keeps_the_token_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles-config.toml");
+        std::fs::write(&real, "model = \"o3\"\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let link = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        register_codex_mcp(&link, "u", "t").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(std::fs::read_to_string(&real).unwrap().contains("[mcp_servers.agent-room]"));
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

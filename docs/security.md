@@ -137,6 +137,7 @@ unsafe_no_sandbox = false
 - **Codex 로그인 갱신**: Codex 가 로그인 토큰을 갱신하면 새 토큰이 실행 폴더에만 저장되어, 내 `~/.codex/auth.json` 의 토큰이 낡을 수 있습니다. Codex 로그인이 풀리면 `codex login` 으로 다시 로그인해 주세요.
 - **git 작업**: 격리 안의 AI 는 자기 작업 브랜치 말고 다른 브랜치를 만들거나 저장소 설정(`.git/config`, hook)을 바꿀 수 없습니다. 커밋할 때 git 이 `packed-refs.lock` 을 만들지 못했다는 오류를 출력할 수 있지만, 커밋은 정상으로 끝납니다. 커밋 서명은 꺼진 상태로 실행합니다(서명 키가 격리 밖에 있기 때문입니다).
 - **Codex**: 이 문서를 쓴 Mac 에는 Codex 가 설치되어 있지 않아, Codex 를 격리 안에서 실제로 실행해 보지는 못했습니다. Codex 를 처음 쓸 때는 작은 작업으로 먼저 확인해 주세요.
+- **AI 도구에 MCP 를 등록하는 순간**: `agent-room setup` 은 Claude Code 와 Gemini CLI 에 MCP 를 등록할 때 로컬 MCP 토큰을 `claude mcp add`, `gemini mcp add` 명령의 인자로 넘깁니다. 그래서 등록하는 1초 남짓 동안 같은 PC 의 같은 계정에서 `ps` 로 그 값을 볼 수 있습니다. 이 토큰은 이 PC 의 127.0.0.1 에서만 쓸 수 있고, 다른 계정이나 다른 PC 는 프로세스 인자를 볼 수 없습니다. Codex 는 `~/.codex/config.toml` 에 직접 적으며, 이때 파일 권한을 0600 으로 맞춥니다.
 
 ## 6. 버전을 맞춰 주세요
 
