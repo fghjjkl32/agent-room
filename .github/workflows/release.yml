@@ -37,7 +37,7 @@ jobs:
           cd app && npm ci && npm test && npm run check
       - name: Build release files
         env:
-          GITHUB_REF_NAME: ${{ env.TAG }}
+          RELEASE_TAG: ${{ env.TAG }}
         run: scripts/release.sh
       - name: Publish release
         env:
