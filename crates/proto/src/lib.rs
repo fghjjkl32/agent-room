@@ -330,7 +330,7 @@ impl ScopeRule {
     /// Folder if it starts with `/` or `~`; repo if it looks like `host.tld/owner/...`; otherwise `None`.
     pub fn parse(s: &str) -> Option<ScopeRule> {
         let s = s.trim();
-        if s.starts_with('/') || s == "~" || s.starts_with("~/") {
+        if s.starts_with('/') || s == "~" || s.starts_with("~/") || is_drive_path(s) {
             return Some(ScopeRule::Folder(s.to_string()));
         }
         let mut segs = s.split('/');
@@ -369,9 +369,18 @@ pub fn normalize_remote(url: &str) -> Option<String> {
     Some(format!("{host}/{path}"))
 }
 
-/// Lexical component list of an absolute path; `None` if relative or containing `..`.
+/// A Windows drive path (`C:\\dev`, `C:/dev`). Only ever matches on Windows: elsewhere it is not an
+/// absolute path, so [`scope_allows`] never lets it cover anything.
+fn is_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
+}
+
+/// Lexical component list of an absolute path; `None` if relative or containing `..`. A path that
+/// starts at a root (`/work`) counts as absolute on Windows too: a Windows host checks the macOS
+/// members' working folders against the room's rules.
 fn abs_components(p: &Path) -> Option<Vec<Component<'_>>> {
-    if !p.is_absolute() {
+    if !(p.is_absolute() || p.has_root()) {
         return None;
     }
     let comps: Vec<_> = p.components().filter(|c| !matches!(c, Component::CurDir)).collect();
@@ -764,8 +773,7 @@ mod tests {
         assert_eq!(Invite::decode("xyz"), Err(ProtoError::BadPrefix));
     }
 
-    // `/x` is not absolute on Windows.
-    #[cfg(unix)]
+    // `/x` has a root on every OS: a Windows host checks macOS members' folders the same way.
     #[test]
     fn scope_rule_parse_and_match() {
         let home = Path::new("/Users/me");
@@ -775,6 +783,13 @@ mod tests {
         assert_eq!(ScopeRule::parse("/a/b"), Some(ScopeRule::Folder("/a/b".into())));
         assert_eq!(ScopeRule::parse("hello"), None);
         assert_eq!(ScopeRule::parse("a/b"), None);
+        assert_eq!(ScopeRule::parse(r"C:\dev"), Some(ScopeRule::Folder(r"C:\dev".into())));
+        assert_eq!(ScopeRule::parse("d:/work"), Some(ScopeRule::Folder("d:/work".into())));
+        assert_eq!(ScopeRule::parse("C:dev"), None);
+        let drive = [ScopeRule::Folder(r"C:\dev".into())];
+        // A drive rule covers a drive path on Windows only; elsewhere it is a relative path.
+        assert_eq!(scope_allows(&drive, Path::new(r"C:\dev\web"), None, home), cfg!(windows));
+        assert!(!scope_allows(&drive, Path::new("/dev/web"), None, home));
 
         assert_eq!(normalize_remote("https://github.com/exampleco/web.git").as_deref(), Some("github.com/exampleco/web"));
         assert_eq!(normalize_remote("git@github.com:exampleco/web.git").as_deref(), Some("github.com/exampleco/web"));
