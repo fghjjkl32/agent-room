@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "agent-room-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "appcore",
  "proto",
@@ -126,7 +126,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "appcore"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -814,7 +814,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1978,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2695,7 +2695,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2729,7 +2729,7 @@ dependencies = [
 
 [[package]]
 name = "member"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-util",
  "if-addrs 0.16.0",
@@ -3589,7 +3589,7 @@ dependencies = [
 
 [[package]]
 name = "proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -3911,7 +3911,7 @@ dependencies = [
 
 [[package]]
 name = "runner"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",

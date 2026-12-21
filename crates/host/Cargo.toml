@@ -9,7 +9,7 @@ axum = { version = "0.8.9", features = ["multipart", "ws"] }
 axum-server = { version = "0.9.2", features = ["tls-rustls-no-provider"] }
 base64.workspace = true
 mdns-sd = "0.23.0"
-proto = { version = "0.1.0", path = "../proto" }
+proto = { version = "0.2.0", path = "../proto" }
 rand = "0.10.5"
 rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
