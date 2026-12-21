@@ -825,7 +825,9 @@ dependencies = [
  "member",
  "proto",
  "runner",
+ "serde_json",
  "tokio",
+ "toml",
 ]
 
 [[package]]
