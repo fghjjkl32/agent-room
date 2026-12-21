@@ -1,6 +1,9 @@
 //! Requester-side auto answer end to end: in-process host, real local MCP server, fake agent
 //! (`scripts/fake-agent.sh` calling the MCP `reply` tool over curl). No real AI.
 
+// `sh` fake agents, unix paths and AI runs, which Windows refuses (fail closed).
+#![cfg(unix)]
+
 use host::{start_host, HostConfig, HostHandle};
 use mcp::{serve_mcp, McpHandle, RoomRegistry};
 use member::{JoinOptions, MemoryTokenStore, RoomClient, TokenStore};

@@ -1,6 +1,9 @@
 //! Push and pull requests (Task 10): host detection, the two PR APIs against a local mock HTTP
 //! server, and the post-run step end to end (in-process room host, a local bare repo as `origin`).
 
+// `sh` fake agents, unix paths and AI runs, which Windows refuses (fail closed).
+#![cfg(unix)]
+
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse;

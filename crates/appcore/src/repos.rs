@@ -44,7 +44,8 @@ pub struct RepoScan {
 
 fn tilde(p: &Path, home: &Path) -> String {
     match p.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
+        // `/` on every OS: these become scope rules (`~/dev/web`), which use `/`.
+        Ok(rest) => format!("~/{}", rest.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")),
         Err(_) => p.display().to_string(),
     }
 }
@@ -145,6 +146,7 @@ mod tests {
         assert_eq!(got, [("~/development/clients/acme/api", Some("github.com/acme/api")), ("~/development/notes", None), ("~/development/web", Some("github.com/team/web"))]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_dev_root_linked_to_home_is_not_walked() {
         let dir = tempfile::tempdir().unwrap();

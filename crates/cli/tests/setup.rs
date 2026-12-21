@@ -1,13 +1,17 @@
 //! First-time setup paths with a fake `claude` (no browser, no real token, no real Claude Code
 //! settings): `claude-login` capture, MCP registration, `claude-token` from a pipe, `status`.
 
-use cli::setup::{claude_login, claude_mcp_registration, register_claude_mcp, McpRegistration};
+use cli::setup::{claude_mcp_registration, register_claude_mcp, McpRegistration};
+#[cfg(unix)]
+use cli::setup::claude_login;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const TOK: &str = "sk-ant-oat01-FakeTokenForTests_0123456789-abcdef";
 
+#[cfg(unix)]
 fn fake_claude(dir: &Path, body: &str) -> PathBuf {
     let p = dir.join("claude");
     std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -15,10 +19,12 @@ fn fake_claude(dir: &Path, body: &str) -> PathBuf {
     p
 }
 
+#[cfg(unix)]
 fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
+#[cfg(unix)]
 #[test]
 fn claude_login_saves_the_token_setup_token_prints() {
     let dir = tempfile::tempdir().unwrap();
@@ -30,6 +36,7 @@ fn claude_login_saves_the_token_setup_token_prints() {
     assert_eq!(mode(&path), 0o600);
 }
 
+#[cfg(unix)]
 #[test]
 fn claude_login_without_a_token_fails_and_saves_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -40,6 +47,7 @@ fn claude_login_without_a_token_fails_and_saves_nothing() {
     assert!(!cli::claude_token_saved(&home));
 }
 
+#[cfg(unix)]
 #[test]
 fn register_replaces_old_entry_and_adds_user_scope_http_server() {
     let dir = tempfile::tempdir().unwrap();
@@ -52,6 +60,7 @@ fn register_replaces_old_entry_and_adds_user_scope_http_server() {
     assert_eq!(lines[2], "mcp|add|--transport|http|-s|user|agent-room|http://127.0.0.1:7421/mcp|--header|Authorization: Bearer tok123|");
 }
 
+#[cfg(unix)]
 #[test]
 fn register_failure_hides_the_token() {
     let dir = tempfile::tempdir().unwrap();
@@ -102,6 +111,7 @@ fn claude_token_from_a_pipe_finds_the_token_and_never_prints_it() {
     assert!(!out.status.success());
 }
 
+#[cfg(unix)]
 #[test]
 fn status_reports_token_and_registration() {
     let dir = tempfile::tempdir().unwrap();
@@ -127,6 +137,7 @@ fn status_reports_token_and_registration() {
     assert!(text.contains("MCP 등록: 등록됨"), "{text}");
 }
 
+#[cfg(unix)]
 /// `setup --no-login` with fake `claude`, `codex` and `gemini` on PATH: Claude and Gemini are
 /// registered through their CLIs, Codex through `~/.codex/config.toml`; `status` then shows all
 /// three registered and Gemini as send-only.
@@ -204,4 +215,64 @@ if [ "$2" = add ]; then printf '{{"mcpServers":{{"agent-room":{{"type":"http","u
     let out = run(&["setup", "--no-login"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("이미 되어 있습니다"));
     assert_eq!(std::fs::read_to_string(user_home.join(".codex/config.toml")).unwrap(), codex);
+}
+
+/// A fake npm-style `.cmd` shim that appends its arguments (`%*`, as cmd.exe passes them on) to
+/// `log`.
+#[cfg(windows)]
+fn fake_cmd(dir: &Path, name: &str, log: &Path) -> PathBuf {
+    let p = dir.join(format!("{name}.cmd"));
+    std::fs::write(&p, format!("@echo off\r\necho {name} %*>> \"{}\"\r\nexit /b 0\r\n", log.display())).unwrap();
+    p
+}
+
+/// npm installs Claude Code as `claude.cmd`: the header with spaces must reach it as one argument.
+#[cfg(windows)]
+#[test]
+fn register_through_a_cmd_shim_keeps_the_header_one_argument() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("args.log");
+    let claude = fake_cmd(dir.path(), "claude", &log);
+    register_claude_mcp(&claude, "http://127.0.0.1:7421/mcp", "tok123").unwrap();
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("claude mcp add --transport http -s user agent-room http://127.0.0.1:7421/mcp --header \"Authorization: Bearer tok123\""), "{text}");
+}
+
+/// Windows runs no requests: `login` only says so, and `setup` registers the MCP without any login.
+#[cfg(windows)]
+#[test]
+fn windows_setup_registers_and_never_logs_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.path().join("calls.log");
+    fake_cmd(&bin, "codex", &log);
+    let system = std::env::var("SystemRoot").map(|r| format!("{r}\\System32")).unwrap_or_default();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_agent-room"))
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .env("USERPROFILE", dir.path())
+            .env_remove("HOME")
+            .env("PATH", format!("{};{system}", bin.display()))
+            .env_remove("CODEX_HOME")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    for args in [&["login", "--agent", "claude"][..], &["claude-login"]] {
+        let out = run(args);
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains(runner::WINDOWS_SEND_ONLY), "{out:?}");
+    }
+    let out = run(&["setup", "--agent", "codex"]);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{out:?}");
+    assert!(text.contains("MCP 등록: 했습니다") && text.contains(runner::WINDOWS_SEND_ONLY), "{text}");
+    assert!(std::fs::read_to_string(dir.path().join(".codex").join("config.toml")).unwrap().contains("[mcp_servers.agent-room]"));
+    assert!(!std::fs::read_to_string(&log).unwrap_or_default().contains("login"), "codex login ran");
+    let status = String::from_utf8_lossy(&run(&["status", "--agent", "codex"]).stdout).into_owned();
+    assert!(status.contains("일 받기: 이 Windows PC 는 동료의 요청을 실행하지 않습니다"), "{status}");
 }

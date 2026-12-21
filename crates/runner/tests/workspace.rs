@@ -1,5 +1,8 @@
 //! Fake agent (`scripts/fake-agent.sh`) markers used by shared-workspace runs (R13, Preflight P1).
 
+// `sh` fake agents, unix paths and AI runs, which Windows refuses (fail closed).
+#![cfg(unix)]
+
 use proto::{AgentId, Autonomy, RoomId, Target, TaskId, TaskState, TaskView};
 use runner::prompt::build_workspace_prompt;
 use std::path::{Path, PathBuf};

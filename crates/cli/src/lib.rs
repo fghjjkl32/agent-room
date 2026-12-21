@@ -47,14 +47,18 @@ pub fn stdout_output() -> Output {
     Arc::new(|l: &str| println!("{l}"))
 }
 
-/// The user's home directory (`~`).
+/// The user's home directory (`~`): `HOME`, else `USERPROFILE` ([`proto::user_home`]).
 pub fn user_home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    proto::user_home()
 }
 
 /// Makes the Agent Room home absolute (canonical when it exists): a relative `--home` or
 /// `AGENT_ROOM_HOME` would make the runner's path deny rules for Claude match nothing.
 pub fn absolute_home(home: &Path) -> std::io::Result<PathBuf> {
+    // Windows `canonicalize` gives `\\?\C:\…` paths, which other programs and people misread.
+    if cfg!(windows) {
+        return std::path::absolute(home);
+    }
     match home.canonicalize() {
         Ok(p) => Ok(p),
         Err(_) => std::path::absolute(home),
@@ -299,7 +303,11 @@ impl ServeHandle {
 pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
     let out = opts.output.clone();
     // `~` decides what is personal (spec §12.6): without it nothing could be protected.
-    if opts.user_home.as_os_str().is_empty() || opts.user_home == Path::new("/") || !opts.user_home.is_absolute() {
+    // A drive or file-system root (`/`, `C:\`) is no home either.
+    if !opts.user_home.is_absolute() || opts.user_home.parent().is_none() {
+        if cfg!(windows) {
+            bail!("HOME, USERPROFILE 환경 변수가 비어 있거나 올바르지 않아 시작하지 않습니다. 개인 정보 보호 범위를 정하려면 홈 폴더(USERPROFILE, 예: C:\\Users\\이름)가 필요합니다. USERPROFILE 을 확인한 뒤 다시 실행해 주세요.");
+        }
         bail!("HOME 환경 변수가 비어 있거나 올바르지 않아 시작하지 않습니다. 개인 정보 보호 범위를 정하려면 홈 폴더(HOME)가 필요합니다. HOME 을 설정한 뒤 다시 실행해 주세요.");
     }
     let path = opts.runner_config.clone().unwrap_or_else(|| RunnerConfig::default_path(&opts.home));
@@ -314,16 +322,18 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
     }
     let mut cfg = cfg;
     let sandbox_exec = runner::sandbox::available();
-    if let Some(why) = runner::no_sandbox(sandbox_exec.as_deref(), &cfg.privacy) {
+    // Windows always refuses here, `unsafe_no_sandbox` or not, so the warning below is macOS only.
+    let refused = runner::no_sandbox(sandbox_exec.as_deref(), &cfg.privacy);
+    if let Some(why) = &refused {
         // Fail closed: no capability is registered, so no request can reach an AI here.
-        out(&why);
+        out(why);
         cfg.disable_all();
     } else if sandbox_exec.is_none() {
         out("[주의] 운영체제 격리(sandbox-exec) 없이 AI 를 실행합니다 ([privacy] unsafe_no_sandbox). 개인 정보는 안내문과 요청 검사로만 보호됩니다.");
     }
     // Built-in Claude never uses the owner's keychain login (spec §12.6): without a run token its
-    // capabilities stay off.
-    let no_login: Vec<String> = cfg.agent.iter().filter(|a| runner::claude_login_env(&opts.home, a).is_err()).map(|a| a.name.clone()).collect();
+    // capabilities stay off. Nothing to log in for when this PC runs nothing.
+    let no_login: Vec<String> = cfg.agent.iter().filter(|a| refused.is_none() && runner::claude_login_env(&opts.home, a).is_err()).map(|a| a.name.clone()).collect();
     for name in &no_login {
         out(&format!("'{name}': {}", runner::MISSING_CLAUDE_LOGIN));
         cfg.disable_agent(name);
@@ -1163,6 +1173,7 @@ fn unreported_done(snap: &WorkspaceSnapshot) -> Option<&TaskId> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn home_is_made_absolute() {
         let cwd = std::env::current_dir().unwrap();

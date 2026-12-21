@@ -11,6 +11,6 @@ pub use discover::{discover, DiscoveredRoom, SERVICE_TYPE};
 pub use error::{MemberError, Result};
 pub use net::{local_ifaces, network_notice, same_subnet, IfaceAddr, NetHint};
 pub use state::{
-    agent_room_home, forget_room, load_saved_rooms, save_room, FileTokenStore, KeychainTokenStore, MemoryTokenStore, SavedRoom,
+    agent_room_home, forget_room, secure_new_home, load_saved_rooms, save_room, FileTokenStore, KeychainTokenStore, MemoryTokenStore, SavedRoom,
     TokenStore, KEYCHAIN_SERVICE,
 };

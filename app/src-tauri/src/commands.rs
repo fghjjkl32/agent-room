@@ -17,6 +17,19 @@ use tauri_plugin_autostart::ManagerExt;
 type Res<T> = Result<T, AppError>;
 type Sh<'a> = State<'a, Arc<Shell>>;
 
+/// The OS the app runs on, so the UI can show OS-specific commands and texts.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformInfo {
+    /// `std::env::consts::OS`: `"macos"`, `"windows"` or `"linux"`.
+    os: String,
+}
+
+#[tauri::command]
+pub async fn platform() -> Res<PlatformInfo> {
+    Ok(PlatformInfo { os: std::env::consts::OS.to_string() })
+}
+
 #[derive(Serialize)]
 pub struct TokenStatus {
     saved: bool,
@@ -186,7 +199,8 @@ pub async fn setup_status(sh: Sh<'_>) -> Res<appcore::setup::SetupStatus> {
     blocking(move || appcore::setup::setup_status(&home, &appcore::boot::user_home(), std::env::current_exe().ok().as_deref())).await
 }
 
-/// Links `~/.local/bin/agent-room` to the CLI inside the app.
+/// Links `~/.local/bin/agent-room` to the CLI inside the app (Windows: puts its folder on the user
+/// `PATH`).
 #[tauri::command]
 pub async fn link_cli() -> Res<String> {
     let exe = std::env::current_exe().ok();

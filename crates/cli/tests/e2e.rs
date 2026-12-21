@@ -3,6 +3,9 @@
 //! `app`'s auto answer replies, the fake agent commits, and `web`'s runner opens a PR on a mock
 //! GitHub API. No keychain, no real AI, no network beyond 127.0.0.1.
 
+// `sh` fake agents, unix paths and AI runs, which Windows refuses (fail closed).
+#![cfg(unix)]
+
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;

@@ -388,7 +388,8 @@ pub fn summary_text(c: &Changes, patch: &PatchRef) -> String {
     redact(&lines.join("\n"))
 }
 
-#[cfg(test)]
+// Real git repos: line endings (`core.autocrlf`) and paths differ on Windows, which runs no tasks.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

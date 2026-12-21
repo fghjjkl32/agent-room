@@ -209,7 +209,7 @@ pub struct RunContext {
 
 impl RunContext {
     pub fn new(home: PathBuf, registry: Arc<RoomRegistry>, mcp_url: String, agent: AgentCfg, agent_id: AgentId) -> RunContext {
-        let user_home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+        let user_home = proto::user_home();
         RunContext {
             home,
             user_home,
@@ -291,6 +291,7 @@ pub async fn preflight(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient
 
 /// Where `execute` runs the AI.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // one value per run (Windows paths are larger: the lint fires there)
 pub enum RunDir {
     /// A fresh worktree per code task (or a lending folder), made by `execute`.
     PerTask,
@@ -374,9 +375,25 @@ pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient,
     Ok(RunOutcome::Finished(RunReport { task_id: task.id.clone(), state, result: body, artifacts, worktree, exit_code, declined: None }))
 }
 
-/// Why no AI may run on this PC right now: `sandbox-exec` is missing and the owner did not choose
-/// `[privacy] unsafe_no_sandbox` (fail closed).
+/// Why a Windows PC never runs a colleague's request (spec: fail closed on Windows).
+pub const WINDOWS_SEND_ONLY: &str = "이 Windows PC 는 동료의 요청을 실행하지 않습니다. Windows 에는 아직 AI 가 PC 주인의 개인 정보(메신저, 메일, 브라우저, 자격 증명 관리자, 개인 문서)를 읽지 못하게 막는 운영체제 격리가 없어서, 방에 요청을 보내고 결과를 받는 것만 할 수 있습니다. 동료의 일을 받으려면 macOS PC 를 쓰세요.";
+
+/// [`WINDOWS_SEND_ONLY`], noting that `[privacy] unsafe_no_sandbox` was set and is ignored.
+pub fn windows_refusal(unsafe_no_sandbox: bool) -> String {
+    if unsafe_no_sandbox {
+        format!("{WINDOWS_SEND_ONLY} runner.toml 의 [privacy] unsafe_no_sandbox = true 는 Windows 에서 적용하지 않습니다.")
+    } else {
+        WINDOWS_SEND_ONLY.to_string()
+    }
+}
+
+/// Why no AI may run on this PC right now (fail closed): always on Windows (even with
+/// `[privacy] unsafe_no_sandbox`); elsewhere when `sandbox-exec` is missing and the owner did not
+/// choose `unsafe_no_sandbox`.
 pub fn no_sandbox(sandbox_exec: Option<&Path>, privacy: &PrivacyCfg) -> Option<String> {
+    if cfg!(windows) {
+        return Some(windows_refusal(privacy.unsafe_no_sandbox));
+    }
     (sandbox_exec.is_none() && !privacy.unsafe_no_sandbox).then(|| {
         "이 PC 에서는 AI 를 운영체제 격리(macOS sandbox-exec) 안에서 실행할 수 없어 작업을 받지 않습니다. 개인 정보 보호 없이 실행하려면 runner.toml 의 [privacy] 에 unsafe_no_sandbox = true 를 적어야 합니다 (권장하지 않음).".to_string()
     })
@@ -417,10 +434,36 @@ pub(crate) fn ai_command(command: &str, sandbox_exec: Option<&Path>, profile: &s
 /// Where `sh` finds the command `name`: `command -v` in the same shell and environment (this
 /// process's `PATH`) that [`ai_command`] starts the AI with, so the answer matches what a run
 /// will execute. `None` when it is not found or is not a file (a shell builtin or function).
+/// On Windows (no `sh`): [`find_command`] over `PATH` and `PATHEXT`.
 pub fn resolve_ai_command(name: &str) -> Option<PathBuf> {
+    if cfg!(windows) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        return find_command(name, std::env::split_paths(&path), &std::env::var("PATHEXT").unwrap_or_default());
+    }
     let out = std::process::Command::new("sh").arg("-c").arg(r#"command -v -- "$1""#).arg("sh").arg(name).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let path = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim_end_matches('\n'));
     (out.status.success() && path.is_absolute() && path.is_file()).then_some(path)
+}
+
+/// Windows command search: the first `dir\name` + extension (`pathext`, `;`-separated, default
+/// `.COM;.EXE;.BAT;.CMD`) that is a file, folder by folder; a `name` that already ends in one of
+/// those extensions is tried as it is first. Relative folders and names with a path are skipped.
+pub fn find_command(name: &str, dirs: impl IntoIterator<Item = PathBuf>, pathext: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let pathext = if pathext.trim().is_empty() { ".COM;.EXE;.BAT;.CMD" } else { pathext };
+    let exts: Vec<String> = pathext.split(';').map(|e| e.trim().to_ascii_lowercase()).filter(|e| e.starts_with('.') && e.len() > 1).collect();
+    let lower = name.to_ascii_lowercase();
+    let mut names: Vec<String> = Vec::new();
+    if exts.iter().any(|e| lower.ends_with(e.as_str())) {
+        names.push(name.to_string());
+    }
+    names.extend(exts.iter().map(|e| format!("{name}{e}")));
+    dirs.into_iter()
+        .map(|d| PathBuf::from(d.to_string_lossy().trim().trim_matches('"')))
+        .filter(|d| d.is_absolute())
+        .find_map(|d| names.iter().map(|n| d.join(n)).find(|p| p.is_file()))
 }
 
 /// Where a runner-launched Claude gets its login (spec §12.6): never from the owner's keychain or
@@ -1163,6 +1206,46 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[test]
+    fn find_command_tries_pathext_folder_by_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(b.join("dir.exe")).unwrap();
+        std::fs::write(a.join("claude"), "").unwrap();
+        std::fs::write(a.join("claude.cmd"), "").unwrap();
+        std::fs::write(b.join("claude.exe"), "").unwrap();
+        std::fs::write(b.join("codex.bat"), "").unwrap();
+        std::fs::write(b.join("agent-room.exe"), "").unwrap();
+        let dirs = || vec![PathBuf::from("relative"), a.clone(), b.clone()];
+        // The extensionless npm shell script is not a Windows command; the first folder wins.
+        assert_eq!(find_command("claude", dirs(), ".COM;.EXE;.BAT;.CMD"), Some(a.join("claude.cmd")));
+        assert_eq!(find_command("claude", dirs(), ".EXE"), Some(b.join("claude.exe")));
+        assert_eq!(find_command("codex", dirs(), ""), Some(b.join("codex.bat")));
+        assert_eq!(find_command("agent-room.exe", dirs(), ""), Some(b.join("agent-room.exe")));
+        assert_eq!(find_command("gemini", dirs(), ""), None);
+        assert_eq!(find_command("dir", dirs(), ""), None, "a folder is not a command");
+        assert_eq!(find_command("b/codex", dirs(), ""), None);
+        assert_eq!(find_command("", dirs(), ""), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_refuses_runs_even_with_unsafe_no_sandbox() {
+        let privacy = PrivacyCfg { unsafe_no_sandbox: true, ..PrivacyCfg::default() };
+        let why = no_sandbox(None, &privacy).expect("refused");
+        assert!(why.starts_with(WINDOWS_SEND_ONLY) && why.contains("unsafe_no_sandbox"), "{why}");
+        assert_eq!(no_sandbox(Some(Path::new("C:\\x")), &PrivacyCfg::default()).as_deref(), Some(WINDOWS_SEND_ONLY));
+    }
+
+    #[test]
+    fn windows_refusal_mentions_an_ignored_unsafe_setting() {
+        assert_eq!(windows_refusal(false), WINDOWS_SEND_ONLY);
+        let why = windows_refusal(true);
+        assert!(why.starts_with(WINDOWS_SEND_ONLY) && why.contains("unsafe_no_sandbox = true") && why.contains("Windows 에서 적용하지 않습니다"), "{why}");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn resolve_ai_command_uses_the_shells_path() {
         let sh = resolve_ai_command("sh").expect("sh is on PATH");

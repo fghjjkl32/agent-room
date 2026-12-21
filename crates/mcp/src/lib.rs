@@ -243,7 +243,8 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
     }
     let home = canonical_or_same(user_home);
     if let Ok(rest) = canonical.strip_prefix(&home) {
-        if rest.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
+        // Windows keeps app data (browsers, messengers, mail) in `~/AppData`, not in dot folders.
+        if rest.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) || (cfg!(windows) && rest.starts_with("AppData")) {
             return Err(refused());
         }
     }
@@ -264,7 +265,8 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
     // home folder itself (keys, screenshots), shared folders and external disks stay on the PC.
     let loose_in_home = canonical.parent() == Some(home.as_path());
     let shared = ["/Users/Shared", "/Volumes"].iter().any(|d| canonical.starts_with(d));
-    if folders.is_empty() && (loose_in_home || shared || proto::PERSONAL_FOLDERS.iter().any(|f| canonical.starts_with(home.join(f)))) {
+    let windows_personal = cfg!(windows) && ["Videos", "OneDrive"].iter().any(|f| canonical.starts_with(home.join(f)));
+    if folders.is_empty() && (loose_in_home || shared || windows_personal || proto::PERSONAL_FOLDERS.iter().any(|f| canonical.starts_with(home.join(f)))) {
         return Err(format!(
             "첨부 파일 '{path}' 은 개인 폴더(데스크톱, 문서, 다운로드, 사진, 동영상, 음악, Library, 홈 폴더 바로 아래, 공유 폴더, 외장 디스크)에 있어 보낼 수 없습니다. 프로젝트 폴더로 옮기거나 runner.toml 의 [access] allow 에 그 폴더를 적어 주세요."
         ));
@@ -394,6 +396,7 @@ mod tests {
 
     /// `home/` (user home) holding `ar/` (agent-room home), `.ssh/id`, `docs/a.txt`, `work/b.txt`,
     /// a symlink `docs/link -> .ssh/id`, and `outside/c.txt` next to home.
+    #[cfg(unix)]
     fn attach_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().canonicalize().unwrap();
@@ -410,6 +413,8 @@ mod tests {
         (t, home, ar)
     }
 
+    // Absolute paths here start with `/`.
+    #[cfg(unix)]
     #[test]
     fn attachment_accepts_plain_files() {
         let (_t, home, ar) = attach_fixture();
@@ -420,6 +425,8 @@ mod tests {
         assert_eq!(check_attachment("~/docs/a.txt", &ar, &home, &rules).unwrap(), p);
     }
 
+    // Absolute paths here start with `/`.
+    #[cfg(unix)]
     #[test]
     fn attachment_refusals() {
         let (_t, home, ar) = attach_fixture();

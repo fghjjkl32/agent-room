@@ -55,6 +55,59 @@ pub fn agent_room_home(explicit: Option<&Path>) -> PathBuf {
     home.join(".agent-room")
 }
 
+/// Makes a missing Agent Room home. On Windows it is then limited to its owner and SYSTEM
+/// (`icacls`: inheritance off), since it holds the room tokens' file fallback, the MCP token and the
+/// host's TLS key. Best effort: returns a Korean warning when that failed, and never blocks
+/// startup. An existing home is left as it is; elsewhere nothing is done (files are 0600).
+pub fn secure_new_home(home: &Path) -> Option<String> {
+    if !cfg!(windows) || home.exists() {
+        return None;
+    }
+    if let Err(e) = std::fs::create_dir_all(home) {
+        return Some(format!("[주의] 저장 폴더 {} 를 만들지 못했습니다: {e}", home.display()));
+    }
+    let user = windows_user_sid().map(|sid| format!("*{sid}")).or_else(|| {
+        let name = std::env::var("USERNAME").ok().filter(|v| !v.is_empty())?;
+        Some(match std::env::var("USERDOMAIN") {
+            Ok(d) if !d.is_empty() => format!("{d}\\{name}"),
+            _ => name,
+        })
+    });
+    let ok = user.is_some_and(|u| {
+        let mut c = hidden("icacls");
+        c.args(icacls_args(home, &u)).stdout(std::process::Stdio::null());
+        c.status().is_ok_and(|s| s.success())
+    });
+    (!ok).then(|| format!("[주의] 저장 폴더 {} 의 접근 권한을 나만 쓰도록 바꾸지 못했습니다. 이 PC 의 다른 사용자가 이 폴더를 읽을 수 있는지 확인해 주세요.", home.display()))
+}
+
+/// `icacls <home> /inheritance:r /grant:r <user>:(OI)(CI)F *S-1-5-18:(OI)(CI)F`: only `user`
+/// (a `*S-…` SID or `DOMAIN\\name`) and SYSTEM keep access, to the folder and everything in it.
+pub fn icacls_args(home: &Path, user: &str) -> Vec<std::ffi::OsString> {
+    vec![home.as_os_str().to_owned(), "/inheritance:r".into(), "/grant:r".into(), format!("{user}:(OI)(CI)F").into(), "*S-1-5-18:(OI)(CI)F".into()]
+}
+
+/// The current user's SID from `whoami /user /fo csv /nh` (`"pc\\kim","S-1-5-21-…"`).
+fn windows_user_sid() -> Option<String> {
+    let out = hidden("whoami").args(["/user", "/fo", "csv", "/nh"]).output().ok()?;
+    out.status.success().then(|| parse_whoami_sid(&String::from_utf8_lossy(&out.stdout))).flatten()
+}
+
+/// A command with no stdin or stderr and, on Windows, no console window (the desktop app has none).
+fn hidden(program: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(program);
+    c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+
+/// The SID in one line of `whoami /user /fo csv /nh` output.
+pub fn parse_whoami_sid(csv: &str) -> Option<String> {
+    let sid = csv.trim().rsplit(',').next()?.trim().trim_matches('"');
+    (sid.starts_with("S-1-") && sid.chars().all(|c| c.is_ascii_digit() || c == '-' || c == 'S')).then(|| sid.to_string())
+}
+
 fn rooms_path(home: &Path) -> PathBuf {
     home.join("rooms.json")
 }
@@ -203,6 +256,25 @@ impl TokenStore for FileTokenStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icacls_keeps_only_the_owner_and_system() {
+        let args: Vec<String> = icacls_args(Path::new("home dir"), "*S-1-5-21-1-2-3-1001").iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["home dir", "/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1001:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"]);
+    }
+
+    #[test]
+    fn whoami_sid_is_parsed() {
+        assert_eq!(parse_whoami_sid("\"desktop-1\\kim\",\"S-1-5-21-111-222-333-1001\"\r\n").as_deref(), Some("S-1-5-21-111-222-333-1001"));
+        assert_eq!(parse_whoami_sid("ERROR: x"), None);
+        assert_eq!(parse_whoami_sid(""), None);
+    }
+
+    #[test]
+    fn an_existing_home_is_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(secure_new_home(d.path()), None);
+    }
 
     fn room() -> SavedRoom {
         SavedRoom {

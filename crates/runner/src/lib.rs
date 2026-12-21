@@ -19,8 +19,8 @@ pub use changes::patch_artifact_id;
 pub use answer::{answer_question, builtin_answer_template, handle_event, AnswerCfg, AnswerOutcome, AnswerTracker, HumanNeeded, DEFAULT_ANSWER};
 pub use config::{capability_info, expand_tilde, parse_rules, repo_of, AccessCfg, AgentCfg, CapabilityCfg, CapabilityKind, PrivacyCfg, RunnerConfig};
 pub use exec::{
-    builtin_template, claude_deny_rules, claude_mcp_config, has_builtin_template, codex_mcp_config, claude_login_env, no_sandbox, preflight, render_command, resolve_ai_command, run_task, scope_block, shell_quote, sweep_lending_dirs, Invocation, PostRun,
-    RunContext, RunDir, RunOutcome, RunReport, AI_ENV, CLAUDE_ISOLATION, CLAUDE_TOKEN_FILE, MISSING_CLAUDE_LOGIN,
+    builtin_template, claude_deny_rules, claude_mcp_config, has_builtin_template, codex_mcp_config, claude_login_env, no_sandbox, preflight, render_command, resolve_ai_command, run_task, scope_block, shell_quote, sweep_lending_dirs, windows_refusal, Invocation, PostRun,
+    RunContext, RunDir, RunOutcome, RunReport, AI_ENV, CLAUDE_ISOLATION, CLAUDE_TOKEN_FILE, MISSING_CLAUDE_LOGIN, WINDOWS_SEND_ONLY,
 };
 pub use git::{default_branch, detect_host, GitHost};
 pub use lending::{can_accept, LendingUsage};

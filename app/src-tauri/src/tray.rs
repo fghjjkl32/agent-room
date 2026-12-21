@@ -1,11 +1,11 @@
-//! The menu bar icon and its menu (spec addendum §7): open, one line per room, autostart, quit.
+//! The menu bar icon (the tray on Windows) and its menu (spec addendum §7): open, one line per room, autostart, quit.
 
 use crate::shell::{emit_navigate, quit_flow, set_autostart, show_main, Shell};
 use appcore::RoomSummary;
 use std::sync::Arc;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_autostart::ManagerExt;
 
@@ -53,12 +53,19 @@ fn on_menu_event(handle: &AppHandle, ev: MenuEvent) {
 /// Creates the tray icon with a menu without rooms; [`refresh`] fills them in.
 pub fn create(handle: &AppHandle) -> tauri::Result<()> {
     let menu = build_menu(handle, &[], autostart_enabled(handle))?;
+    // macOS: a click opens the menu. Windows: a left click opens the window, the right click the menu.
     TrayIconBuilder::with_id(TRAY_ID)
         .icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
         .tooltip("Agent Room")
         .menu(&menu)
-        .show_menu_on_left_click(true)
+        .show_menu_on_left_click(!cfg!(windows))
         .on_menu_event(on_menu_event)
+        .on_tray_icon_event(|tray, e| {
+            if cfg!(windows) && matches!(e, TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }) {
+                let handle = tray.app_handle();
+                handle.state::<Arc<Shell>>().reopen(handle);
+            }
+        })
         .build(handle)?;
     Ok(())
 }

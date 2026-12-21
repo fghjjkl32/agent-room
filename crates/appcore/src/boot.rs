@@ -11,6 +11,9 @@ use std::sync::Arc;
 /// `serve-line`).
 pub fn production_app(output: Output) -> Result<App, AppError> {
     let home = cli::absolute_home(&member::agent_room_home(None)).map_err(|e| AppError::msg(format!("Agent Room 저장 폴더를 찾지 못했습니다: {e}")))?;
+    if let Some(w) = member::secure_new_home(&home) {
+        output(&w);
+    }
     let tokens = cli::token_store(&home);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let (h, t) = (home.clone(), tokens.clone());

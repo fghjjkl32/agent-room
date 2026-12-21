@@ -558,7 +558,8 @@ pub fn profile(spec: &SandboxSpec) -> String {
     p
 }
 
-#[cfg(test)]
+// Seatbelt profiles, `:` PATHs, unix links and APFS clones: macOS only.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -1,6 +1,9 @@
 //! Runner execution end to end: in-process host, one member, temp git repos, temp homes and the
 //! deterministic `scripts/fake-agent.sh`. Never touches the real `~/.agent-room` or real AIs.
 
+// `sh` fake agents, unix paths and AI runs, which Windows refuses (fail closed).
+#![cfg(unix)]
+
 use host::{start_host, HostConfig, HostHandle, ManualClock, LEASE_MS};
 use mcp::RoomRegistry;
 use member::{JoinOptions, MemoryTokenStore, RoomClient, TokenStore};

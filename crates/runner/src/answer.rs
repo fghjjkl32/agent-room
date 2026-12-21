@@ -50,7 +50,7 @@ pub struct AnswerCfg {
 
 impl AnswerCfg {
     pub fn new(home: PathBuf, registry: Arc<RoomRegistry>, mcp_url: String, agent: AgentCfg) -> AnswerCfg {
-        let user_home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+        let user_home = proto::user_home();
         AnswerCfg { home, user_home, registry, mcp_url, agent, max_run: Duration::from_secs(600), notify: None, privacy: PrivacyCfg::default(), sandbox_exec: sandbox::available() }
     }
 }

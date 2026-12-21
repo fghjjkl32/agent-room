@@ -62,6 +62,17 @@ macro_rules! id_type {
 
 id_type!(RoomId, MemberId, AgentId, TaskId, MessageId, ArtifactId, WorkspaceId);
 
+/// The user's home folder (`~`): `HOME`, else `USERPROFILE` (Windows), else `/` (which `serve`
+/// refuses). A value that is not an absolute path is skipped (Git Bash may pass `/c/Users/x`).
+pub fn user_home() -> PathBuf {
+    home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+}
+
+/// [`user_home`] for the given `HOME` and `USERPROFILE` values.
+pub fn home_from(home: Option<std::ffi::OsString>, userprofile: Option<std::ffi::OsString>) -> PathBuf {
+    [home, userprofile].into_iter().flatten().map(PathBuf::from).find(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from("/"))
+}
+
 /// Whether an id is safe to use in file paths and git branch names: 1–64 characters of
 /// `[0-9A-Za-z_-]`. Host ids are ULIDs; anything else from the wire is refused by clients.
 pub fn is_safe_id(id: &str) -> bool {
@@ -702,6 +713,25 @@ mod tests {
     use std::net::IpAddr;
 
     #[test]
+    fn home_falls_back_to_userprofile() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        let abs = std::env::temp_dir();
+        assert_eq!(home_from(Some(abs.clone().into()), os("relative")), abs);
+        assert_eq!(home_from(None, Some(abs.clone().into())), abs);
+        assert_eq!(home_from(os("relative/home"), Some(abs.clone().into())), abs);
+        assert_eq!(home_from(None, None), PathBuf::from("/"));
+        assert_eq!(home_from(os(""), os("")), PathBuf::from("/"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_home_is_the_profile_folder() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        assert_eq!(home_from(None, os(r"C:\Users\kim")), PathBuf::from(r"C:\Users\kim"));
+        assert_eq!(home_from(os("/c/Users/kim"), os(r"C:\Users\kim")), PathBuf::from(r"C:\Users\kim"));
+    }
+
+    #[test]
     fn worklog_kind_unknown_to_this_build_still_deserializes() {
         let e: WorklogEntry = serde_json::from_str(r#"{"at":1,"kind":"screenshot","text":"x"}"#).unwrap();
         assert_eq!(e.kind, WorklogKind::Unknown);
@@ -734,6 +764,8 @@ mod tests {
         assert_eq!(Invite::decode("xyz"), Err(ProtoError::BadPrefix));
     }
 
+    // `/x` is not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn scope_rule_parse_and_match() {
         let home = Path::new("/Users/me");

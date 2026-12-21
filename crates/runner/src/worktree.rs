@@ -195,20 +195,25 @@ fn remove_stale_index_lock(wt: &Worktree) -> Result<()> {
     if age < STALE_LOCK_AGE {
         return Ok(());
     }
-    let lsof = if Path::new("/usr/sbin/lsof").exists() { "/usr/sbin/lsof" } else { "lsof" };
-    let held = Command::new(lsof)
-        .arg("--")
-        .arg(&lock)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    // lsof exits 0 when some process has the file open; without lsof nothing is decided.
-    if !matches!(held, Ok(s) if s.code() == Some(1)) {
-        return Ok(());
+    // Windows has no lsof, but there a file that is open cannot be deleted (below).
+    if !cfg!(windows) {
+        let lsof = if Path::new("/usr/sbin/lsof").exists() { "/usr/sbin/lsof" } else { "lsof" };
+        let held = Command::new(lsof)
+            .arg("--")
+            .arg(&lock)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        // lsof exits 0 when some process has the file open; without lsof nothing is decided.
+        if !matches!(held, Ok(s) if s.code() == Some(1)) {
+            return Ok(());
+        }
     }
     match std::fs::remove_file(&lock) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        // Still held by a running git (access denied or ERROR_SHARING_VIOLATION): leave it.
+        Err(e) if cfg!(windows) && (e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32)) => Ok(()),
         Err(e) => Err(e).with_context(|| format!("{} 를 지우지 못했습니다", lock.display())),
     }
 }
@@ -496,11 +501,14 @@ mod tests {
         }
     }
 
+    // Real git worktrees, used only by runs (never on Windows).
+    #[cfg(unix)]
     fn git_ok(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
+    #[cfg(unix)]
     #[test]
     fn open_workspace_reuses_and_reset_cleans() {
         let tmp = tempfile::tempdir().unwrap();
@@ -543,6 +551,7 @@ mod tests {
         assert_eq!(git(&wt.path, &["symbolic-ref", "HEAD"]).unwrap(), "refs/heads/agent-room/ws-w1");
     }
 
+    #[cfg(unix)]
     #[test]
     fn commit_values_are_checked_before_git_sees_them() {
         assert!(is_commit_hash("0123abc") && is_commit_hash(&"f".repeat(64)) && is_commit_hash("ABCDEF0"));
@@ -562,6 +571,7 @@ mod tests {
         reset_to(&wt, &wt.base).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn reset_removes_only_a_stale_index_lock() {
         let tmp = tempfile::tempdir().unwrap();

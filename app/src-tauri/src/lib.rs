@@ -87,6 +87,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::platform,
             commands::list_rooms,
             commands::discover_rooms,
             commands::network_notice,

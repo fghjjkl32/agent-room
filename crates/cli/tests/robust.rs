@@ -2,6 +2,9 @@
 //! periodic rescans (B1), registration retry (B4) and the join-request catch-up after a lagged
 //! event bus (B3/M-6). In-process host on loopback, fake agent, no keychain.
 
+// `sh` fake agents, unix paths and AI runs, which Windows refuses (fail closed).
+#![cfg(unix)]
+
 use cli::{serve, watch_join_requests, ServeOptions, ServeTiming};
 use host::{start_host, HostConfig, HostHandle};
 use member::{JoinOptions, MemoryTokenStore, RoomClient, TokenStore};

@@ -125,6 +125,9 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    if let Some(w) = member::secure_new_home(&home) {
+        eprintln!("{w}");
+    }
     let res = match cli.cmd {
         Cmd::Host { name, port, max_autonomy, allow, allow_loopback } => run_host(&home, name, port, &max_autonomy, &allow, allow_loopback).await,
         Cmd::Serve { mcp_port } => run_serve(&home, mcp_port).await,
@@ -149,7 +152,15 @@ async fn main() {
 fn read_claude_token(home: &Path, from_clipboard: bool) -> Result<()> {
     use std::io::{IsTerminal, Read};
     let text = if from_clipboard {
-        let out = std::process::Command::new("/usr/bin/pbpaste").stdin(std::process::Stdio::null()).output().context("클립보드를 읽지 못했습니다")?;
+        let mut cmd = if cfg!(windows) {
+            let mut c = std::process::Command::new("powershell");
+            // UTF-8 out, so a Korean clipboard does not come back in the console code page.
+            c.args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; Get-Clipboard -Raw"]);
+            c
+        } else {
+            std::process::Command::new("/usr/bin/pbpaste")
+        };
+        let out = cmd.stdin(std::process::Stdio::null()).output().context("클립보드를 읽지 못했습니다")?;
         String::from_utf8_lossy(&out.stdout).into_owned()
     } else if std::io::stdin().is_terminal() {
         eprintln!("`claude setup-token` 으로 만든 토큰을 붙여 넣고 Enter 를 눌러 주세요:");
@@ -179,6 +190,11 @@ fn find_agent(agent: Agent) -> Result<PathBuf> {
 /// `login`: here when this is a terminal (or `--here`), else in a new Terminal window.
 fn run_login(home: &Path, agent: Agent, here: bool) -> Result<()> {
     use std::io::IsTerminal;
+    // Windows runs no colleague's request, so there is nothing to log in for.
+    if cfg!(windows) {
+        println!("{}", runner::WINDOWS_SEND_ONLY);
+        return Ok(());
+    }
     if agent == Agent::Gemini {
         anyhow::bail!("Gemini CLI 는 러너가 실행하지 않으므로 로그인이 필요 없습니다. 방에 요청을 보내는 데는 MCP 등록만 있으면 됩니다.");
     }
@@ -240,6 +256,8 @@ fn run_setup(home: &Path, agent: Option<&str>, mcp_port: u16, no_login: bool) ->
         match cli::setup::runner_ready(a, home, &user_home) {
             RunnerReady::Ready => println!("  일 받기: 준비되어 있습니다."),
             RunnerReady::NotSupported => println!("  일 받기: {} 는 방에 요청을 보낼 수만 있습니다. 동료의 요청을 받아 일하려면 Claude Code 나 Codex 가 필요합니다.", a.label()),
+            // Said once below, for every tool.
+            RunnerReady::OsUnsupported => {}
             RunnerReady::NeedsLogin if no_login => println!("  일 받기: 로그인이 필요합니다. `agent-room login --agent {}` 로 할 수 있습니다.", a.id()),
             RunnerReady::NeedsLogin => {
                 print!("  일 받기: ");
@@ -252,6 +270,9 @@ fn run_setup(home: &Path, agent: Option<&str>, mcp_port: u16, no_login: bool) ->
     }
     if !done_any {
         anyhow::bail!("Claude Code, Codex, Gemini CLI 중 설치된 것이 없습니다. 하나를 먼저 설치해 주세요.");
+    }
+    if cfg!(windows) {
+        println!("{}", runner::WINDOWS_SEND_ONLY);
     }
     if !failed.is_empty() {
         anyhow::bail!("{} 설정을 마치지 못했습니다. 위의 내용을 확인해 주세요.", failed.join(", "));

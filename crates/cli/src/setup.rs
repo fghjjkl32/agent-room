@@ -265,9 +265,9 @@ pub fn upsert_codex_mcp(text: &str, url: &str, token: &str) -> Result<String> {
 
 /// Registers the MCP in Codex by editing `config.toml` (`codex mcp add` takes a bearer token only
 /// from an environment variable, which a Codex started elsewhere would not have). Keeps the old
-/// file as `config.toml.bak` and the file's mode (0600 when new).
+/// file as `config.toml.bak` and the file's mode (0600 when new; unix only: on Windows both files
+/// keep the owner-only ACL they inherit from the user's profile).
 pub fn register_codex_mcp(config_toml: &Path, url: &str, token: &str) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let old = match std::fs::read_to_string(config_toml) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -281,16 +281,22 @@ pub fn register_codex_mcp(config_toml: &Path, url: &str, token: &str) -> Result<
         if let Some(d) = config_toml.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let mode = std::fs::metadata(config_toml).map(|m| m.permissions().mode() & 0o600).unwrap_or(0o600); // the file now holds a token: never group/world readable
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(config_toml).map(|m| m.permissions().mode() & 0o600).unwrap_or(0o600) // the file now holds a token: never group/world readable
+        };
         if let Some(old) = &old {
             let bak = config_toml.with_extension("toml.bak");
             std::fs::write(&bak, old)?;
-            std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(mode))?;
+            #[cfg(unix)]
+            std::fs::set_permissions(&bak, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
         }
         let tmp = config_toml.with_extension("toml.agent-room-tmp");
         let _ = std::fs::remove_file(&tmp);
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
+        #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, mode);
         std::io::Write::write_all(&mut opts.open(&tmp)?, text.as_bytes())?;
         std::fs::rename(&tmp, config_toml)
@@ -299,6 +305,9 @@ pub fn register_codex_mcp(config_toml: &Path, url: &str, token: &str) -> Result<
 }
 
 fn run_quiet(cmd: &mut Command) -> Result<std::process::Output> {
+    // No console window flashing up when the desktop app registers the MCP on Windows.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(cmd, 0x0800_0000); // CREATE_NO_WINDOW
     Ok(cmd.stdin(Stdio::null()).output()?)
 }
 
@@ -353,6 +362,9 @@ pub enum RunnerReady {
     NeedsLogin,
     /// The runner does not run this tool (Gemini CLI): it can only send requests.
     NotSupported,
+    /// This PC's OS has no sandbox the runner trusts (Windows): no tool takes work here, every
+    /// tool can only send requests ([`runner::WINDOWS_SEND_ONLY`]).
+    OsUnsupported,
 }
 
 impl RunnerReady {
@@ -361,13 +373,18 @@ impl RunnerReady {
             Self::Ready => "ready",
             Self::NeedsLogin => "needs_login",
             Self::NotSupported => "not_supported",
+            Self::OsUnsupported => "os_unsupported",
         }
     }
 }
 
 /// Runner readiness of `agent`, by the runner's own rules (`<home>/claude-token` or a login in the
-/// environment for Claude; Codex's `auth.json` or `OPENAI_API_KEY`).
+/// environment for Claude; Codex's `auth.json` or `OPENAI_API_KEY`). Windows: always
+/// [`RunnerReady::OsUnsupported`].
 pub fn runner_ready(agent: Agent, home: &Path, user_home: &Path) -> RunnerReady {
+    if cfg!(windows) {
+        return RunnerReady::OsUnsupported;
+    }
     let env_set = |k: &str| std::env::var(k).is_ok_and(|v| !v.trim().is_empty());
     let ready = match agent {
         Agent::Claude => crate::claude_token_saved(home) || ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|k| env_set(k)),
@@ -385,6 +402,9 @@ pub fn runner_ready(agent: Agent, home: &Path, user_home: &Path) -> RunnerReady 
 /// copy it. The session is recorded with `script` into a private temporary file that is deleted
 /// right after; the window is made very wide so the token is not wrapped.
 pub fn claude_login(claude: &Path, home: &Path) -> Result<PathBuf> {
+    if cfg!(windows) {
+        bail!("{}", runner::WINDOWS_SEND_ONLY);
+    }
     let dir = private_temp_dir()?;
     let rec = dir.join("setup-token.txt");
     let status = Command::new("/usr/bin/script")
@@ -421,6 +441,7 @@ fn private_temp_dir() -> Result<PathBuf> {
     }
     for n in 0..100u32 {
         let dir = base.join(format!("agent-room-login-{}-{n}", std::process::id()));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
@@ -442,6 +463,9 @@ pub fn sh_quote(s: &str) -> String {
 /// without a terminal of their own, such as Claude Code, Codex, Gemini or the desktop app). Uses
 /// a one-shot `.command` file that deletes itself, so no Automation permission is needed.
 pub fn open_login_terminal(cli: &Path, home: &Path, agent: Agent) -> Result<()> {
+    if cfg!(windows) {
+        bail!("{}", runner::WINDOWS_SEND_ONLY);
+    }
     std::fs::create_dir_all(home)?;
     let file = home.join(format!("{}-login.command", agent.id()));
     let script = format!(
@@ -522,6 +546,7 @@ pub fn setup_state_text(s: &SetupState, agents: &[Agent]) -> String {
             McpRegistration::Missing => "등록되지 않음",
         };
         let runner = match (a.agent, a.runner) {
+            (_, RunnerReady::OsUnsupported) => "이 Windows PC 는 동료의 요청을 실행하지 않습니다 (방에 요청을 보내고 결과를 받는 것만 할 수 있습니다)",
             (Agent::Claude, RunnerReady::Ready) => "준비됨 (Claude 실행 토큰: 저장됨)",
             (Agent::Claude, _) => "로그인 필요 (Claude 실행 토큰: 저장되지 않음)",
             (_, RunnerReady::Ready) => "준비됨 (로그인됨)",
@@ -603,6 +628,7 @@ mod tests {
         assert!(new.contains("# work server\n[mcp_servers.other]\n") && !new.contains("old"), "{new}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn codex_register_writes_through_a_link_and_keeps_the_token_private() {
         use std::os::unix::fs::PermissionsExt;
@@ -638,6 +664,14 @@ mod tests {
         assert_eq!(Agent::parse("gemini-cli").unwrap(), Agent::Gemini);
         assert_eq!(Agent::parse("codex").unwrap(), Agent::Codex);
         assert!(Agent::parse("cursor").is_err());
+    }
+
+    #[test]
+    fn status_text_for_a_send_only_windows_pc() {
+        let s = SetupState { agents: vec![AgentState { agent: Agent::Claude, path: Some(PathBuf::from("claude")), mcp: McpRegistration::Registered, runner: RunnerReady::OsUnsupported }] };
+        let t = setup_state_text(&s, &[Agent::Claude]);
+        assert!(t.contains("일 받기: 이 Windows PC 는 동료의 요청을 실행하지 않습니다") && !t.contains("로그인"), "{t}");
+        assert_eq!(RunnerReady::OsUnsupported.as_str(), "os_unsupported");
     }
 
     #[test]

@@ -4,6 +4,9 @@
 //! workspace members read byte-identical snapshots; `d` never sees anything. In-process host on
 //! loopback, fake agent, mock GitHub, no keychain.
 
+// `sh` fake agents, unix paths and AI runs, which Windows refuses (fail closed).
+#![cfg(unix)]
+
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;
