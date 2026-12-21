@@ -10,6 +10,7 @@ pub mod join;
 pub mod notify;
 pub mod ops;
 pub mod queries;
+pub mod repos;
 pub mod rooms;
 pub mod serve_sup;
 pub mod settings;

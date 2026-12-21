@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Button from "../components/Button.svelte";
+  import RuleHelper from "../components/RuleHelper.svelte";
   import Field from "../components/Field.svelte";
   import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
@@ -119,6 +120,7 @@
           {/each}
         </ul>
         <div><Button variant="plain" icon="plus" onclick={() => (rules = [...rules, ""])}>규칙 추가</Button></div>
+        <RuleHelper {rules} onadd={(r) => (rules = [...rules.filter((x) => x.trim().length > 0), r])} onremove={(r) => (rules = rules.filter((x) => x.trim() !== r).length > 0 ? rules.filter((x) => x.trim() !== r) : [""])} />
         <p class="hint">에이전트가 일할 수 있는 폴더(~/… 또는 /…)나 저장소(github.com/owner/repo, * 는 한 단계)를 적습니다. 방 화면에서 나중에 바꿀 수 있습니다.</p>
       </fieldset>
     </div>

@@ -13,6 +13,7 @@ import type {
   MessageDto,
   NetHint,
   RoomDetail,
+  RepoScan,
   RoomSummary,
   SetupStatus,
   TaskRow,
@@ -593,6 +594,20 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
       return undefined;
     case "setup_status":
       return mockSetupStatus();
+    case "scan_repos":
+      return {
+        home: "/Users/me",
+        roots: ["~/development", "~/work"],
+        truncated: false,
+        repos: [
+          { path: "~/development/side-game", remote: "github.com/me/side-game" },
+          { path: "~/development/team-api", remote: "github.com/team/api" },
+          { path: "~/development/team-web", remote: "github.com/team/web" },
+          { path: "~/work/docs", remote: "github.com/team/docs" },
+          { path: "~/work/mobile-app", remote: "github.com/client/mobile-app" },
+          { path: "~/work/notes", remote: null },
+        ],
+      } satisfies RepoScan;
     case "link_cli":
       state.cliLinked = true;
       return "/Users/me/.local/bin/agent-room";

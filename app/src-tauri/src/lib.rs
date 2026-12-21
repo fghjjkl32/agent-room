@@ -114,6 +114,7 @@ pub fn run() {
             commands::mcp_config_text,
             commands::setup_status,
             commands::link_cli,
+            commands::scan_repos,
             commands::app_status,
             commands::set_autostart,
             commands::list_workspaces,

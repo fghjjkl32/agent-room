@@ -194,6 +194,12 @@ pub async fn link_cli() -> Res<String> {
     Ok(appcore::setup::link_cli(&appcore::boot::user_home(), &bundled)?.display().to_string())
 }
 
+/// Git repositories in this PC's development folders, for the rule helper.
+#[tauri::command]
+pub async fn scan_repos() -> Res<appcore::repos::RepoScan> {
+    blocking(|| Ok(appcore::repos::scan_repos(&appcore::boot::user_home()))).await
+}
+
 #[tauri::command]
 pub async fn mcp_config_text(sh: Sh<'_>) -> Res<String> {
     appcore::settings::mcp_text(&sh.app.home)

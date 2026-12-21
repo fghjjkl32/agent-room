@@ -213,6 +213,21 @@ export interface SetupStatus {
   linkPath: string;
 }
 
+/** A git repository in this PC's development folders (crates/appcore/src/repos.rs). */
+export interface LocalRepo {
+  /** `~/development/web` form. */
+  path: string;
+  /** `github.com/team/web`. */
+  remote: string | null;
+}
+
+export interface RepoScan {
+  home: string;
+  roots: string[];
+  repos: LocalRepo[];
+  truncated: boolean;
+}
+
 export interface ClaudeTokenStatus {
   saved: boolean;
 }

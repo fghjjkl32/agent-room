@@ -4,6 +4,7 @@
   import CapabilityEditor from "../components/CapabilityEditor.svelte";
   import ClaudeTokenBox from "../components/ClaudeTokenBox.svelte";
   import ConnectCard from "../components/ConnectCard.svelte";
+  import RuleHelper from "../components/RuleHelper.svelte";
   import McpBox from "../components/McpBox.svelte";
   import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
@@ -240,6 +241,7 @@
           </ul>
           <div><Button variant="plain" icon="plus" onclick={() => settings!.allow.push("")}>규칙 추가</Button></div>
         </div>
+        <RuleHelper rules={settings.allow} onadd={(r) => (settings!.allow = [...settings!.allow.filter((x) => x.trim().length > 0), r])} onremove={(r) => (settings!.allow = settings!.allow.filter((x) => x.trim() !== r).length > 0 ? settings!.allow.filter((x) => x.trim() !== r) : [""])} />
       </div>
       <p class="foot">작업 폴더는 이 목록의 폴더(~/… 또는 /…) 아래에 있거나, 원격 저장소 주소가 목록의 저장소(github.com/owner/repo, * 는 한 단계)와 맞아야 합니다. 맞지 않는 할 줄 아는 일은 꺼지고 방에 등록되지 않습니다. 비워 두면 작업 폴더만 쓰고 추가 제한은 두지 않습니다.</p>
     </section>
