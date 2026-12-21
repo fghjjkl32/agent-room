@@ -1,12 +1,14 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { get } from "svelte/store";
 import { afterEach, describe, expect, it } from "vitest";
 import App from "../App.svelte";
 import { DONE_KEY, onboarding, SLIDES, startIntro, startTour, STEPS } from "../lib/onboarding";
+import * as mock from "../lib/mock";
 import { navigate, route } from "../lib/router";
 
 afterEach(() => {
   cleanup();
+  mock.reset();
   onboarding.set({ kind: "off" });
   localStorage.removeItem(DONE_KEY);
   navigate({ name: "rooms" });
@@ -56,6 +58,16 @@ describe("first-run onboarding", () => {
     startTour();
     const card = await screen.findByRole("dialog", { name: STEPS[0].title });
     expect(card.textContent).toContain(`1 / ${STEPS.length}`);
+    // The first step is 연결하기: 다음 waits until an AI tool is connected.
+    expect(await within(card).findByText("아직 연결되지 않았습니다")).toBeTruthy();
+    expect((within(card).getByRole("button", { name: "다음" }) as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByRole("dialog", { name: STEPS[0].title })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "연결 프롬프트 복사" })).toBeTruthy();
+    // The pasted prompt did its work (mock): the status turns and the tour may go on.
+    mock.simulateConnect();
+    expect(await within(card).findByText("연결 확인됨: Claude Code")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "나중에 연결" })).toBeNull();
     await fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(await screen.findByRole("dialog", { name: STEPS[1].title })).toBeTruthy();
     // Typing does not reach the screen underneath (clicks are covered by the overlay; jsdom has
@@ -81,6 +93,14 @@ describe("first-run onboarding", () => {
     await fireEvent.click(screen.getByRole("button", { name: "마치기" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(localStorage.getItem(DONE_KEY)).toBe("done");
+  });
+
+  it("the 연결하기 step can be put off", async () => {
+    render(App);
+    startTour();
+    await screen.findByRole("dialog", { name: STEPS[0].title });
+    await fireEvent.click(await screen.findByRole("button", { name: "나중에 연결" }));
+    expect(await screen.findByRole("dialog", { name: STEPS[1].title })).toBeTruthy();
   });
 
   it("replays from the help section of the agent settings", async () => {

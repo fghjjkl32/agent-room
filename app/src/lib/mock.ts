@@ -5,6 +5,7 @@
 import type {
   ActivityRow,
   AgentSettings,
+  AgentSetup,
   AppError,
   DiscoveredRoomDto,
   EventName,
@@ -13,6 +14,7 @@ import type {
   NetHint,
   RoomDetail,
   RoomSummary,
+  SetupStatus,
   TaskRow,
   ThreadDetail,
   UnreachableRoom,
@@ -47,6 +49,9 @@ interface State {
   threads: Record<string, ThreadDetail[]>;
   settings: AgentSettings;
   tokenSaved: boolean;
+  /** 연결하기: which tools have the MCP registered, and whether the CLI is linked. */
+  connected: AgentSetup["id"][];
+  cliLinked: boolean;
   autostart: boolean;
   serveLines: string[];
   found: DiscoveredRoomDto[];
@@ -196,6 +201,8 @@ function fixture(): State {
       ],
     },
     tokenSaved: false,
+    connected: [],
+    cliLinked: false,
     autostart: false,
     serveLines: ["러너를 시작했습니다.", "로컬 MCP: http://127.0.0.1:7421/mcp"],
     found: [{ name: "모바일팀", addr: "192.168.0.23", port: 7420 }],
@@ -204,6 +211,38 @@ function fixture(): State {
     viewer: picked.viewer,
     seq: 0,
   };
+}
+
+const MOCK_BUNDLED_CLI = "/Users/me/Applications/Agent Room.app/Contents/MacOS/agent-room";
+
+function mockSetupStatus(): SetupStatus {
+  const agent = (id: AgentSetup["id"], label: string, path: string | null, runner: AgentSetup["runner"]): AgentSetup => ({
+    id,
+    label,
+    path,
+    mcp: state.connected.includes(id) ? "registered" : "missing",
+    runner,
+  });
+  return {
+    agents: [
+      agent("claude", "Claude Code", "/Users/me/.local/bin/claude", state.tokenSaved ? "ready" : "needs_login"),
+      agent("codex", "Codex", "/opt/homebrew/bin/codex", "ready"),
+      agent("gemini", "Gemini CLI", null, "not_supported"),
+    ],
+    tokenSaved: state.tokenSaved,
+    mcpUrl: "http://127.0.0.1:7421/mcp",
+    cliPath: state.cliLinked ? "/Users/me/.local/bin/agent-room" : MOCK_BUNDLED_CLI,
+    bundledCli: MOCK_BUNDLED_CLI,
+    cliLinked: state.cliLinked,
+    linkPath: "/Users/me/.local/bin/agent-room",
+  };
+}
+
+/** Mock only: what pasting the prompt into Claude Code would do (MCP registered, token saved). */
+export function simulateConnect(): void {
+  state.connected = ["claude"];
+  state.tokenSaved = true;
+  emit("setup-changed", null);
 }
 
 let state = fixture();
@@ -223,6 +262,11 @@ export function scenario(name: string): void {
     state.details = {};
     state.threads = {};
     state.found = [];
+  }
+  if (name === "connected") {
+    state.connected = ["claude"];
+    state.tokenSaved = true;
+    state.cliLinked = true;
   }
   if (name === "unreachable") state.unreachable = [{ roomId: "r-design", roomName: "디자인팀" }];
 }
@@ -547,6 +591,11 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
       if (!str(args, "token").trim()) fail("토큰을 붙여 넣어 주세요.");
       state.tokenSaved = true;
       return undefined;
+    case "setup_status":
+      return mockSetupStatus();
+    case "link_cli":
+      state.cliLinked = true;
+      return "/Users/me/.local/bin/agent-room";
     case "mcp_config_text":
       return "Claude Code:\n  claude mcp add --transport http agent-room http://127.0.0.1:7421/mcp --header \"Authorization: Bearer (모의 토큰)\"";
     case "app_status":

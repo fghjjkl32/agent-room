@@ -28,10 +28,11 @@ describe("slides and steps", () => {
     expect(SLIDES.length).toBeGreaterThanOrEqual(3);
     expect(SLIDES.length).toBeLessThanOrEqual(5);
     const titles = STEPS.map((s) => s.title);
-    expect(titles[0]).toBe("내 에이전트 설정");
+    // Connecting comes first: nothing works without it.
+    expect(titles[0]).toBe("AI 연결하기");
+    expect(STEPS[0].kind).toBe("connect");
+    expect(titles[1]).toBe("내 에이전트 설정");
     expect(titles.at(-1)).toBe("도움말");
-    // The token comes right after the agent settings: real work needs it first.
-    expect(titles.indexOf("Claude 실행 토큰")).toBe(1);
     for (const t of ["방 만들기와 참여", "작업 범위", "작업 요청 보내기", "받은 요청과 진행 상황", "AI 가 고친 코드 보기", "공동 작업 공간"]) {
       expect(titles).toContain(t);
     }

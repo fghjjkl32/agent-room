@@ -193,6 +193,26 @@ export interface DetectedCommand {
   path: string | null;
 }
 
+/** One AI tool in the 연결하기 card (crates/appcore/src/setup.rs). */
+export interface AgentSetup {
+  id: "claude" | "codex" | "gemini";
+  label: string;
+  path: string | null;
+  mcp: "registered" | "outdated" | "missing";
+  runner: "ready" | "needs_login" | "not_supported";
+}
+
+/** 연결하기 status. Never carries a token. */
+export interface SetupStatus {
+  agents: AgentSetup[];
+  tokenSaved: boolean;
+  mcpUrl: string;
+  cliPath: string | null;
+  bundledCli: string | null;
+  cliLinked: boolean;
+  linkPath: string;
+}
+
 export interface ClaudeTokenStatus {
   saved: boolean;
 }
@@ -351,6 +371,8 @@ export interface EventPayloads {
   "serve-line": string;
   "workspace-updated": WorkspaceUpdatedEvent;
   navigate: { route: string };
+  /** The Claude run token appeared or went away (saved outside the screen, e.g. by the CLI). */
+  "setup-changed": null;
 }
 
 export type EventName = keyof EventPayloads;

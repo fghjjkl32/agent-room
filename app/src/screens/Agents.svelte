@@ -3,6 +3,7 @@
   import Button from "../components/Button.svelte";
   import CapabilityEditor from "../components/CapabilityEditor.svelte";
   import ClaudeTokenBox from "../components/ClaudeTokenBox.svelte";
+  import ConnectCard from "../components/ConnectCard.svelte";
   import McpBox from "../components/McpBox.svelte";
   import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
@@ -269,9 +270,13 @@
   </form>
 {/if}
 
-<section aria-labelledby="token-title" data-tour="claude-token">
-  <h2 class="section-title" id="token-title">Claude 실행 토큰</h2>
-  <div class="group"><ClaudeTokenBox /></div>
+<section aria-labelledby="connect-title" data-tour="connect">
+  <h2 class="section-title" id="connect-title">AI 연결</h2>
+  <div class="group"><ConnectCard /></div>
+  <details class="manual-token">
+    <summary>Claude 실행 토큰을 직접 붙여 넣기</summary>
+    <div class="group"><ClaudeTokenBox /></div>
+  </details>
 </section>
 
 <section aria-labelledby="mcp-title" data-tour="mcp">
@@ -621,5 +626,17 @@
     font-size: 12px;
     line-height: 1.7;
     color: var(--text-secondary);
+  }
+  .manual-token {
+    margin-top: var(--space-2);
+  }
+  .manual-token summary {
+    cursor: pointer;
+    color: var(--text-secondary);
+    font-size: 14px;
+    padding: 4px 0;
+  }
+  .manual-token .group {
+    margin-top: var(--space-2);
   }
 </style>

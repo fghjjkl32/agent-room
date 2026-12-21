@@ -4,6 +4,7 @@
   // spotlight follows loading, scrolling and window resizes. Input outside the card is blocked.
   import { onMount, tick } from "svelte";
   import Button from "./Button.svelte";
+  import ConnectCard from "./ConnectCard.svelte";
   import { ipc } from "../lib/ipc";
   import { navigate, type Route } from "../lib/router";
   import { cardOrigin, isFirst, isLast, label, next, paddedWithin, prev, progress, STEPS, type Progress, type Rect, type StepScreen } from "../lib/onboarding";
@@ -33,6 +34,9 @@
   let card: HTMLDivElement | undefined = $state();
 
   const origin = $derived(cardOrigin(hole, { w: cardW, h: cardH }, win));
+  /** The 연결하기 step's live status: 다음 waits for it, 나중에 연결 skips it. */
+  let connected = $state(false);
+  const isConnect = $derived(current.kind === "connect");
   const body = $derived(missing && current.bodyNoTarget ? current.bodyNoTarget : current.body);
 
   let firstRoomId: string | null | undefined = undefined;
@@ -132,7 +136,9 @@
     }
   }
 
-  function forward(): void {
+  /** Next step; the 연결하기 step only moves on once connected, unless skipped (`later`). */
+  function forward(later = false): void {
+    if (isConnect && !connected && !later) return;
     const n = next(p);
     if (n) void show(n.index);
     else onclose();
@@ -204,6 +210,7 @@
   <div
     class="card"
     class:hidden={!settled}
+    class:wide={isConnect}
     role="dialog"
     aria-modal="true"
     aria-labelledby="tour-title"
@@ -223,11 +230,13 @@
     </div>
     <h2 id="tour-title">{current.title}</h2>
     <p id="tour-body">{body}</p>
+    {#if isConnect}<ConnectCard compact onstatus={(c) => (connected = c)} />{/if}
     <div class="buttons">
       {#if !isLast(p)}<Button variant="plain" onclick={onclose}>건너뛰기</Button>{/if}
       <span class="grow"></span>
       {#if !isFirst(p)}<Button onclick={back}>이전</Button>{/if}
-      <Button variant="primary" onclick={forward}>{isLast(p) ? "마치기" : "다음"}</Button>
+      {#if isConnect && !connected}<Button onclick={() => forward(true)}>나중에 연결</Button>{/if}
+      <Button variant="primary" disabled={isConnect && !connected} onclick={() => forward()}>{isLast(p) ? "마치기" : "다음"}</Button>
     </div>
   </div>
 </div>
@@ -275,6 +284,11 @@
     border: 1px solid var(--separator-strong);
     box-shadow: 0 16px 48px rgba(0, 0, 0, 0.3);
     color: var(--text);
+  }
+  .card.wide {
+    width: 600px;
+    max-height: calc(100vh - 24px);
+    overflow: auto;
   }
   .card:focus {
     outline: none;

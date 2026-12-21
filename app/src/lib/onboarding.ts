@@ -52,19 +52,22 @@ export type Step = {
   /** Shown instead of `body` when the target is not on screen (e.g. no room joined yet). */
   bodyNoTarget?: string;
   screen: StepScreen;
+  /** `"connect"`: the card holds the 연결하기 copy button and live status (centred, wider). */
+  kind?: "connect";
 };
 
 export const STEPS: readonly Step[] = [
   {
-    target: "nav-agents",
-    title: "내 에이전트 설정",
-    body: "이 PC 의 AI 가 방에서 어떤 일을 받을지 정하는 곳입니다. 에이전트를 추가하고 할 줄 아는 일과 작업 폴더를 적은 뒤 저장합니다.",
+    target: null,
+    kind: "connect",
+    title: "AI 연결하기",
+    body: "Agent Room 은 내가 쓰는 AI 도구로 일합니다. 연결 프롬프트를 복사해 지금 쓰는 AI 에게 붙여 넣으면, 그 AI 가 연결과 로그인을 대신 진행합니다.",
     screen: "agents",
   },
   {
-    target: "claude-token",
-    title: "Claude 실행 토큰",
-    body: "Claude 로 일하려면 먼저 등록해야 합니다. 터미널에서 claude setup-token 으로 만든 토큰을 붙여 넣고 저장합니다. 토큰이 없으면 기본 Claude 명령을 쓰는 할 줄 아는 일은 방에 등록되지 않습니다.",
+    target: "nav-agents",
+    title: "내 에이전트 설정",
+    body: "이 PC 의 AI 가 방에서 어떤 일을 받을지 정하는 곳입니다. 에이전트를 추가하고 할 줄 아는 일과 작업 폴더를 적은 뒤 저장합니다.",
     screen: "agents",
   },
   {
@@ -83,7 +86,7 @@ export const STEPS: readonly Step[] = [
   {
     target: "mcp",
     title: "작업 요청 보내기",
-    body: "요청은 내 AI 클라이언트(Claude Code 등)에서 보냅니다. 이 명령을 AI 클라이언트에 넣으면 그 AI 가 동료 에이전트에게 일을 맡기고 결과를 받습니다. 이 PC 전용 토큰이 들어 있으니 다른 사람에게 보내지 마세요.",
+    body: "연결한 AI 에게 \"디자인팀 에이전트에게 이 버그를 고쳐 달라고 요청해 줘\" 처럼 말하면, 그 AI 가 방에 요청을 보내고 결과를 받아 옵니다. 직접 연결할 때 쓰는 명령은 여기 있습니다.",
     screen: "agents",
   },
   {
