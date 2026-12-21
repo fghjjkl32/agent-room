@@ -43,21 +43,26 @@ export function repoRule(repo: LocalRepo): string {
 
 export type QuickPick = { rule: string; label: string; count: number };
 
+/**
+ * The owner of a remote (`github.com/team`, or `gitlab.com/group/sub` for nested groups): every
+ * segment but the repository name. `owner/*` matches exactly one more segment.
+ */
+function ownerOf(remote: string | null | undefined): string | null {
+  const parts = remote?.split("/");
+  return parts && parts.length >= 3 ? parts.slice(0, -1).join("/") : null;
+}
+
 /** One chip per development folder and per remote owner (`github.com/team/*`), with counts. */
 export function quickPicks(scan: RepoScan): QuickPick[] {
   const picks: QuickPick[] = scan.roots.map((root) => ({ rule: root, label: `${root} 전체`, count: allowedRepos([root], scan).length }));
-  const owners = new Map<string, number>();
+  const owners = new Set<string>();
   for (const r of scan.repos) {
-    if (!r.remote) continue;
-    const parts = r.remote.split("/");
-    if (parts.length < 3) continue;
-    const owner = `${parts[0]}/${parts[1]}/*`;
-    owners.set(owner, (owners.get(owner) ?? 0) + 1);
+    const owner = ownerOf(r.remote);
+    if (owner) owners.add(`${owner}/*`);
   }
-  for (const [rule, count] of [...owners].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
-    picks.push({ rule, label: `${rule.slice(0, -2)} 전체`, count });
-  }
-  return picks;
+  const counted = [...owners].map((rule) => ({ rule, label: `${rule.slice(0, -2)} 전체`, count: allowedRepos([rule], scan).length }));
+  counted.sort((a, b) => b.count - a.count || a.rule.localeCompare(b.rule));
+  return [...picks, ...counted];
 }
 
 /** Korean words people use for kinds of projects, and what they look like in repository names. */
@@ -98,15 +103,18 @@ function needles(word: string): string[] {
   return [word, ...(SYNONYMS[word] ?? [])];
 }
 
+/** Folder and remote name pieces, split on `-`, `_` and `.` too (`team-web` → team, web). */
 function nameParts(repo: LocalRepo): string[] {
   const own = repo.path.split("/").filter((p) => p && p !== "~");
   const remote = repo.remote ? repo.remote.split("/").slice(1) : [];
-  return [...own, ...remote].map((p) => p.toLowerCase());
+  return [...own, ...remote].flatMap((p) => [p, ...p.split(/[-_.]+/)]).map((p) => p.toLowerCase()).filter((p) => p.length > 0);
 }
 
+/** A word names a repository when a name piece starts with it (`front` in `frontend`), not
+ *  when it only appears inside one (`ui` in `build`). */
 function mentions(repo: LocalRepo, ws: string[]): boolean {
   const parts = nameParts(repo);
-  return ws.some((w) => needles(w).some((n) => parts.some((p) => p.includes(n))));
+  return ws.some((w) => needles(w).some((n) => parts.some((p) => p.startsWith(n))));
 }
 
 export type Suggestion = { rules: string[]; matched: LocalRepo[]; note: string };
@@ -133,19 +141,20 @@ export function suggestRules(sentence: string, scan: RepoScan): Suggestion {
   const rules: string[] = [];
   const byOwner = new Map<string, LocalRepo[]>();
   for (const r of scan.repos) {
-    const parts = r.remote?.split("/");
-    if (parts && parts.length >= 3) {
-      const k = `${parts[0]}/${parts[1]}`;
-      byOwner.set(k, [...(byOwner.get(k) ?? []), r]);
-    }
+    const owner = ownerOf(r.remote);
+    if (owner) byOwner.set(owner, [...(byOwner.get(owner) ?? []), r]);
   }
   const covered = new Set<LocalRepo>();
+  let wholeOwner = false;
   for (const [owner, repos] of byOwner) {
     if (repos.length > 1 && repos.every((r) => matched.includes(r))) {
       rules.push(`${owner}/*`);
       repos.forEach((r) => covered.add(r));
+      wholeOwner = true;
     }
   }
   for (const r of matched) if (!covered.has(r)) rules.push(repoRule(r));
-  return { rules, matched, note: `저장소 ${matched.length}개가 맞습니다. 확인한 뒤 추가해 주세요.` };
+  const note = `저장소 ${matched.length}개가 맞습니다. 확인한 뒤 추가해 주세요.` + (wholeOwner ? " `/*` 로 끝나는 규칙은 그 계정의 다른 저장소(나중에 만드는 것 포함)도 허용합니다." : "");
+  // Two clones of one remote give the same rule once.
+  return { rules: [...new Set(rules)], matched, note };
 }

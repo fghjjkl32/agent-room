@@ -22,7 +22,7 @@ describe("connect prompt", () => {
   const p = connectPrompt({ cliPath: APP_CLI, mcpUrl: "http://127.0.0.1:7421/mcp" });
 
   it("fills in this PC's values and quotes the path with spaces", () => {
-    expect(p).toContain(`- Agent Room 명령줄 도구: ${APP_CLI}`);
+    expect(p).toContain(`- Agent Room 명령줄 도구: '${APP_CLI}'`);
     expect(p).toContain("- 로컬 MCP 주소: http://127.0.0.1:7421/mcp");
     expect(p).toContain(`   '${APP_CLI}' setup --agent <도구>`);
     expect(p).toContain(`'${APP_CLI}' status --agent <도구>`);

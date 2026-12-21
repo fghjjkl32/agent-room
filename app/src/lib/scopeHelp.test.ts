@@ -75,4 +75,25 @@ describe("rules from a sentence", () => {
     expect(suggestRules("블록체인", scan)).toMatchObject({ rules: [], matched: [] });
     expect(suggestRules("회사 프로젝트", scan).note).toContain("낱말");
   });
+
+  it("owner rules fit nested groups, names match whole pieces, rules are unique", () => {
+    const nested: RepoScan = {
+      home: "/Users/me",
+      roots: ["~/development"],
+      truncated: false,
+      repos: [
+        { path: "~/development/alpha", remote: "gitlab.com/group/sub/alpha" },
+        { path: "~/development/beta", remote: "gitlab.com/group/sub/beta" },
+        { path: "~/development/build-tools", remote: "github.com/x/build-tools" },
+        { path: "~/development/web", remote: "github.com/x/web" },
+        { path: "~/development/web-copy", remote: "github.com/x/web" },
+      ],
+    };
+    const pick = quickPicks(nested).find((p) => p.rule === "gitlab.com/group/sub/*");
+    expect(pick?.count).toBe(2);
+    expect(suggestRules("alpha, beta", nested).rules).toEqual(["gitlab.com/group/sub/*"]);
+    expect(suggestRules("alpha, beta", nested).note).toContain("나중에 만드는 것");
+    expect(suggestRules("ui", nested).matched).toEqual([]);
+    expect(suggestRules("web", nested).rules).toEqual(["github.com/x/web"]);
+  });
 });

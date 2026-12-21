@@ -21,7 +21,7 @@ export function connectPrompt(s: { cliPath: string; mcpUrl: string }): string {
     "Agent Room 연결을 도와주세요. 아래 순서대로 진행하고, 끝나면 결과를 한국어로 짧게 알려 주세요.",
     "",
     "이 PC 의 값",
-    `- Agent Room 명령줄 도구: ${s.cliPath}`,
+    `- Agent Room 명령줄 도구: ${cli}`,
     `- 로컬 MCP 주소: ${s.mcpUrl}`,
     "",
     "1. 지금 당신이 어떤 AI 도구인지 확인합니다. Claude Code 이면 claude, Codex 이면 codex, Gemini CLI 이면 gemini 입니다.",
