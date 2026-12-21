@@ -68,8 +68,31 @@ enum Cmd {
         #[arg(long)]
         room: Option<String>,
     },
-    /// 러너가 실행하는 Claude 의 로그인 토큰(`claude setup-token` 으로 만든 것)을 표준 입력으로 받아 저장합니다.
-    ClaudeToken,
+    /// 러너가 실행하는 Claude 의 로그인 토큰(`claude setup-token` 으로 만든 것)을 표준 입력이나 클립보드에서 받아 저장합니다.
+    ClaudeToken {
+        /// 표준 입력 대신 클립보드(복사해 둔 글)에서 토큰을 찾습니다.
+        #[arg(long)]
+        from_clipboard: bool,
+    },
+    /// `claude setup-token` 을 실행해 브라우저로 로그인하고, 나온 토큰을 바로 저장합니다.
+    ClaudeLogin {
+        /// 터미널이 없어도(Claude Code 안에서도) 새 터미널 창을 열지 않고 여기서 실행합니다.
+        #[arg(long)]
+        here: bool,
+    },
+    /// 처음 설정: Claude Code 에 로컬 MCP 를 등록하고, Claude 실행 토큰이 없으면 로그인 창을 엽니다.
+    Setup {
+        #[arg(long, default_value_t = DEFAULT_MCP_PORT)]
+        mcp_port: u16,
+        /// MCP 만 등록하고 로그인은 건너뜁니다.
+        #[arg(long)]
+        no_login: bool,
+    },
+    /// 설정 상태(Claude 실행 토큰, Claude Code MCP 등록)를 보여 줍니다.
+    Status {
+        #[arg(long, default_value_t = DEFAULT_MCP_PORT)]
+        mcp_port: u16,
+    },
     /// Claude Code / Codex 에 로컬 MCP 를 연결하는 방법을 보여 줍니다.
     McpConfig {
         #[arg(long, default_value_t = DEFAULT_MCP_PORT)]
@@ -93,7 +116,10 @@ async fn main() {
         Cmd::Join { invite, name, allow_loopback } => run_join(&home, &invite, &name, allow_loopback).await,
         Cmd::Log { task_id, room } => run_log(&home, &task_id, room.as_deref()).await,
         Cmd::Tasks { room } => run_tasks(&home, room.as_deref()).await,
-        Cmd::ClaudeToken => read_claude_token(&home),
+        Cmd::ClaudeToken { from_clipboard } => read_claude_token(&home, from_clipboard),
+        Cmd::ClaudeLogin { here } => run_claude_login(&home, here),
+        Cmd::Setup { mcp_port, no_login } => run_setup(&home, mcp_port, no_login),
+        Cmd::Status { mcp_port } => cli::setup::setup_state(&home, &cli::user_home(), mcp_port).map(|s| print!("{}", cli::setup::setup_state_text(&s))),
         Cmd::McpConfig { mcp_port } => mcp::load_or_create_mcp_token(&home).map(|t| print!("{}", mcp_config_text(mcp_port, &t))).map_err(Into::into),
     };
     if let Err(e) = res {
@@ -102,13 +128,72 @@ async fn main() {
     }
 }
 
-/// Reads one token line from stdin into `<home>/claude-token` (mode 0600).
-fn read_claude_token(home: &Path) -> Result<()> {
-    eprintln!("`claude setup-token` 으로 만든 토큰을 붙여 넣고 Enter 를 눌러 주세요:");
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).context("토큰을 읽지 못했습니다")?;
-    let path = cli::save_claude_token(home, line.trim())?;
-    println!("저장했습니다: {} (다음 `agent-room serve` 부터 Claude 작업에 씁니다)", path.display());
+/// Saves the Claude run token from the clipboard, a pipe (any text containing the token, such as
+/// `claude setup-token` output) or one typed line. The token is never printed.
+fn read_claude_token(home: &Path, from_clipboard: bool) -> Result<()> {
+    use std::io::{IsTerminal, Read};
+    let text = if from_clipboard {
+        let out = std::process::Command::new("/usr/bin/pbpaste").stdin(std::process::Stdio::null()).output().context("클립보드를 읽지 못했습니다")?;
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    } else if std::io::stdin().is_terminal() {
+        eprintln!("`claude setup-token` 으로 만든 토큰을 붙여 넣고 Enter 를 눌러 주세요:");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).context("토큰을 읽지 못했습니다")?;
+        line
+    } else {
+        let mut all = String::new();
+        std::io::stdin().read_to_string(&mut all).context("토큰을 읽지 못했습니다")?;
+        all
+    };
+    let Some(token) = cli::setup::parse_pasted_token(&text) else {
+        anyhow::bail!(if from_clipboard { "클립보드에서 토큰을 찾지 못했습니다. `claude setup-token` 이 보여 준 토큰(sk-ant- 로 시작)을 복사한 뒤 다시 실행해 주세요." } else { "토큰을 찾지 못했습니다. `claude setup-token` 이 보여 준 토큰(sk-ant- 로 시작)을 붙여 넣어 주세요." });
+    };
+    let path = cli::save_claude_token(home, &token)?;
+    println!("Claude 실행 토큰을 저장했습니다: {} (토큰 값은 보여 주지 않습니다)", path.display());
+    Ok(())
+}
+
+/// The `claude` command, or a Korean error.
+fn find_claude() -> Result<PathBuf> {
+    runner::resolve_ai_command("claude").context("claude 명령을 찾지 못했습니다. Claude Code 를 먼저 설치해 주세요 (https://claude.com/claude-code)")
+}
+
+/// `claude-login`: here when this is a terminal (or `--here`), else in a new Terminal window.
+fn run_claude_login(home: &Path, here: bool) -> Result<()> {
+    use std::io::IsTerminal;
+    if !here && !std::io::stdin().is_terminal() {
+        let me = std::env::current_exe().context("agent-room 의 위치를 찾지 못했습니다")?;
+        cli::setup::open_login_terminal(&me, home)?;
+        println!("새 터미널 창을 열었습니다. 그 창과 브라우저에서 Claude 로그인을 끝내면 토큰이 자동으로 저장됩니다. 확인은 `agent-room status` 로 할 수 있습니다.");
+        return Ok(());
+    }
+    let claude = find_claude()?;
+    println!("브라우저에서 Claude 로그인을 진행합니다. 로그인이 끝나면 토큰을 자동으로 저장합니다.");
+    let path = cli::setup::claude_login(&claude, home)?;
+    println!("Claude 실행 토큰을 저장했습니다: {} (토큰 값은 보여 주지 않습니다)", path.display());
+    Ok(())
+}
+
+/// `setup`: registers the MCP in Claude Code, then logs in for the run token when it is missing.
+fn run_setup(home: &Path, mcp_port: u16, no_login: bool) -> Result<()> {
+    use cli::setup::{claude_config_path, claude_mcp_registration, mcp_url, register_claude_mcp, McpRegistration};
+    let claude = find_claude()?;
+    let token = mcp::load_or_create_mcp_token(home).context("로컬 MCP 토큰을 만들지 못했습니다")?;
+    let url = mcp_url(mcp_port);
+    if claude_mcp_registration(&claude_config_path(&cli::user_home()), &url, &token) == McpRegistration::Registered {
+        println!("1. Claude Code MCP: 이미 등록되어 있습니다 ({url}).");
+    } else {
+        register_claude_mcp(&claude, &url, &token)?;
+        println!("1. Claude Code MCP: 등록했습니다 ({url}, 모든 폴더). 열려 있는 Claude Code 는 다시 시작해야 agent-room 도구가 보입니다.");
+    }
+    if cli::claude_token_saved(home) {
+        println!("2. Claude 실행 토큰: 이미 저장되어 있습니다.");
+    } else if no_login {
+        println!("2. Claude 실행 토큰: 아직 없습니다. `agent-room claude-login` 으로 만들 수 있습니다.");
+    } else {
+        print!("2. ");
+        run_claude_login(home, false)?;
+    }
     Ok(())
 }
 

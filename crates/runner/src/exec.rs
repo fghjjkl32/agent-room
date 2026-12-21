@@ -429,7 +429,7 @@ pub fn resolve_ai_command(name: &str) -> Option<PathBuf> {
 pub const CLAUDE_TOKEN_FILE: &str = "claude-token";
 
 /// Korean instructions shown when no Claude login is available for runs.
-pub const MISSING_CLAUDE_LOGIN: &str = "AI 실행용 Claude 로그인 토큰이 없어 Claude 작업을 받지 않습니다. 개인 정보 보호를 위해 러너가 실행하는 Claude 는 내 키체인 로그인을 쓰지 않습니다. 터미널에서 `claude setup-token` 으로 토큰을 만든 뒤 `agent-room claude-token` 을 실행해 붙여 넣어 주세요.";
+pub const MISSING_CLAUDE_LOGIN: &str = "AI 실행용 Claude 로그인 토큰이 없어 Claude 작업을 받지 않습니다. 개인 정보 보호를 위해 러너가 실행하는 Claude 는 내 키체인 로그인을 쓰지 않습니다. 터미널에서 `agent-room claude-login` 을 실행해 브라우저로 로그인하면 토큰이 저장됩니다. 앱에서는 `내 에이전트 설정 → 처음 설정` 에서 진행할 수 있습니다.";
 
 /// The login environment for an agent's AI: `Ok(Some(..))` sets `CLAUDE_CODE_OAUTH_TOKEN` from
 /// `<home>/claude-token`; `Ok(None)` when nothing is needed (not Claude, a login already in the

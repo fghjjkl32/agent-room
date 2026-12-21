@@ -73,8 +73,8 @@ AI 에게 넘기는 지시문에는 "PC 주인의 개인 정보(1장의 목록)�
 
 내 Claude 로그인(키체인의 `Claude Code-credentials` 항목)에는 claude.ai 커넥터(Slack, Gmail 등)에 접근할 수 있는 토큰과 내가 연결한 MCP 서버의 토큰이 함께 들어 있습니다. 그래서 러너가 실행하는 Claude 는 이 로그인을 쓰지 않습니다. 대신 PC 주인이 한 번 만들어 둔 **추론 전용 토큰**을 씁니다.
 
-1. 터미널에서 `claude setup-token` 을 실행해 토큰을 만듭니다. 이 토큰은 1년 동안 쓸 수 있고, 모델 호출만 할 수 있습니다. claude.ai 커넥터는 이 토큰으로 불러올 수 없습니다.
-2. `agent-room claude-token` 을 실행하고 토큰을 붙여 넣습니다. 토큰은 Agent Room 저장 폴더의 `claude-token` 파일(권한 0600)에 저장됩니다. AI 는 이 파일을 읽을 수 없습니다.
+1. 터미널에서 `agent-room claude-login` 을 실행합니다. 이 명령은 `claude setup-token` 을 실행하고, 브라우저 로그인이 끝나면 화면에 나온 토큰을 바로 저장합니다. 이 토큰은 1년 동안 쓸 수 있고, 모델 호출만 할 수 있습니다. claude.ai 커넥터는 이 토큰으로 불러올 수 없습니다. 토큰을 찾기 위해 터미널 출력을 잠깐 기록하는 파일은 시스템 임시 폴더 안의 내 전용 폴더(권한 0700)에 만들고, 토큰을 찾은 즉시 지웁니다.
+2. 토큰은 Agent Room 저장 폴더의 `claude-token` 파일(권한 0600)에 저장됩니다. AI 는 이 파일을 읽을 수 없습니다. 직접 만든 토큰은 `agent-room claude-token`(붙여 넣기)이나 `agent-room claude-token --from-clipboard`(복사해 둔 글에서 찾기)로 저장할 수도 있습니다. 어느 방법이든 토큰 값을 화면에 다시 보여 주지 않습니다.
 3. 러너는 Claude 를 실행할 때 이 토큰을 환경 변수 `CLAUDE_CODE_OAUTH_TOKEN` 으로 넘깁니다. Claude 가 실행하는 Bash 명령에는 이 값이 보이지 않는 것을 확인했습니다.
 
 토큰이 없으면 `serve` 는 그 이유를 표시하고, 기본 Claude 명령을 쓰는 에이전트의 "할 줄 아는 일"을 방에 등록하지 않습니다. 러너를 실행한 환경에 `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` 중 하나가 이미 있으면 그 값을 씁니다. 격리 안에서는 `~/.claude`, `~/.claude.json`, 키체인을 모두 읽을 수 없으므로, 내 로그인이 AI 에게 넘어가지 않습니다.

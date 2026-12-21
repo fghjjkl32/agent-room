@@ -27,6 +27,7 @@ mod claude_token;
 mod hosting;
 mod join;
 mod query;
+pub mod setup;
 
 pub use claude_token::{claude_token_saved, save_claude_token};
 pub use hosting::{host_bind_ip, parse_autonomy, parse_rule, reopen_notice, rule_text, start_room};

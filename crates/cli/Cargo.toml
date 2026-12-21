@@ -21,6 +21,7 @@ mcp = { version = "0.1.0", path = "../mcp" }
 member = { version = "0.1.0", path = "../member" }
 proto = { version = "0.1.0", path = "../proto" }
 runner = { version = "0.1.0", path = "../runner" }
+serde_json.workspace = true
 tokio = { version = "1.54.2", features = ["full"] }
 
 [dev-dependencies]
@@ -28,6 +29,5 @@ axum = "0.8.9"
 http = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
 rmcp = { version = "3.16.0", features = ["client", "transport-streamable-http-client-reqwest"] }
-serde_json.workspace = true
 appcore = { version = "0.1.0", path = "../appcore" }
 tempfile = "3.27.0"
