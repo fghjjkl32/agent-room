@@ -23,7 +23,7 @@ describe("RuleHelper", () => {
 
   it("picks repositories from a checklist", async () => {
     const { added, removed } = setup(["github.com/team/web"]);
-    await fireEvent.click(await screen.findByRole("button", { name: "이 PC 저장소에서 고르기 (6개)" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "이 PC의 저장소에서 고르기 (6개)" }));
     const notes = screen.getByRole("checkbox", { name: /~\/work\/notes/ });
     await fireEvent.click(notes);
     expect(added).toEqual(["~/work/notes"]);
@@ -33,7 +33,7 @@ describe("RuleHelper", () => {
 
   it("suggests rules from a sentence and adds them only when asked", async () => {
     const { added } = setup();
-    expect(await screen.findByText("비워 두면 이 PC 저장소 6개 모두 허용됩니다")).toBeTruthy();
+    expect(await screen.findByText("비워 두면 이 PC의 저장소 6개가 모두 허용됩니다")).toBeTruthy();
     await fireEvent.input(screen.getByLabelText("말로 적기"), { target: { value: "팀 저장소 전부, 게임은 빼고" } });
     await fireEvent.click(screen.getByRole("button", { name: "규칙 제안 받기" }));
     expect(added).toEqual([]);

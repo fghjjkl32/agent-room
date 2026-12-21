@@ -157,7 +157,7 @@ describe("Workspace", () => {
     const post = vi.spyOn(ipc, "workspacePost").mockResolvedValue(undefined);
     await show("waiting_answer", "participant");
     const chat = screen.getByRole("region", { name: "공동 대화" });
-    const question = within(chat).getByText("#3B5BDB와 #4C6EF5 중 무엇인가요?");
+    const question = within(chat).getByText("브랜드 색이 #3B5BDB와 #4C6EF5 두 가지인데, 어느 쪽으로 할까요?");
     const form = within(chat).getByRole("form", { name: "AI 질문에 답하기" });
     // The box sits right under the question.
     expect(question.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -241,11 +241,11 @@ describe("Workspace", () => {
 });
 
 describe("Workspace patch retry", () => {
-  it("offers 다시 불러오기 when the patch fails, and refetches it", async () => {
+  it("offers 다시 시도 when the patch fails, and refetches it", async () => {
     const patch = vi.spyOn(ipc, "workspacePatch").mockRejectedValueOnce({ code: "error", message: "결과물을 찾지 못했습니다." });
     await show("running", "owner");
     await fireEvent.click(screen.getByRole("tab", { name: /변경 내용/ }));
-    await fireEvent.click(await screen.findByRole("button", { name: "다시 불러오기" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "다시 시도" }));
     await screen.findByRole("region", { name: "diff" });
     expect(patch).toHaveBeenCalledTimes(2);
   });

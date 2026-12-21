@@ -127,7 +127,7 @@ describe("mock workspace", () => {
     window.history.replaceState(null, "", "/?ws=waiting_answer");
     reset();
     const { view } = await ipc.workspaceDetail("r-web", "w-payment");
-    expect(view.conversation.find((m) => m.id === view.openQuestionId)?.body).toBe("#3B5BDB와 #4C6EF5 중 무엇인가요?");
+    expect(view.conversation.find((m) => m.id === view.openQuestionId)?.body).toBe("브랜드 색이 #3B5BDB와 #4C6EF5 두 가지인데, 어느 쪽으로 할까요?");
     window.history.replaceState(null, "", "/?ws=finished");
     reset();
     expect((await ipc.workspaceDetail("r-web", "w-payment")).view.prUrl).toMatch(/^https:\/\//);

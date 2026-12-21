@@ -76,7 +76,7 @@
     {#if copied === "failed"}
       <p class="note error" role="alert">복사하지 못했습니다. 코드를 직접 선택해 복사해 주세요.</p>
     {/if}
-    <p class="note">코드를 받은 사람이 참여를 요청하면 알림이 옵니다. 방 화면에서 승인하거나 거절할 수 있고, 새 초대 코드도 만들 수 있습니다.</p>
+    <p class="note">코드를 받은 사람이 참여를 요청하면 알림이 옵니다. 방 화면에서 요청을 승인하거나 거절할 수 있고, 새 초대 코드도 만들 수 있습니다.</p>
   </section>
 
   <div class="actions">
@@ -106,7 +106,7 @@
             </label>
           {/each}
         </div>
-        <p class="hint">A: PR까지, B: 머지까지, C: 배포까지. 지금 버전은 A 단계만 실행합니다.</p>
+        <p class="hint">A는 PR까지, B는 머지까지, C는 배포까지입니다. 지금 버전은 A 단계만 실행합니다.</p>
       </fieldset>
 
       <fieldset class="block">
@@ -121,7 +121,7 @@
         </ul>
         <div><Button variant="plain" icon="plus" onclick={() => (rules = [...rules, ""])}>규칙 추가</Button></div>
         <RuleHelper {rules} onadd={(r) => (rules = [...rules.filter((x) => x.trim().length > 0), r])} onremove={(r) => (rules = rules.filter((x) => x.trim() !== r).length > 0 ? rules.filter((x) => x.trim() !== r) : [""])} />
-        <p class="hint">에이전트가 일할 수 있는 폴더(~/… 또는 /…)나 저장소(github.com/owner/repo, * 는 한 단계)를 적습니다. 방 화면에서 나중에 바꿀 수 있습니다.</p>
+        <p class="hint">에이전트가 일할 수 있는 폴더나 저장소를 적습니다. 폴더는 ~/… 또는 /…, 저장소는 github.com/owner/repo 형식이고 *는 한 단계를 뜻합니다. 나중에 방 화면에서 바꿀 수 있습니다.</p>
       </fieldset>
     </div>
 

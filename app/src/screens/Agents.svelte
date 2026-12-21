@@ -214,7 +214,7 @@
               <CapabilityEditor id="cap-{i}-{j}" bind:cap={agent.capabilities[j]} errors={capErrors(i, j)} onremove={() => agent.capabilities.splice(j, 1)} />
             </div>
           {:else}
-            <div class="row muted">할 줄 아는 일이 없습니다. 추가해야 방에서 요청을 받을 수 있습니다.</div>
+            <div class="row muted">할 줄 아는 일이 없습니다. 하나 이상 추가해야 방에서 요청을 받습니다.</div>
           {/each}
         </div>
         <div class="under"><Button variant="plain" icon="plus" onclick={() => agent.capabilities.push(newCapability())}>할 줄 아는 일 추가</Button></div>
@@ -243,7 +243,7 @@
         </div>
         <RuleHelper rules={settings.allow} onadd={(r) => (settings!.allow = [...settings!.allow.filter((x) => x.trim().length > 0), r])} onremove={(r) => (settings!.allow = settings!.allow.filter((x) => x.trim() !== r).length > 0 ? settings!.allow.filter((x) => x.trim() !== r) : [""])} />
       </div>
-      <p class="foot">작업 폴더는 이 목록의 폴더(~/… 또는 /…) 아래에 있거나, 원격 저장소 주소가 목록의 저장소(github.com/owner/repo, * 는 한 단계)와 맞아야 합니다. 맞지 않는 할 줄 아는 일은 꺼지고 방에 등록되지 않습니다. 비워 두면 작업 폴더만 쓰고 추가 제한은 두지 않습니다.</p>
+      <p class="foot">작업 폴더는 목록에 있는 폴더 아래에 있거나, 원격 저장소 주소가 목록에 있는 저장소와 맞아야 합니다. 폴더는 ~/… 또는 /…, 저장소는 github.com/owner/repo 형식이고 *는 한 단계를 뜻합니다. 맞지 않는 할 줄 아는 일은 꺼지고 방에 등록되지 않습니다. 비워 두면 작업 폴더만 쓰고 추가 제한은 두지 않습니다.</p>
     </section>
 
     <div class="savebar">
@@ -292,7 +292,7 @@
     <div class="row">
       <label class="toggle-label" for="autostart">
         <span>로그인 시 자동 실행</span>
-        <span class="hint">맥에 로그인하면 Agent Room이 메뉴 막대에서 바로 시작합니다.</span>
+        <span class="hint">맥에 로그인하면 Agent Room이 메뉴 막대에서 자동으로 시작합니다.</span>
       </label>
       <input id="autostart" class="switch" type="checkbox" role="switch" checked={status?.autostart ?? false} disabled={status === null} onchange={(e) => void toggleAutostart(e.currentTarget.checked)} />
     </div>
@@ -319,7 +319,7 @@
     </div>
   </div>
   <!-- The tour moves between screens, which would drop unsaved settings. -->
-  {#if dirty}<p class="foot">저장하지 않은 설정이 있습니다. 설정을 먼저 저장해야 다시 볼 수 있습니다.</p>{/if}
+  {#if dirty}<p class="foot">저장하지 않은 설정이 있습니다. 소개와 튜토리얼은 설정을 저장한 뒤에 다시 볼 수 있습니다.</p>{/if}
 </section>
 
 <section aria-labelledby="safety-title">
@@ -327,7 +327,7 @@
   <div class="group">
     <div class="row note-row">
       <span class="note-key">개인 정보</span>
-      <p>메신저 대화, 메일, 브라우저 데이터, 키체인, 사진, 개인 문서, 연락처·캘린더 같은 PC 주인의 개인 정보는 어떤 요청으로도 이 PC 밖으로 나가지 않습니다. 러너가 실행하는 AI는 운영체제 격리 안에서 돌아 이 위치를 읽을 수 없습니다.</p>
+      <p>메신저 대화, 메일, 브라우저 데이터, 키체인, 사진, 개인 문서, 연락처·캘린더 같은 PC 주인의 개인 정보는 어떤 요청으로도 이 PC 밖으로 나가지 않습니다. 러너가 실행하는 AI는 운영체제가 격리한 환경에서 돌아가므로 이 위치를 읽을 수 없습니다.</p>
     </div>
     <div class="row note-row">
       <span class="note-key">비밀 값</span>
@@ -335,7 +335,7 @@
     </div>
     <div class="row note-row">
       <span class="note-key">브랜치 보호</span>
-      <p>A 단계는 PR 까지만 만듭니다. 저장소 기본 브랜치에 보호 규칙을 걸어 두세요.</p>
+      <p>A 단계에서는 PR까지만 만듭니다. 저장소 기본 브랜치에 보호 규칙을 걸어 두세요.</p>
     </div>
   </div>
   {#if settings && settings.privacy.trim()}

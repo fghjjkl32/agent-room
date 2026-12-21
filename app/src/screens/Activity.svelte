@@ -22,7 +22,7 @@
     { value: "sent", label: "보낸 작업" },
     { value: "received", label: "받은 작업" },
   ] as const;
-  const stateLabel: Record<TaskState, string> = { queued: "대기 중", claimed: "진행 중", done: "완료", failed: "실패", paused: "멈춤" };
+  const stateLabel: Record<TaskState, string> = { queued: "대기 중", claimed: "작업 중", done: "완료", failed: "실패", paused: "멈춤" };
   const states: TaskState[] = ["queued", "claimed", "paused", "done", "failed"];
 
   const rows = $derived.by(() =>

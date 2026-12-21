@@ -84,10 +84,10 @@
   </div>
 
   <div class="main">
-    <p class="lead">지금 쓰는 AI(Claude Code, Codex, Gemini CLI)에게 붙여 넣어 주세요. 그 AI가 연결을 마치면 위 표시가 바뀝니다.</p>
+    <p class="lead">Claude Code, Codex, Gemini CLI 중 지금 쓰는 AI에게 붙여 넣어 주세요. 연결이 끝나면 위 표시가 바뀝니다.</p>
     <div class="copy-row">
       <Button variant="primary" icon={copied === "prompt" ? "check" : "copy"} disabled={!prompt} onclick={() => void copy(prompt, "prompt")}>
-        {copied === "prompt" ? "복사했습니다. AI에게 붙여 넣어 주세요" : "연결 프롬프트 복사"}
+        {copied === "prompt" ? "복사했습니다" : "연결 프롬프트 복사"}
       </Button>
       <button class="link" type="button" aria-expanded={showPrompt} onclick={() => (showPrompt = !showPrompt)}>{showPrompt ? "내용 닫기" : "복사되는 내용 보기"}</button>
     </div>
@@ -124,7 +124,7 @@
   </div>
   {#if showTerminal && oneLiner}
     <div class="terminal">
-      <p>터미널(응용 프로그램 → 유틸리티 → 터미널)에 붙여 넣고 Enter를 누릅니다. 설치된 AI 도구를 모두 연결하고, 필요한 로그인은 브라우저로 진행합니다.</p>
+      <p>터미널에 붙여 넣고 Enter를 누릅니다. 터미널은 응용 프로그램 → 유틸리티 폴더에 있습니다. 이 명령이 설치된 AI 도구를 모두 연결합니다. 로그인이 필요하면 브라우저가 열립니다.</p>
       <div class="line">
         <code>{oneLiner}</code>
         <Button icon={copied === "terminal" ? "check" : "copy"} onclick={() => void copy(oneLiner, "terminal")}>{copied === "terminal" ? "복사했습니다" : "복사"}</Button>

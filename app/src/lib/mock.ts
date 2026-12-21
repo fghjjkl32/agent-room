@@ -118,7 +118,7 @@ function fixture(): State {
   const design: RoomSummary = { roomId: "r-design", name: "디자인팀", isHost: false, connected: "online", memberCount: 2, pendingCount: 0 };
   const agents = [
     { id: "a-web", name: "web-claude", memberName: "방장", runtime: "claude", status: "online" as const, capabilities: [{ name: "웹 프론트 수정", kind: "code" as const, repo: "github.com/team/web" }] },
-    { id: "a-design", name: "design-claude", memberName: "김디자인", runtime: "claude", status: "busy" as const, capabilities: [{ name: "아이콘 다듬기", kind: "lending" as const, repo: null }] },
+    { id: "a-design", name: "design-claude", memberName: "김수아", runtime: "claude", status: "busy" as const, capabilities: [{ name: "아이콘 다듬기", kind: "lending" as const, repo: null }] },
   ];
   const done = task("t-done", "done", "로그인 화면 버튼 색 바꾸기", min(10));
   const paused = task("t-paused", "paused", "결제 모듈 리팩터링", min(20), true);
@@ -133,13 +133,13 @@ function fixture(): State {
         scopeRules: ["~/work/web 아래"],
         members: [
           { id: "m-host", name: "방장", status: "approved", online: true },
-          { id: "m-kim", name: "김디자인", status: "approved", online: true },
-          { id: "m-lee", name: "이개발", status: "pending", online: false },
+          { id: "m-kim", name: "김수아", status: "approved", online: true },
+          { id: "m-lee", name: "이도윤", status: "pending", online: false },
         ],
         agents,
-        pending: [{ memberId: "m-lee", name: "이개발" }],
+        pending: [{ memberId: "m-lee", name: "이도윤" }],
       },
-      "r-design": { summary: design, roomMax: "A", scopeRules: [], members: [{ id: "m-kim", name: "김디자인", status: "approved", online: true }], agents: [agents[1]], pending: [] },
+      "r-design": { summary: design, roomMax: "A", scopeRules: [], members: [{ id: "m-kim", name: "김수아", status: "approved", online: true }], agents: [agents[1]], pending: [] },
     },
     threads: {
       "r-web": [
@@ -430,7 +430,7 @@ function workspaceCommand(cmd: string, args: Record<string, unknown>): unknown {
       return undefined;
     }
     case "workspace_resume": {
-      if (!mine.isOwner) fail("작업 공간 주인만 할 수 있습니다.");
+      if (!mine.isOwner) fail("공동 작업 공간 주인만 할 수 있습니다.");
       if (!w.current || !w.paused) fail("멈춘 작업이 없어 이어 갈 수 없습니다.");
       w.paused = false;
       touch(roomId, w);
@@ -557,7 +557,7 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
     case "resume_thread": {
       const r = hostRoom(str(args, "roomId"));
       const t = findThread(r.summary.roomId, str(args, "taskId"));
-      if (!t.paused) fail("대화 상한에 닿아 멈춘 작업만 이어갈 수 있습니다.");
+      if (!t.paused) fail("대화 상한에 닿아 멈춘 작업만 이어 갈 수 있습니다.");
       t.paused = false;
       t.task.state = "claimed";
       return undefined;

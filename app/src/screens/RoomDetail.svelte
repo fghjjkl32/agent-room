@@ -34,7 +34,7 @@
   let copied: "idle" | "done" | "failed" = $state("idle");
 
   const connectedLabel = { online: "연결됨", offline: "연결 끊김", connecting: "연결 중" } as const;
-  const stateLabel = { queued: "대기 중", claimed: "처리 중", done: "완료", failed: "실패", paused: "멈춤" } as const;
+  const stateLabel = { queued: "대기 중", claimed: "작업 중", done: "완료", failed: "실패", paused: "멈춤" } as const;
   const autonomyLabel = { A: "A  PR까지", B: "B  머지까지", C: "C  배포까지" } as const;
 
   async function loadDetail(): Promise<void> {
@@ -170,7 +170,7 @@
       </div>
       <div class="row">
         <dt>멤버</dt>
-        <dd>{detail.summary.memberCount}명, 지금 접속 {onlineMembers}명</dd>
+        <dd>{detail.summary.memberCount}명, 접속 중 {onlineMembers}명</dd>
       </div>
       <div class="row">
         <dt>최대 자율 단계</dt>

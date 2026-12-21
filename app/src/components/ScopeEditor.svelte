@@ -62,7 +62,7 @@
     </ul>
     <div><Button variant="plain" icon="plus" onclick={() => (draft = [...draft, ""])}>규칙 추가</Button></div>
     <RuleHelper rules={draft} onadd={(r) => (draft = [...draft.filter((x) => x.trim().length > 0), r])} onremove={(r) => (draft = draft.filter((x) => x.trim() !== r).length > 0 ? draft.filter((x) => x.trim() !== r) : [""])} />
-    <p class="hint">폴더(~/… 또는 /…)는 그 아래 모든 폴더를, 저장소(github.com/owner/repo)는 원격 주소가 맞는 저장소를 허용합니다. * 는 이름 하나를 대신합니다. 비워 두면 제한이 없습니다.</p>
+    <p class="hint">폴더(~/… 또는 /…)는 그 아래 모든 폴더를, 저장소(github.com/owner/repo)는 원격 주소가 맞는 저장소를 허용합니다. *는 이름 하나를 대신합니다. 비워 두면 제한이 없습니다.</p>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
       <Button variant="primary" disabled={saving} onclick={() => void save()}>{saving ? "저장하는 중…" : "저장"}</Button>

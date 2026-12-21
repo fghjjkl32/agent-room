@@ -50,7 +50,7 @@
     {/if}
   </div>
   <p class="guide">
-    터미널에서 <code>claude setup-token</code>을 실행하면 나오는 토큰을 붙여 넣어 주세요. 러너가 실행하는 Claude는 내 로그인(claude.ai 커넥터, MCP 토큰 포함) 대신 이 토큰만 씁니다. 토큰이 없으면 기본 Claude 명령을 쓰는 할 줄 아는 일은 방에 등록하지 않습니다.
+    터미널에서 <code>claude setup-token</code>을 실행하면 나오는 토큰을 붙여 넣어 주세요. 러너가 실행하는 Claude는 내 로그인 대신 이 토큰만 씁니다. 내 로그인에 딸린 claude.ai 커넥터와 MCP 토큰도 쓰지 않습니다. 토큰이 없으면 기본 Claude 명령을 쓰는 할 줄 아는 일은 방에 등록되지 않습니다.
   </p>
   <form class="entry" onsubmit={save} novalidate>
     <label class="visually-hidden" for="claude-token">Claude 실행 토큰</label>

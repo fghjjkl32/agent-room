@@ -154,7 +154,7 @@ export function suggestRules(sentence: string, scan: RepoScan): Suggestion {
     }
   }
   for (const r of matched) if (!covered.has(r)) rules.push(repoRule(r));
-  const note = `저장소 ${matched.length}개가 맞습니다. 확인한 뒤 추가해 주세요.` + (wholeOwner ? " `/*`로 끝나는 규칙은 그 계정의 다른 저장소(나중에 만드는 것 포함)도 허용합니다." : "");
+  const note = `저장소 ${matched.length}개가 맞습니다. 확인한 뒤 추가해 주세요.` + (wholeOwner ? " `/*`로 끝나는 규칙은 그 계정의 다른 저장소도 허용합니다. 나중에 만드는 저장소도 포함됩니다." : "");
   // Two clones of one remote give the same rule once.
   return { rules: [...new Set(rules)], matched, note };
 }

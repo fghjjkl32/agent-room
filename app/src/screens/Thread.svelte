@@ -106,7 +106,7 @@
 
   const tabs = $derived.by((): { id: Tab; label: string; count: number | null }[] => [
     { id: "talk", label: "대화", count: detail?.messages.length ?? null },
-    { id: "log", label: "작업 내역", count: detail?.steps.length ?? null },
+    { id: "log", label: "작업 기록", count: detail?.steps.length ?? null },
     { id: "changes", label: "변경 내용", count: parsedChanges?.fileCount ?? null },
     { id: "result", label: "결과", count: null },
   ]);
@@ -155,7 +155,7 @@
   {#if loadError}
     <p class="refresh-err" role="alert">
       <span>최신 내용을 불러오지 못했습니다. 아래는 마지막으로 받은 내용입니다. ({loadError})</span>
-      <Button variant="plain" onclick={() => void load()}>다시 불러오기</Button>
+      <Button variant="plain" onclick={() => void load()}>다시 시도</Button>
     </p>
   {/if}
 
@@ -180,17 +180,17 @@
     <div class="banner warn" role="status">
       <span class="b-icon"><ThreadIcon name="pause" /></span>
       <div class="b-text">
-        <strong>대화가 상한에 닿아 멈췄습니다.</strong>
+        <strong>대화 상한에 닿아 멈췄습니다.</strong>
         {#if room?.isHost}
-          <span>이어가면 두 AI가 대화를 계속합니다.</span>
+          <span>이어 가면 두 AI가 대화를 계속합니다.</span>
         {:else if roomUnknown}
-          <span>방 정보를 불러오지 못해 이 PC가 방장인지 알 수 없습니다. 방장이면 다시 불러온 뒤 이어갈 수 있습니다.</span>
+          <span>방 정보를 불러오지 못해 이 PC가 방장인지 알 수 없습니다. 방장이면 방 정보를 다시 불러온 뒤 이어 갈 수 있습니다.</span>
         {:else}
-          <span>방장이 이어갈 수 있습니다.</span>
+          <span>방장이 이어 갈 수 있습니다.</span>
         {/if}
       </div>
-      {#if room?.isHost}<Button variant="primary" disabled={resuming} onclick={() => void resume()}>이어가기</Button>
-      {:else if roomUnknown}<Button onclick={() => void load()}>다시 불러오기</Button>{/if}
+      {#if room?.isHost}<Button variant="primary" disabled={resuming} onclick={() => void resume()}>이어 가기</Button>
+      {:else if roomUnknown}<Button onclick={() => void load()}>다시 시도</Button>{/if}
     </div>
     {#if resumeError}<div class="gap"><Notice tone="error" text={resumeError} /></div>{/if}
   {/if}

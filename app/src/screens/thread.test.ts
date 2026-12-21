@@ -22,7 +22,7 @@ const tab = (name: string) => screen.findByRole("tab", { name: new RegExp(`^${na
 describe("Thread", () => {
   it("shows the four tabs and the progress of a finished task", async () => {
     open("t-done");
-    for (const name of ["대화", "작업 내역", "변경 내용", "결과"]) expect(await tab(name)).toBeTruthy();
+    for (const name of ["대화", "작업 기록", "변경 내용", "결과"]) expect(await tab(name)).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "로그인 화면 버튼 색 바꾸기" })).toBeTruthy();
     expect(screen.getByText("완료", { selector: ".state" })).toBeTruthy();
     expect((await tab("대화")).getAttribute("aria-selected")).toBe("true");
@@ -64,7 +64,7 @@ describe("Thread", () => {
 
   it("groups the work log by step and filters by kind", async () => {
     open("t-claimed");
-    await fireEvent.click(await tab("작업 내역"));
+    await fireEvent.click(await tab("작업 기록"));
     const groups = screen.getAllByText(/^(읽은 파일|고친 파일|실행한 명령|기타) \d+(개|번|건)$/);
     expect(groups[0].textContent).toBe("기타 1건");
     expect(groups[1].textContent).toBe("읽은 파일 6개");
@@ -146,17 +146,17 @@ describe("Thread", () => {
   it("lets the host resume a paused thread", async () => {
     const resume = vi.spyOn(ipc, "resumeThread");
     open("t-paused");
-    await fireEvent.click(await screen.findByRole("button", { name: "이어가기" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "이어 가기" }));
     expect(resume).toHaveBeenCalledWith("r-web", "t-paused");
-    await waitFor(() => expect(screen.queryByRole("button", { name: "이어가기" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "이어 가기" })).toBeNull());
   });
 
   it("tells members who are not host that the host can resume", async () => {
     const rooms = await ipc.listRooms();
     vi.spyOn(ipc, "listRooms").mockResolvedValue(rooms.map((r) => ({ ...r, isHost: false })));
     open("t-paused");
-    expect(await screen.findByText("방장이 이어갈 수 있습니다.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "이어가기" })).toBeNull();
+    expect(await screen.findByText("방장이 이어 갈 수 있습니다.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "이어 가기" })).toBeNull();
   });
 
   it("reloads on thread-updated for this task only", async () => {
@@ -196,7 +196,7 @@ describe("Thread", () => {
     expect(alert.textContent).toContain("최신 내용을 불러오지 못했습니다");
     expect(alert.textContent).toContain("방장 PC에 연결하지 못했습니다.");
     expect(screen.getByRole("heading", { name: "로그인 화면 버튼 색 바꾸기" })).toBeTruthy();
-    await fireEvent.click(within(alert).getByRole("button", { name: "다시 불러오기" }));
+    await fireEvent.click(within(alert).getByRole("button", { name: "다시 시도" }));
     await waitFor(() => expect(screen.queryByText(/최신 내용을 불러오지 못했습니다/)).toBeNull());
     expect(spy).toHaveBeenCalledTimes(2);
   });
@@ -205,9 +205,9 @@ describe("Thread", () => {
     const rooms = vi.spyOn(ipc, "listRooms").mockRejectedValueOnce(new Error("x"));
     open("t-paused");
     expect(await screen.findByText(/방 정보를 불러오지 못해 이 PC가 방장인지 알 수 없습니다/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "이어가기" })).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "다시 불러오기" }));
-    expect(await screen.findByRole("button", { name: "이어가기" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "이어 가기" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    expect(await screen.findByRole("button", { name: "이어 가기" })).toBeTruthy();
     expect(rooms).toHaveBeenCalledTimes(2);
   });
 

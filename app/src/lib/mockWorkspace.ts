@@ -145,7 +145,7 @@ export function workspaceFixture(phase: WorkspacePhase): WorkspaceView {
       v.history = [doneItem];
       v.steps = steps();
       v.changes = structuredClone(changes);
-      v.conversation = [requestMsg(cur), chat("wm-c1", "chat", "준호", "m-junho", "색은 브랜드 가이드를 따라 주세요", 19)];
+      v.conversation = [requestMsg(cur), chat("wm-c1", "chat", "준호", "m-junho", "색은 브랜드 가이드에 있는 걸로 맞춰 주세요", 19)];
       return v;
     }
     case "waiting_answer": {
@@ -155,7 +155,7 @@ export function workspaceFixture(phase: WorkspacePhase): WorkspaceView {
       v.steps = steps().slice(0, 4);
       v.conversation = [
         requestMsg(cur),
-        chat(WS_QUESTION_ID, "question", "웹 코드 수정 (AI)", null, "#3B5BDB와 #4C6EF5 중 무엇인가요?", 21, { itemId: cur.id }),
+        chat(WS_QUESTION_ID, "question", "웹 코드 수정 (AI)", null, "브랜드 색이 #3B5BDB와 #4C6EF5 두 가지인데, 어느 쪽으로 할까요?", 21, { itemId: cur.id }),
       ];
       v.openQuestionId = WS_QUESTION_ID;
       return v;

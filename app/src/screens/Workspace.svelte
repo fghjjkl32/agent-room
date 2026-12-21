@@ -224,7 +224,7 @@
     {#if loadError}
       <p class="refresh-err" role="alert">
         <span>최신 내용을 불러오지 못했습니다. 아래는 마지막으로 받은 내용입니다. ({loadError})</span>
-        <Button variant="plain" onclick={() => void load()}>다시 불러오기</Button>
+        <Button variant="plain" onclick={() => void load()}>다시 시도</Button>
       </p>
     {/if}
     {#if showMembers && viewer.isOwner}
@@ -274,7 +274,7 @@
                 </div>
                 {#if patchError}
                   <Notice tone="error" text={patchError}>
-                    <div><Button onclick={() => loadPatch(patchFor)}>다시 불러오기</Button></div>
+                    <div><Button onclick={() => loadPatch(patchFor)}>다시 시도</Button></div>
                   </Notice>
                 {:else if !view.changes.patchArtifactId}
                   <p class="note">diff가 아직 올라오지 않았습니다.</p>

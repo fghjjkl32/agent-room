@@ -140,7 +140,7 @@ describe("Agents settings", () => {
     expect(screen.getByText(/토큰, 비밀번호, .env 같은 비밀 값은 요청 본문에 직접 적지 마세요/)).toBeTruthy();
     expect(screen.getByText(/Claude 실행 토큰은 AI에게 넘기지 않습니다/)).toBeTruthy();
     expect(screen.getByText(/개인 정보는 어떤 요청으로도 이 PC 밖으로 나가지 않습니다/)).toBeTruthy();
-    expect(screen.getByText("A 단계는 PR 까지만 만듭니다. 저장소 기본 브랜치에 보호 규칙을 걸어 두세요.")).toBeTruthy();
+    expect(screen.getByText("A 단계에서는 PR까지만 만듭니다. 저장소 기본 브랜치에 보호 규칙을 걸어 두세요.")).toBeTruthy();
     await loaded();
     expect(screen.getByText(/extra_deny/)).toBeTruthy();
   });

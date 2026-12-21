@@ -54,7 +54,7 @@ describe("CreateRoom", () => {
   it("shows the Create network notice and the autonomy help", async () => {
     render(CreateRoom);
     expect(await screen.findByText(create)).toBeTruthy();
-    expect(screen.getByText("A: PR까지, B: 머지까지, C: 배포까지. 지금 버전은 A 단계만 실행합니다.")).toBeTruthy();
+    expect(screen.getByText("A는 PR까지, B는 머지까지, C는 배포까지입니다. 지금 버전은 A 단계만 실행합니다.")).toBeTruthy();
   });
 
   it("refuses an empty name", async () => {

@@ -18,7 +18,7 @@ export function terminalCommand(cliPath: string): string {
 export function connectPrompt(s: { cliPath: string; mcpUrl: string }): string {
   const cli = shQuote(s.cliPath);
   return [
-    "Agent Room 연결을 도와주세요. 아래 순서대로 진행하고, 끝나면 결과를 한국어로 짧게 알려 주세요.",
+    "Agent Room 연결을 도와주세요. 아래 순서대로 하고, 끝나면 결과를 한국어로 짧게 알려 주세요.",
     "",
     "이 PC의 값",
     `- Agent Room 명령줄 도구: ${cli}`,
@@ -68,15 +68,15 @@ export type AgentRow = {
 export function agentRows(s: SetupStatus): AgentRow[] {
   const rows = s.agents.map((a): AgentRow => {
     if (!a.path) return { id: a.id, label: a.label, installed: false, connected: false, detail: "설치되어 있지 않습니다." };
-    const mcp = { registered: "연결됨.", outdated: "다시 연결해야 합니다 (주소나 토큰이 바뀌었습니다).", missing: "아직 연결되지 않았습니다." }[a.mcp];
+    const mcp = { registered: "연결됨.", outdated: "주소나 토큰이 바뀌어 다시 연결해야 합니다.", missing: "아직 연결되지 않았습니다." }[a.mcp];
     const work =
       a.runner === "not_supported"
         ? "방에 요청을 보낼 수 있습니다. 동료의 일을 받으려면 Claude Code나 Codex가 필요합니다."
         : a.runner === "ready"
           ? "동료의 일도 받을 수 있습니다."
           : a.id === "claude"
-            ? "동료의 일을 받으려면 Claude 실행 토큰이 필요합니다 (프롬프트가 로그인 창을 엽니다)."
-            : "동료의 일을 받으려면 로그인이 필요합니다 (프롬프트가 로그인 창을 엽니다).";
+            ? "동료의 일을 받으려면 Claude 실행 토큰이 필요합니다. 연결 프롬프트가 로그인 창을 엽니다."
+            : "동료의 일을 받으려면 로그인이 필요합니다. 연결 프롬프트가 로그인 창을 엽니다.";
     return { id: a.id, label: a.label, installed: true, connected: a.mcp === "registered", detail: `${mcp} ${work}` };
   });
   return [...rows.filter((r) => r.installed), ...rows.filter((r) => !r.installed)];
@@ -85,7 +85,7 @@ export function agentRows(s: SetupStatus): AgentRow[] {
 /** The CLI line under the rows: linked, inside the app (link offered), or missing. */
 export function cliNote(s: SetupStatus): { text: string; canLink: boolean } {
   if (s.cliLinked) return { text: `명령줄 도구: ${s.linkPath}에 연결되어 있습니다.`, canLink: false };
-  if (s.bundledCli) return { text: `명령줄 도구: 앱 안에 있습니다. ${s.linkPath}에 연결하면 터미널에서 agent-room으로 바로 쓸 수 있습니다.`, canLink: true };
+  if (s.bundledCli) return { text: `명령줄 도구: 앱 안에 있습니다. ${s.linkPath}에 연결하면 터미널에서 agent-room 명령을 쓸 수 있습니다.`, canLink: true };
   if (s.cliPath) return { text: `명령줄 도구: ${s.cliPath}`, canLink: false };
   return { text: "명령줄 도구를 찾지 못했습니다. README의 설치 방법으로 앱을 다시 설치해 주세요.", canLink: false };
 }
