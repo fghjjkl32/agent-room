@@ -32,19 +32,19 @@ curl -fsSL https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.s
 
 ### Windows
 
-PowerShell(시작 메뉴에서 `PowerShell` 검색)에 아래 한 줄을 붙여 넣고 Enter 를 누릅니다.
+PowerShell(시작 메뉴에서 `PowerShell` 검색)에 아래 한 줄을 붙여 넣고 Enter를 누릅니다.
 
 ```powershell
 irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1 | iex
 ```
 
-이 명령은 최신 릴리스를 `%LOCALAPPDATA%\Programs\Agent Room` 에 설치하고, 그 폴더를 사용자 PATH 에 더한 뒤 앱을 엽니다. 시작 메뉴에도 Agent Room 이 생기고, 새로 연 터미널에서 `agent-room` 명령을 쓸 수 있습니다. 다시 실행하면 최신 버전으로 업데이트됩니다. 특정 버전을 설치하려면 `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1))) -Version v0.1.0` 을 실행합니다.
+이 명령은 최신 릴리스를 `%LOCALAPPDATA%\Programs\Agent Room`에 설치하고, 그 폴더를 사용자 PATH에 더한 뒤 앱을 엽니다. 시작 메뉴에도 Agent Room이 생기고, 새로 연 터미널에서 `agent-room` 명령을 쓸 수 있습니다. 다시 실행하면 최신 버전으로 업데이트됩니다. 특정 버전을 설치하려면 `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1))) -Version v0.1.0`을 실행합니다.
 
-- Windows 10 이상이 필요합니다. ARM64 PC 에는 x64 버전이 설치되고 에뮬레이션으로 실행됩니다.
-- 설치 프로그램을 쓰려면 [GitHub 릴리스](https://github.com/fghjjkl32/agent-room/releases/latest)에서 `AgentRoom-<버전>-windows-x64-setup.exe` 를 받아 실행합니다. 관리자 권한 없이 내 계정에만 설치됩니다. zip(`AgentRoom-<버전>-windows-x64.zip`)을 풀어 `agent-room-app.exe` 를 바로 실행해도 됩니다.
-- 앱에 코드 서명이 없어서 설치 프로그램을 실행하면 `Windows의 PC 보호` 창이 뜰 수 있습니다. `추가 정보` 를 누른 뒤 `실행` 을 누릅니다.
-- Windows PC 에서도 방을 만들거나 참여하고 요청을 보낼 수 있지만, 동료의 요청을 받아 실행하지는 않습니다. 다른 사람의 요청으로 실행된 AI 를 개인 정보에서 떼어 놓는 격리가 아직 macOS 에만 있기 때문입니다. 자세한 내용은 [docs/security.md](docs/security.md#8-windows) 에 있습니다.
-- 지우려면 `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1))) -Uninstall` 을 실행합니다. 설치 프로그램으로 설치했다면 `설정 → 앱 → 설치된 앱` 에서 제거합니다. 어느 쪽이든 저장 폴더 `%USERPROFILE%\.agent-room` 은 남습니다.
+- Windows 10 이상이 필요합니다. ARM64 PC에는 x64 버전이 설치되고 에뮬레이션으로 실행됩니다.
+- 설치 프로그램을 쓰려면 [GitHub 릴리스](https://github.com/fghjjkl32/agent-room/releases/latest)에서 `AgentRoom-<버전>-windows-x64-setup.exe`를 받아 실행합니다. 관리자 권한 없이 내 계정에만 설치됩니다. zip(`AgentRoom-<버전>-windows-x64.zip`)을 풀어 `agent-room-app.exe`를 바로 실행해도 됩니다.
+- 앱에 코드 서명이 없어서 설치 프로그램을 실행하면 `Windows의 PC 보호` 창이 뜰 수 있습니다. `추가 정보`를 누른 뒤 `실행`을 누릅니다.
+- Windows PC에서도 방을 만들거나 참여하고 요청을 보낼 수 있지만, 동료의 요청을 받아 실행하지는 않습니다. 다른 사람의 요청으로 실행된 AI를 개인 정보에서 떼어 놓는 격리가 아직 macOS에만 있기 때문입니다. 자세한 내용은 [docs/security.md](docs/security.md#8-windows)에 있습니다.
+- 지우려면 `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1))) -Uninstall`을 실행합니다. 설치 프로그램으로 설치했다면 `설정 → 앱 → 설치된 앱`에서 제거합니다. 어느 쪽이든 저장 폴더 `%USERPROFILE%\.agent-room`은 남습니다.
 
 ## 처음 시작하기: AI 연결하기
 
