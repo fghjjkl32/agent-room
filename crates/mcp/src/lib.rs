@@ -281,11 +281,8 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
     let loose_in_home = canonical.parent() == Some(home.as_path());
     let shared = ["/Users/Shared", "/Volumes"].iter().any(|d| canonical.starts_with(d));
     let personal = top.as_ref().and_then(|(_, t)| t.as_deref()).is_some_and(|t| {
-        if cfg!(windows) {
-            is_windows_personal_folder(t)
-        } else {
-            proto::PERSONAL_FOLDERS.contains(&t)
-        }
+        // On Windows the macOS names count too (a `Library` folder copied from a Mac).
+        proto::PERSONAL_FOLDERS.contains(&t) || (cfg!(windows) && is_windows_personal_folder(t))
     });
     if folders.is_empty() && (loose_in_home || shared || personal || windows_off_profile(&canonical, &home)) {
         return Err(format!(
