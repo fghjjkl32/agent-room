@@ -34,7 +34,7 @@ async fn create_room_self_joins_and_leave_forgets() {
 
     a.leave_room(&id).await.unwrap();
     assert!(member::load_saved_rooms(dir.path()).unwrap().is_empty());
-    assert_eq!(a.leave_room(&id).await.unwrap_err().message, "이 PC 가 참여한 방이 아닙니다.");
+    assert_eq!(a.leave_room(&id).await.unwrap_err().message, "이 PC가 참여한 방이 아닙니다.");
     // Still hosted after leaving.
     assert!(a.hosted.is_host(&id));
     a.hosted.shutdown_all().await;

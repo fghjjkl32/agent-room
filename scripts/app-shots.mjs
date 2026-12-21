@@ -94,7 +94,7 @@ const SHOTS = [
     themes: ["light"],
     action: `const i = document.querySelector("#rule-sentence"); i.value = "팀 웹 프로젝트랑 서버만"; i.dispatchEvent(new Event("input", { bubbles: true })); setTimeout(() => clickText("규칙 제안 받기"), 50); setTimeout(() => document.querySelector("#rule-sentence").scrollIntoView({ block: "center" }), 200);`,
   },
-  { name: "setup-rules-repos", route: "agents", themes: ["light"], action: `clickText("이 PC 저장소에서 고르기"); setTimeout(() => document.querySelector('[aria-label="이 PC 의 저장소"]').scrollIntoView({ block: "center" }), 100);` },
+  { name: "setup-rules-repos", route: "agents", themes: ["light"], action: `clickText("이 PC 저장소에서 고르기"); setTimeout(() => document.querySelector('[aria-label="이 PC의 저장소"]').scrollIntoView({ block: "center" }), 100);` },
   { name: "setup-rules-create-room", route: "createRoom", themes: ["light"] },
   { name: "onboarding-tour-8-no-room", route: "rooms", query: "?onboarding=tour&step=8&scenario=empty", wait: 2000 },
 ];

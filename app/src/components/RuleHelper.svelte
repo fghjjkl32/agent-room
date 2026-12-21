@@ -79,7 +79,7 @@
   {#if scan && scan.repos.length > 0}
     <button type="button" class="link" aria-expanded={showRepos} onclick={() => (showRepos = !showRepos)}>{showRepos ? "저장소 목록 닫기" : `이 PC 저장소에서 고르기 (${scan.repos.length}개)`}</button>
     {#if showRepos}
-      <ul class="repos" aria-label="이 PC 의 저장소">
+      <ul class="repos" aria-label="이 PC의 저장소">
         {#each scan.repos as r (r.path)}
           {@const rule = repoRule(r)}
           <li>

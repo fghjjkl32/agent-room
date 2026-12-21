@@ -24,7 +24,7 @@
           </div>
           <div class="meta">{a.memberName} · {runtimeLabel[a.runtime] ?? a.runtime}</div>
           {#if a.capabilities.length > 0}
-            <ul class="caps" role="list" aria-label="{a.name} 이 할 줄 아는 일">
+            <ul class="caps" role="list" aria-label="{a.name}의 할 줄 아는 일">
               {#each a.capabilities as c (c.name)}
                 <li>
                   <span class="cap-name">{c.name}</span>

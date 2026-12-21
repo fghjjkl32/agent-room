@@ -834,7 +834,7 @@ impl PendingJoin {
                 Err(e) if e.is_transient() => {
                     // The host PC may be restarting or the Wi-Fi may blink: keep waiting.
                     if !told {
-                        self.notify("방장 PC 에 잠시 연결하지 못했습니다. 연결될 때까지 계속 기다립니다…");
+                        self.notify("방장 PC에 잠시 연결하지 못했습니다. 연결될 때까지 계속 기다립니다…");
                         told = true;
                     }
                     tokio::time::sleep(retry_delay).await;
@@ -844,7 +844,7 @@ impl PendingJoin {
                 Err(e) => return Err(e),
             };
             if told {
-                self.notify("방장 PC 에 다시 연결했습니다.");
+                self.notify("방장 PC에 다시 연결했습니다.");
                 told = false;
             }
             retry_delay = self.opts.poll_interval;

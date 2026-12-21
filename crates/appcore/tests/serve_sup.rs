@@ -88,7 +88,7 @@ async fn restart_picks_up_new_saved_room() {
     pending.wait_approved().await.unwrap();
 
     sup.restart().await.unwrap();
-    let want = "방 '서브팀' 에 연결했습니다.";
+    let want = "방 '서브팀'에 연결했습니다.";
     for _ in 0..50 {
         if sup.recent_lines().iter().any(|l| l == want) {
             break;

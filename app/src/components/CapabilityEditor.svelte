@@ -16,12 +16,12 @@
   let pickError: string | null = $state(null);
 
   const kinds = [
-    { value: "code", label: "코드 작업", hint: "작업 폴더의 저장소에서 새 브랜치를 만들어 고치고 PR 을 올립니다." },
+    { value: "code", label: "코드 작업", hint: "작업 폴더의 저장소에서 새 브랜치를 만들어 고치고 PR을 올립니다." },
     { value: "lending", label: "사용량 빌려주기", hint: "요청마다 작업 폴더 안에 빈 폴더를 새로 만들어 그 안에서만 일하고, 끝나면 지웁니다." },
   ] as const;
 
   const levels: { value: Autonomy; label: string; enabled: boolean }[] = [
-    { value: "A", label: "A  PR 까지", enabled: true },
+    { value: "A", label: "A  PR까지", enabled: true },
     { value: "B", label: "B  머지까지", enabled: false },
     { value: "C", label: "C  배포까지", enabled: false },
   ];
@@ -85,7 +85,7 @@
           </label>
         {/each}
       </div>
-      <p class="hint">B·C 는 2차 버전에서 열립니다. 지금은 A 단계(PR 까지)만 실행합니다.</p>
+      <p class="hint">B·C는 2차 버전에서 열립니다. 지금은 A 단계(PR까지)만 실행합니다.</p>
     </div>
 
     <span class="key">한도</span>

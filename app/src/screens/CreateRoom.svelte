@@ -20,7 +20,7 @@
   let copied: "idle" | "done" | "failed" = $state("idle");
 
   const levels: { value: Autonomy; label: string }[] = [
-    { value: "A", label: "A  PR 까지" },
+    { value: "A", label: "A  PR까지" },
     { value: "B", label: "B  머지까지" },
     { value: "C", label: "C  배포까지" },
   ];
@@ -62,7 +62,7 @@
 </script>
 
 {#if created}
-  <PageHeader title="방을 만들었습니다" subtitle="'{created.room.name}' 방이 열렸습니다. 이 PC 가 방장입니다. 창을 닫아도 방은 계속 열려 있습니다." />
+  <PageHeader title="방을 만들었습니다" subtitle="'{created.room.name}' 방이 열렸습니다. 이 PC가 방장입니다. 창을 닫아도 방은 계속 열려 있습니다." />
 
   <section aria-labelledby="invite-title">
     <h2 class="section-title" id="invite-title">초대 코드</h2>
@@ -84,7 +84,7 @@
     <Button onclick={() => navigate({ name: "rooms" })}>방 목록으로</Button>
   </div>
 {:else}
-  <PageHeader title="방 만들기" subtitle="이 PC 가 방장이 되어 방을 엽니다. 창을 닫아도 방은 계속 열려 있습니다." />
+  <PageHeader title="방 만들기" subtitle="이 PC가 방장이 되어 방을 엽니다. 창을 닫아도 방은 계속 열려 있습니다." />
 
   {#if notice}<Notice tone="network" text={notice} />{/if}
 
@@ -106,7 +106,7 @@
             </label>
           {/each}
         </div>
-        <p class="hint">A: PR 까지, B: 머지까지, C: 배포까지. 지금 버전은 A 단계만 실행합니다.</p>
+        <p class="hint">A: PR까지, B: 머지까지, C: 배포까지. 지금 버전은 A 단계만 실행합니다.</p>
       </fieldset>
 
       <fieldset class="block">

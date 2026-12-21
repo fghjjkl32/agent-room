@@ -21,7 +21,7 @@ pub enum MemberError {
     JoinRejected,
     #[error("승인은 되었지만 인증 정보를 받지 못했습니다. 방장에게 새 초대 코드를 받아 다시 참여해 주세요.")]
     TokenNotDelivered,
-    #[error("이 PC 에 저장된 인증 정보가 없습니다. 방장에게 새 초대 코드를 받아 다시 참여해 주세요.")]
+    #[error("이 PC에 저장된 인증 정보가 없습니다. 방장에게 새 초대 코드를 받아 다시 참여해 주세요.")]
     NoToken,
     #[error("저장소 오류: {0}")]
     Store(String),
@@ -63,7 +63,7 @@ fn api_message(code: &str) -> String {
         "stale_report" => "이미 더 새로운 변경 내용이 보고되었습니다.".into(),
         "item_running" => "요청이 실행 중입니다. 끝난 뒤 다시 시도해 주세요.".into(),
         "not_finishing" => "마무리 중인 작업 공간이 아닙니다.".into(),
-        "changes_pending" => "마지막 요청의 변경 내용이 아직 방 서버에 오지 않았습니다. 주인 PC 의 Agent Room 이 켜져 있는지 확인한 뒤 다시 마무리해 주세요. 계속 안 되면 닫기로 끝낼 수 있습니다(PR 은 만들어지지 않습니다).".into(),
+        "changes_pending" => "마지막 요청의 변경 내용이 아직 방 서버에 오지 않았습니다. 주인 PC의 Agent Room이 켜져 있는지 확인한 뒤 다시 마무리해 주세요. 계속 안 되면 닫기로 끝낼 수 있습니다(PR은 만들어지지 않습니다).".into(),
         "not_workspace_agent" => "이 작업 공간의 에이전트가 아니어서 요청을 가져갈 수 없습니다.".into(),
         "not_your_turn" => "아직 이 요청의 차례가 아닙니다. 앞의 요청이 끝날 때까지 기다려 주세요.".into(),
         "unknown_task" => "찾을 수 없는 작업입니다.".into(),

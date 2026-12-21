@@ -155,7 +155,7 @@ export function workspaceFixture(phase: WorkspacePhase): WorkspaceView {
       v.steps = steps().slice(0, 4);
       v.conversation = [
         requestMsg(cur),
-        chat(WS_QUESTION_ID, "question", "웹 코드 수정 (AI)", null, "#3B5BDB 와 #4C6EF5 중 무엇인가요?", 21, { itemId: cur.id }),
+        chat(WS_QUESTION_ID, "question", "웹 코드 수정 (AI)", null, "#3B5BDB와 #4C6EF5 중 무엇인가요?", 21, { itemId: cur.id }),
       ];
       v.openQuestionId = WS_QUESTION_ID;
       return v;
@@ -173,7 +173,7 @@ export function workspaceFixture(phase: WorkspacePhase): WorkspaceView {
       v.history = [doneItem, { ...running(), state: "done", endedAt: min(30), result: "결제 버튼 색을 바꿨습니다." }];
       v.changes = structuredClone(changes);
       v.prUrl = "https://github.com/team/web/pull/128";
-      v.conversation = [chat("wm-sys", "system", "Agent Room", null, "PR 을 만들었습니다: https://github.com/team/web/pull/128", 33)];
+      v.conversation = [chat("wm-sys", "system", "Agent Room", null, "PR을 만들었습니다: https://github.com/team/web/pull/128", 33)];
       return v;
     }
     case "closed": {

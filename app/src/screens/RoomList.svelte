@@ -52,7 +52,7 @@
   });
 </script>
 
-<PageHeader title="방 목록" subtitle="이 PC 가 참여한 방과, 같은 네트워크에 열려 있는 방입니다.">
+<PageHeader title="방 목록" subtitle="이 PC가 참여한 방과, 같은 네트워크에 열려 있는 방입니다.">
   {#snippet actions()}
     <Button icon="join" onclick={() => navigate({ name: "joinRoom" })}>초대 코드로 참여</Button>
     <Button variant="primary" icon="plus" onclick={() => navigate({ name: "createRoom" })}>방 만들기</Button>

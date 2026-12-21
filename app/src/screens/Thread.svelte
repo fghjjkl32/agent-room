@@ -182,9 +182,9 @@
       <div class="b-text">
         <strong>대화가 상한에 닿아 멈췄습니다.</strong>
         {#if room?.isHost}
-          <span>이어가면 두 AI 가 대화를 계속합니다.</span>
+          <span>이어가면 두 AI가 대화를 계속합니다.</span>
         {:else if roomUnknown}
-          <span>방 정보를 불러오지 못해 이 PC 가 방장인지 알 수 없습니다. 방장이면 다시 불러온 뒤 이어갈 수 있습니다.</span>
+          <span>방 정보를 불러오지 못해 이 PC가 방장인지 알 수 없습니다. 방장이면 다시 불러온 뒤 이어갈 수 있습니다.</span>
         {:else}
           <span>방장이 이어갈 수 있습니다.</span>
         {/if}
@@ -197,7 +197,7 @@
   {#if detail.waitingHumanQuestionId && tab !== "talk"}
     <div class="banner warn" role="status">
       <span class="b-icon"><ThreadIcon name="person" /></span>
-      <div class="b-text"><strong>사람의 답이 필요합니다.</strong><span>AI 가 스스로 정하지 못한 질문이 있습니다.</span></div>
+      <div class="b-text"><strong>사람의 답이 필요합니다.</strong><span>AI가 스스로 정하지 못한 질문이 있습니다.</span></div>
       <Button onclick={answerNow}>대화에서 답하기</Button>
     </div>
   {/if}

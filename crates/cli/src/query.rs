@@ -12,8 +12,8 @@ use crate::{format_log, state_label};
 pub async fn connect_saved(home: &Path, room: Option<&str>, tokens: &dyn TokenStore) -> Result<RoomClient> {
     let rooms = load_saved_rooms(home)?;
     let saved = match room {
-        Some(r) => rooms.into_iter().find(|s| s.room_name == r || s.room_id.as_str() == r).ok_or_else(|| anyhow!("저장된 방 중에 '{r}' 이 없습니다."))?,
-        None => rooms.into_iter().next().ok_or_else(|| anyhow!("저장된 방이 없습니다. 먼저 `agent-room join` 으로 참여해 주세요."))?,
+        Some(r) => rooms.into_iter().find(|s| s.room_name == r || s.room_id.as_str() == r).ok_or_else(|| anyhow!("저장된 방 중에 '{r}'이 없습니다."))?,
+        None => rooms.into_iter().next().ok_or_else(|| anyhow!("저장된 방이 없습니다. 먼저 `agent-room join`으로 참여해 주세요."))?,
     };
     Ok(RoomClient::connect_with(&saved, tokens).await?)
 }

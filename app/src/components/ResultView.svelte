@@ -59,7 +59,7 @@
   {#if detail.result}
     <div class="group final" class:failed><p class="final-text">{detail.result}</p></div>
   {:else}
-    <div class="group"><p class="row muted">{finished ? "AI 가 결과를 남기지 않았습니다." : "아직 결과가 없습니다. 작업이 끝나면 여기에 보입니다."}</p></div>
+    <div class="group"><p class="row muted">{finished ? "AI가 결과를 남기지 않았습니다." : "아직 결과가 없습니다. 작업이 끝나면 여기에 보입니다."}</p></div>
   {/if}
 </section>
 
@@ -77,7 +77,7 @@
       </div>
     {/if}
   </dl>
-  {#if !detail.usage && finished}<p class="foot">AI 가 토큰 사용량을 알려 주지 않았습니다.</p>{/if}
+  {#if !detail.usage && finished}<p class="foot">AI가 토큰 사용량을 알려 주지 않았습니다.</p>{/if}
 </section>
 
 {#if attachments.length > 0}

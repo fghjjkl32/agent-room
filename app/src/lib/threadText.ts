@@ -76,7 +76,7 @@ export function parseChanges(summary: string): ParsedChanges | null {
     inCommits = false;
     // The download button stands for the "전체 diff: 결과물 …" line; keep only what it adds.
     if (line.startsWith("전체 diff: 결과물 ")) {
-      if (line.includes("잘랐습니다")) out.notes.push("전체 diff 가 커서 뒷부분을 잘랐습니다.");
+      if (line.includes("잘랐습니다")) out.notes.push("전체 diff가 커서 뒷부분을 잘랐습니다.");
       continue;
     }
     out.notes.push(line);

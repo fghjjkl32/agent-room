@@ -22,7 +22,7 @@ use std::time::Duration;
 pub const PATCH_MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// Shown when this PC has no code capability registered in the room to make a workspace on.
 pub const NO_CODE_CAPABILITY: &str = "코드 작업을 등록해야 만들 수 있습니다.";
-const BAD_ARTIFACT_ID: &str = "결과물 id 가 올바르지 않습니다.";
+const BAD_ARTIFACT_ID: &str = "결과물 id가 올바르지 않습니다.";
 /// How often a patch download's size is checked against [`PATCH_MAX_BYTES`].
 const PATCH_POLL: Duration = Duration::from_millis(5);
 

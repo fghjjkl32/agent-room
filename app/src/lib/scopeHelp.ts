@@ -135,7 +135,7 @@ export function suggestRules(sentence: string, scan: RepoScan): Suggestion {
   let matched = everything ? [...scan.repos] : scan.repos.filter((r) => mentions(r, inWords));
   if (outWords.length > 0) matched = matched.filter((r) => !mentions(r, outWords));
   if (matched.length === 0) {
-    return { rules: [], matched, note: inWords.length === 0 && !everything ? "저장소 이름에 들어 있는 낱말(예: web, api, 앱)을 적어 주세요." : "이 PC 의 저장소 중 맞는 것을 찾지 못했습니다. 아래 목록에서 직접 골라 주세요." };
+    return { rules: [], matched, note: inWords.length === 0 && !everything ? "저장소 이름에 들어 있는 낱말(예: web, api, 앱)을 적어 주세요." : "이 PC의 저장소 중 맞는 것을 찾지 못했습니다. 아래 목록에서 직접 골라 주세요." };
   }
   // Whole owners when all their repositories here matched.
   const rules: string[] = [];
@@ -154,7 +154,7 @@ export function suggestRules(sentence: string, scan: RepoScan): Suggestion {
     }
   }
   for (const r of matched) if (!covered.has(r)) rules.push(repoRule(r));
-  const note = `저장소 ${matched.length}개가 맞습니다. 확인한 뒤 추가해 주세요.` + (wholeOwner ? " `/*` 로 끝나는 규칙은 그 계정의 다른 저장소(나중에 만드는 것 포함)도 허용합니다." : "");
+  const note = `저장소 ${matched.length}개가 맞습니다. 확인한 뒤 추가해 주세요.` + (wholeOwner ? " `/*`로 끝나는 규칙은 그 계정의 다른 저장소(나중에 만드는 것 포함)도 허용합니다." : "");
   // Two clones of one remote give the same rule once.
   return { rules: [...new Set(rules)], matched, note };
 }

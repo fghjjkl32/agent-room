@@ -22,7 +22,7 @@ pub fn parse_autonomy(s: &str) -> Result<Autonomy> {
 
 /// A room work-scope rule as the owner types it.
 pub fn parse_rule(s: &str) -> Result<ScopeRule> {
-    ScopeRule::parse(s).ok_or_else(|| anyhow!("규칙 '{s}' 을 읽을 수 없습니다. 폴더(~/… 또는 /…)나 저장소(github.com/owner/repo, * 는 한 단계) 형태로 적어 주세요."))
+    ScopeRule::parse(s).ok_or_else(|| anyhow!("규칙 '{s}'을 읽을 수 없습니다. 폴더(~/… 또는 /…)나 저장소(github.com/owner/repo, * 는 한 단계) 형태로 적어 주세요."))
 }
 
 /// The rule as written.
@@ -37,11 +37,11 @@ pub fn reopen_notice(h: &HostHandle) -> Option<String> {
     match &h.opened {
         RoomOpened::Created => None,
         RoomOpened::Reopened { requested_name } if requested_name != h.room_name() => Some(format!(
-            "이 PC 에 저장된 방 '{}' 을 다시 엽니다. 참여자와 초대 코드를 지키기 위해 방 이름은 그대로 두었고, 요청한 이름 '{requested_name}' 은 쓰지 않았습니다. \
+            "이 PC에 저장된 방 '{}'을 다시 엽니다. 참여자와 초대 코드를 지키기 위해 방 이름은 그대로 두었고, 요청한 이름 '{requested_name}'은 쓰지 않았습니다. \
              이름이 다른 새 방을 만들려면 다른 저장 폴더(--home)를 쓰세요.",
             h.room_name()
         )),
-        RoomOpened::Reopened { .. } => Some(format!("이 PC 에 저장된 방 '{}' 을 다시 엽니다. 참여자는 그대로 이어서 연결됩니다.", h.room_name())),
+        RoomOpened::Reopened { .. } => Some(format!("이 PC에 저장된 방 '{}'을 다시 엽니다. 참여자는 그대로 이어서 연결됩니다.", h.room_name())),
     }
 }
 
@@ -52,7 +52,7 @@ pub fn host_bind_ip(allow_loopback: bool, ifaces: &[IfaceAddr]) -> Result<IpAddr
     if allow_loopback {
         return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
     }
-    Ok(IpAddr::V4(pick_lan_ip(ifaces).ok_or_else(|| anyhow!("사무실 네트워크(사설 IPv4 주소)를 찾지 못했습니다. 사내 Wi-Fi 나 유선망에 연결해 주세요."))?))
+    Ok(IpAddr::V4(pick_lan_ip(ifaces).ok_or_else(|| anyhow!("사무실 네트워크(사설 IPv4 주소)를 찾지 못했습니다. 사내 Wi-Fi나 유선망에 연결해 주세요."))?))
 }
 
 /// Starts (or reopens) the room stored in `data_dir` on `ip:port`, advertising `ip` in invites

@@ -744,7 +744,7 @@ async fn finish_flow() {
     assert!(s
         .conversation
         .iter()
-        .any(|m| m.kind == WsMsgKind::System && m.body == format!("PR 을 만들었습니다: {pr}")));
+        .any(|m| m.kind == WsMsgKind::System && m.body == format!("PR을 만들었습니다: {pr}")));
     assert_eq!(
         err(post(&fx, owner, &finished_path, json!({"pr_url": pr})).await).await,
         (409, "not_finishing".into())

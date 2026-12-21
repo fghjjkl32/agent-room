@@ -91,7 +91,7 @@ describe("RoomDetail", () => {
 
   it("shows the error for a room this PC has not joined", async () => {
     render(RoomDetail, { roomId: "r-missing" });
-    expect((await screen.findByRole("alert")).textContent).toContain("이 PC 가 참여한 방이 아닙니다.");
+    expect((await screen.findByRole("alert")).textContent).toContain("이 PC가 참여한 방이 아닙니다.");
   });
 });
 

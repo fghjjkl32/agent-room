@@ -23,11 +23,11 @@ describe("ipc", () => {
 
   it("network notices are the engine strings", async () => {
     expect(await ipc.networkNotice("create")).toBe(
-      "같은 사무실 네트워크(같은 사내 Wi-Fi 또는 유선망)에 있는 사람만 참여할 수 있습니다. 게스트 Wi-Fi 나 VPN 에 연결된 사람은 참여할 수 없습니다.",
+      "같은 사무실 네트워크(같은 사내 Wi-Fi 또는 유선망)에 있는 사람만 참여할 수 있습니다. 게스트 Wi-Fi나 VPN에 연결된 사람은 참여할 수 없습니다.",
     );
     expect(await ipc.networkNotice("join")).toBe("방장과 같은 사무실 네트워크에 연결되어 있어야 참여할 수 있습니다.");
     expect(await ipc.networkNotice("connect_failed")).toBe(
-      "방장 PC 에 연결하지 못했습니다. 방장과 같은 사무실 네트워크에 있는지, 게스트 Wi-Fi 나 VPN 에 연결되어 있지 않은지 확인해 주세요. 방장 PC 가 켜져 있는지도 확인해 주세요.",
+      "방장 PC에 연결하지 못했습니다. 방장과 같은 사무실 네트워크에 있는지, 게스트 Wi-Fi나 VPN에 연결되어 있지 않은지 확인해 주세요. 방장 PC가 켜져 있는지도 확인해 주세요.",
     );
   });
 
@@ -127,7 +127,7 @@ describe("mock workspace", () => {
     window.history.replaceState(null, "", "/?ws=waiting_answer");
     reset();
     const { view } = await ipc.workspaceDetail("r-web", "w-payment");
-    expect(view.conversation.find((m) => m.id === view.openQuestionId)?.body).toBe("#3B5BDB 와 #4C6EF5 중 무엇인가요?");
+    expect(view.conversation.find((m) => m.id === view.openQuestionId)?.body).toBe("#3B5BDB와 #4C6EF5 중 무엇인가요?");
     window.history.replaceState(null, "", "/?ws=finished");
     reset();
     expect((await ipc.workspaceDetail("r-web", "w-payment")).view.prUrl).toMatch(/^https:\/\//);

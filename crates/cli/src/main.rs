@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::AsyncBufReadExt;
 
 #[derive(Parser)]
-#[command(name = "agent-room", version, about = "같은 사무실 PC 의 AI 에이전트끼리 일을 주고받습니다.")]
+#[command(name = "agent-room", version, about = "같은 사무실 PC의 AI 에이전트끼리 일을 주고받습니다.")]
 struct Cli {
     /// 저장 폴더 (기본: AGENT_ROOM_HOME 또는 ~/.agent-room)
     #[arg(long, global = true)]
@@ -34,17 +34,17 @@ enum Cmd {
         name: String,
         #[arg(long, default_value_t = DEFAULT_HOST_PORT)]
         port: u16,
-        /// 방에서 허용할 최대 자율 단계 (A: PR, B: 머지, C: 배포). v1 은 A 만 실행합니다.
+        /// 방에서 허용할 최대 자율 단계 (A: PR, B: 머지, C: 배포). v1은 A만 실행합니다.
         #[arg(long, default_value = "A")]
         max_autonomy: String,
         /// 방 작업 범위 규칙 (여러 번 가능): 저장소 패턴(github.com/owner/*) 또는 폴더(~/dev/web)
         #[arg(long = "allow")]
         allow: Vec<String>,
-        /// 시험용: 127.0.0.1 에서 열고 같은 네트워크 검사를 건너뜁니다.
+        /// 시험용: 127.0.0.1에서 열고 같은 네트워크 검사를 건너뜁니다.
         #[arg(long)]
         allow_loopback: bool,
     },
-    /// 저장된 방에 연결해 이 PC 의 에이전트로 일을 받고, 로컬 MCP 를 엽니다.
+    /// 저장된 방에 연결해 이 PC의 에이전트로 일을 받고, 로컬 MCP를 엽니다.
     Serve {
         #[arg(long, default_value_t = DEFAULT_MCP_PORT)]
         mcp_port: u16,
@@ -69,13 +69,13 @@ enum Cmd {
         #[arg(long)]
         room: Option<String>,
     },
-    /// 러너가 실행하는 Claude 의 로그인 토큰(`claude setup-token` 으로 만든 것)을 표준 입력이나 클립보드에서 받아 저장합니다.
+    /// 러너가 실행하는 Claude의 로그인 토큰(`claude setup-token`으로 만든 것)을 표준 입력이나 클립보드에서 받아 저장합니다.
     ClaudeToken {
         /// 표준 입력 대신 클립보드(복사해 둔 글)에서 토큰을 찾습니다.
         #[arg(long)]
         from_clipboard: bool,
     },
-    /// 러너가 쓸 로그인을 만듭니다. claude: `claude setup-token` 으로 로그인하고 나온 토큰을 바로 저장합니다. codex: `codex login` 을 실행합니다.
+    /// 러너가 쓸 로그인을 만듭니다. claude: `claude setup-token`으로 로그인하고 나온 토큰을 바로 저장합니다. codex: `codex login`을 실행합니다.
     Login {
         /// claude 또는 codex
         #[arg(long, default_value = "claude")]
@@ -84,19 +84,19 @@ enum Cmd {
         #[arg(long)]
         here: bool,
     },
-    /// `login --agent claude` 와 같습니다.
+    /// `login --agent claude`와 같습니다.
     ClaudeLogin {
         #[arg(long)]
         here: bool,
     },
-    /// 처음 설정: AI 도구(Claude Code, Codex, Gemini CLI)에 로컬 MCP 를 등록하고, 일을 받는 데 필요한 로그인이 없으면 로그인 창을 엽니다.
+    /// 처음 설정: AI 도구(Claude Code, Codex, Gemini CLI)에 로컬 MCP를 등록하고, 일을 받는 데 필요한 로그인이 없으면 로그인 창을 엽니다.
     Setup {
         /// claude, codex, gemini 중 하나 (없으면 설치된 도구 모두)
         #[arg(long)]
         agent: Option<String>,
         #[arg(long, default_value_t = DEFAULT_MCP_PORT)]
         mcp_port: u16,
-        /// MCP 만 등록하고 로그인은 건너뜁니다.
+        /// MCP만 등록하고 로그인은 건너뜁니다.
         #[arg(long)]
         no_login: bool,
     },
@@ -108,7 +108,7 @@ enum Cmd {
         #[arg(long, default_value_t = DEFAULT_MCP_PORT)]
         mcp_port: u16,
     },
-    /// Claude Code / Codex 에 로컬 MCP 를 연결하는 방법을 보여 줍니다.
+    /// Claude Code / Codex에 로컬 MCP를 연결하는 방법을 보여 줍니다.
     McpConfig {
         #[arg(long, default_value_t = DEFAULT_MCP_PORT)]
         mcp_port: u16,
@@ -152,7 +152,7 @@ fn read_claude_token(home: &Path, from_clipboard: bool) -> Result<()> {
         let out = std::process::Command::new("/usr/bin/pbpaste").stdin(std::process::Stdio::null()).output().context("클립보드를 읽지 못했습니다")?;
         String::from_utf8_lossy(&out.stdout).into_owned()
     } else if std::io::stdin().is_terminal() {
-        eprintln!("`claude setup-token` 으로 만든 토큰을 붙여 넣고 Enter 를 눌러 주세요:");
+        eprintln!("`claude setup-token`으로 만든 토큰을 붙여 넣고 Enter를 눌러 주세요:");
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).context("토큰을 읽지 못했습니다")?;
         line
@@ -164,7 +164,7 @@ fn read_claude_token(home: &Path, from_clipboard: bool) -> Result<()> {
     // The clipboard holds anything; only an `sk-ant-` value counts there.
     let found = if from_clipboard { cli::setup::extract_claude_token(&text) } else { cli::setup::parse_pasted_token(&text) };
     let Some(token) = found else {
-        anyhow::bail!(if from_clipboard { "클립보드에서 토큰을 찾지 못했습니다. `claude setup-token` 이 보여 준 토큰(sk-ant- 로 시작)을 복사한 뒤 다시 실행해 주세요." } else { "토큰을 찾지 못했습니다. `claude setup-token` 이 보여 준 토큰(sk-ant- 로 시작)을 붙여 넣어 주세요." });
+        anyhow::bail!(if from_clipboard { "클립보드에서 토큰을 찾지 못했습니다. `claude setup-token`이 보여 준 토큰(sk-ant- 로 시작)을 복사한 뒤 다시 실행해 주세요." } else { "토큰을 찾지 못했습니다. `claude setup-token`이 보여 준 토큰(sk-ant- 로 시작)을 붙여 넣어 주세요." });
     };
     let path = cli::save_claude_token(home, &token)?;
     println!("Claude 실행 토큰을 저장했습니다: {} (토큰 값은 보여 주지 않습니다)", path.display());
@@ -173,19 +173,19 @@ fn read_claude_token(home: &Path, from_clipboard: bool) -> Result<()> {
 
 /// `agent`'s command, or a Korean error.
 fn find_agent(agent: Agent) -> Result<PathBuf> {
-    runner::resolve_ai_command(agent.id()).with_context(|| format!("{} 명령({})을 찾지 못했습니다. {} 를 먼저 설치해 주세요.", agent.label(), agent.id(), agent.label()))
+    runner::resolve_ai_command(agent.id()).with_context(|| format!("{} 명령({})을 찾지 못했습니다. {}를 먼저 설치해 주세요.", agent.label(), agent.id(), agent.label()))
 }
 
 /// `login`: here when this is a terminal (or `--here`), else in a new Terminal window.
 fn run_login(home: &Path, agent: Agent, here: bool) -> Result<()> {
     use std::io::IsTerminal;
     if agent == Agent::Gemini {
-        anyhow::bail!("Gemini CLI 는 러너가 실행하지 않으므로 로그인이 필요 없습니다. 방에 요청을 보내는 데는 MCP 등록만 있으면 됩니다.");
+        anyhow::bail!("Gemini CLI는 러너가 실행하지 않으므로 로그인이 필요 없습니다. 방에 요청을 보내는 데는 MCP 등록만 있으면 됩니다.");
     }
     if !here && !std::io::stdin().is_terminal() {
-        let me = std::env::current_exe().context("agent-room 의 위치를 찾지 못했습니다")?;
+        let me = std::env::current_exe().context("agent-room의 위치를 찾지 못했습니다")?;
         cli::setup::open_login_terminal(&me, home, agent)?;
-        println!("새 터미널 창을 열었습니다. 그 창과 브라우저에서 {} 로그인을 끝내면 자동으로 저장됩니다. 확인은 `agent-room status` 로 할 수 있습니다.", agent.label());
+        println!("새 터미널 창을 열었습니다. 그 창과 브라우저에서 {} 로그인을 끝내면 자동으로 저장됩니다. 확인은 `agent-room status`로 할 수 있습니다.", agent.label());
         return Ok(());
     }
     let cmd = find_agent(agent)?;
@@ -235,12 +235,12 @@ fn run_setup(home: &Path, agent: Option<&str>, mcp_port: u16, no_login: bool) ->
             failed.push(a.label());
             continue;
         } else {
-            println!("  MCP 등록: 했습니다 ({url}, 모든 폴더). 열려 있는 {} 는 다시 시작해야 agent-room 도구가 보입니다.", a.label());
+            println!("  MCP 등록: 했습니다 ({url}, 모든 폴더). 열려 있는 {}는 다시 시작해야 agent-room 도구가 보입니다.", a.label());
         }
         match cli::setup::runner_ready(a, home, &user_home) {
             RunnerReady::Ready => println!("  일 받기: 준비되어 있습니다."),
-            RunnerReady::NotSupported => println!("  일 받기: {} 는 방에 요청을 보낼 수만 있습니다. 동료의 요청을 받아 일하려면 Claude Code 나 Codex 가 필요합니다.", a.label()),
-            RunnerReady::NeedsLogin if no_login => println!("  일 받기: 로그인이 필요합니다. `agent-room login --agent {}` 로 할 수 있습니다.", a.id()),
+            RunnerReady::NotSupported => println!("  일 받기: {}는 방에 요청을 보낼 수만 있습니다. 동료의 요청을 받아 일하려면 Claude Code나 Codex가 필요합니다.", a.label()),
+            RunnerReady::NeedsLogin if no_login => println!("  일 받기: 로그인이 필요합니다. `agent-room login --agent {}`로 할 수 있습니다.", a.id()),
             RunnerReady::NeedsLogin => {
                 print!("  일 받기: ");
                 if let Err(e) = run_login(home, a, false) {
@@ -331,7 +331,7 @@ fn note_pending(pending: &Mutex<HashMap<String, MemberId>>, member_id: MemberId,
     if p.contains_key(member_id.as_str()) {
         return;
     }
-    println!("참여 요청: {name} (id {member_id}). 승인하려면 `approve {name}` 을 입력하세요.");
+    println!("참여 요청: {name} (id {member_id}). 승인하려면 `approve {name}`을 입력하세요.");
     p.insert(name, member_id.clone());
     p.insert(member_id.to_string(), member_id);
 }
@@ -342,11 +342,11 @@ fn host_command(h: &HostHandle, pending: &Mutex<HashMap<String, MemberId>>, cmd:
         "" | "quit" | "exit" => {}
         "approve" if !arg.is_empty() => {
             h.approve(&member(arg)).context("승인하지 못했습니다")?;
-            println!("{arg} 의 참여를 승인했습니다.");
+            println!("{arg}의 참여를 승인했습니다.");
         }
         "reject" if !arg.is_empty() => {
             h.reject(&member(arg)).context("거절하지 못했습니다")?;
-            println!("{arg} 의 참여를 거절했습니다.");
+            println!("{arg}의 참여를 거절했습니다.");
         }
         "invite" => println!("새 초대 코드:\n{}", h.create_invite().encode()),
         "allow" if !arg.is_empty() => {
@@ -372,7 +372,7 @@ fn host_command(h: &HostHandle, pending: &Mutex<HashMap<String, MemberId>>, cmd:
         "scope" => print_scope(h)?,
         "resume" if !arg.is_empty() => {
             h.resume_thread(&TaskId(arg.to_string())).context("이어 가지 못했습니다")?;
-            println!("작업 {arg} 의 대화를 이어 갑니다.");
+            println!("작업 {arg}의 대화를 이어 갑니다.");
         }
         _ => println!("알 수 없는 명령입니다. approve <이름|id> · reject <이름|id> · invite · allow <규칙> · disallow <규칙> · scope · resume <작업 id> · quit"),
     }
@@ -385,7 +385,7 @@ async fn run_join(home: &Path, invite: &str, name: &str, allow_loopback: bool) -
     let pending = join_room(home, invite, name, allow_loopback, token_store(home), Some(notice)).await?;
     println!("'{}' 방에 참여를 요청했습니다 (내 id {}). 방장이 승인할 때까지 기다립니다…", pending.room_name(), pending.member_id());
     let client = pending.wait_approved().await?;
-    println!("참여했습니다: {}. 이제 `agent-room serve` 를 실행하세요.", client.saved_room().room_name);
+    println!("참여했습니다: {}. 이제 `agent-room serve`를 실행하세요.", client.saved_room().room_name);
     Ok(())
 }
 
@@ -393,7 +393,7 @@ async fn run_serve(home: &Path, mcp_port: u16) -> Result<()> {
     let mut opts = ServeOptions::new(home.to_path_buf(), token_store(home), Arc::new(runner::KeychainCreds));
     opts.mcp_port = mcp_port;
     let handle = serve(opts).await?;
-    println!("실행 중입니다. 끝내려면 Ctrl-C 를 누르세요. 연결 방법은 `agent-room mcp-config` 로 볼 수 있습니다.");
+    println!("실행 중입니다. 끝내려면 Ctrl-C를 누르세요. 연결 방법은 `agent-room mcp-config`로 볼 수 있습니다.");
     tokio::signal::ctrl_c().await?;
     handle.shutdown().await;
     Ok(())

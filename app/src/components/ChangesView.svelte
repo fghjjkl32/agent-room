@@ -41,7 +41,7 @@
       moreFiles: w.filesOmitted,
       commits: w.commits.map((c) => ({ hash: c.sha, subject: c.subject })),
       moreCommits: 0,
-      notes: w.patchError ? [`diff 를 올리지 못했습니다: ${w.patchError}`] : [],
+      notes: w.patchError ? [`diff를 올리지 못했습니다: ${w.patchError}`] : [],
     };
   }
 
@@ -94,7 +94,7 @@
       ? "빌려주기 작업은 코드를 바꾸지 않아 변경 내용이 없습니다."
       : taskState === "done" || taskState === "failed"
         ? "이 작업에서 바뀐 코드가 없습니다."
-        : "작업이 끝나면 AI 가 바꾼 코드가 여기에 정리됩니다.",
+        : "작업이 끝나면 AI가 바꾼 코드가 여기에 정리됩니다.",
   );
 </script>
 
@@ -112,7 +112,7 @@
     {#if uncommitted || parsed.notes.length > 0}
       <div class="notes">
         <Notice tone={uncommitted ? "error" : "info"}>
-          {#if uncommitted}<p class="lead">커밋하지 않은 변경입니다. PR 에 들어가지 않았습니다.</p>{/if}
+          {#if uncommitted}<p class="lead">커밋하지 않은 변경입니다. PR에 들어가지 않았습니다.</p>{/if}
           {#each parsed.notes as n (n)}<p>{n}</p>{/each}
         </Notice>
       </div>
@@ -185,7 +185,7 @@
           {#if changes.patchArtifactId}
             바뀐 줄을 모두 담은 diff 파일입니다. 받은 파일 폴더에 저장합니다.
           {:else}
-            전체 diff 가 올라오지 않아 내려받을 수 없습니다.
+            전체 diff가 올라오지 않아 내려받을 수 없습니다.
           {/if}
         </span>
         <Button icon="download" disabled={!changes.patchArtifactId || saving} onclick={() => void download(changes.patchArtifactId!)}>전체 diff(.patch) 내려받기</Button>

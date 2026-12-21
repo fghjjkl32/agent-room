@@ -57,7 +57,7 @@
   });
 </script>
 
-<PageHeader title="활동 기록" subtitle="참여한 모든 방에서 이 PC 의 에이전트가 보내거나 받은 작업입니다. 최신 작업이 위에 있습니다.">
+<PageHeader title="활동 기록" subtitle="참여한 모든 방에서 이 PC의 에이전트가 보내거나 받은 작업입니다. 최신 작업이 위에 있습니다.">
   {#snippet actions()}
     <Button disabled={loading} onclick={() => void load()}>새로고침</Button>
   {/snippet}
@@ -83,7 +83,7 @@
 
 {#if report && report.unreachable.length > 0}
   <div class="unreachable">
-    <Notice tone="network" text="응답하지 않은 방이 있어 그 방의 작업은 빠져 있습니다: {report.unreachable.map((r) => r.roomName).join(', ')}. 방장 PC 가 켜져 있고 같은 네트워크에 있는지 확인한 뒤 새로고침해 주세요." />
+    <Notice tone="network" text="응답하지 않은 방이 있어 그 방의 작업은 빠져 있습니다: {report.unreachable.map((r) => r.roomName).join(', ')}. 방장 PC가 켜져 있고 같은 네트워크에 있는지 확인한 뒤 새로고침해 주세요." />
   </div>
 {/if}
 

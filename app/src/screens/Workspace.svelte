@@ -154,8 +154,8 @@
   }
 
   const confirmText: Record<Confirm, { text: string; button: string }> = {
-    finish: { text: "마무리하면 남은 대기 요청을 취소하고, 지금까지의 커밋으로 PR 을 만듭니다.", button: "마무리 시작" },
-    close: { text: "닫으면 PR 을 만들지 않고 공동 작업 공간을 끝냅니다. 남은 대기 요청은 취소됩니다.", button: "공간 닫기" },
+    finish: { text: "마무리하면 남은 대기 요청을 취소하고, 지금까지의 커밋으로 PR을 만듭니다.", button: "마무리 시작" },
+    close: { text: "닫으면 PR을 만들지 않고 공동 작업 공간을 끝냅니다. 남은 대기 요청은 취소됩니다.", button: "공간 닫기" },
     leave: { text: "나가면 이 공동 작업 공간을 더는 볼 수 없고, 내 대기 요청은 취소됩니다.", button: "공간 나가기" },
   };
 
@@ -255,9 +255,9 @@
               <div class="group">
                 <p class="row muted">
                   {view.current
-                    ? "AI 가 막 시작했습니다. 읽은 파일, 고친 파일, 실행한 명령이 곧 여기에 쌓입니다."
+                    ? "AI가 막 시작했습니다. 읽은 파일, 고친 파일, 실행한 명령이 곧 여기에 쌓입니다."
                     : view.state === "open"
-                      ? "요청을 처리하면 AI 가 읽은 파일, 고친 파일, 실행한 명령이 여기에 쌓입니다."
+                      ? "요청을 처리하면 AI가 읽은 파일, 고친 파일, 실행한 명령이 여기에 쌓입니다."
                       : "남은 작업 기록이 없습니다."}
                 </p>
               </div>
@@ -277,9 +277,9 @@
                     <div><Button onclick={() => loadPatch(patchFor)}>다시 불러오기</Button></div>
                   </Notice>
                 {:else if !view.changes.patchArtifactId}
-                  <p class="note">diff 가 아직 올라오지 않았습니다.</p>
+                  <p class="note">diff가 아직 올라오지 않았습니다.</p>
                 {:else if !patch}
-                  <p class="note"><Spinner /> diff 를 불러오는 중입니다.</p>
+                  <p class="note"><Spinner /> diff를 불러오는 중입니다.</p>
                 {:else}
                   <DiffView text={patch.text} truncated={patch.truncated || view.changes.patchTruncated} only={pickedFile} />
                 {/if}

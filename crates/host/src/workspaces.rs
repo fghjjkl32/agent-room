@@ -1317,7 +1317,7 @@ impl Store {
                     "UPDATE workspaces SET state = 'finished', pr_url = ?1, ended_at = ?2 WHERE id = ?3",
                     (url, now, ws.id.as_str()),
                 )?;
-                system_tx(&tx, &ws.id, &format!("PR 을 만들었습니다: {url}"), now)?;
+                system_tx(&tx, &ws.id, &format!("PR을 만들었습니다: {url}"), now)?;
                 Store::audit(
                     &tx,
                     ws.owner_member.as_str(),

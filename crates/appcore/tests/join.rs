@@ -120,7 +120,7 @@ async fn self_join_is_auto_approved_and_saved() {
     let members = rooms.with(&room, |h| h.members().unwrap()).unwrap();
     assert!(members.iter().any(|m| m.name == "내 PC" && m.status == "approved"), "{members:?}");
     let e = self_join(home.path(), &rooms, &RoomId("other".into()), "내 PC", tokens).await.unwrap_err();
-    assert_eq!(e.message, "이 PC 가 방장인 방이 아닙니다.");
+    assert_eq!(e.message, "이 PC가 방장인 방이 아닙니다.");
     rooms.shutdown_all().await;
 }
 

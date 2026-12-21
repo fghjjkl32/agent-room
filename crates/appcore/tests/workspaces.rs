@@ -193,7 +193,7 @@ fn notices_question_once_done_and_pr() {
         vec![
             (
                 "workspace_question",
-                "'결제 화면' 공동 작업 공간에서 AI 가 답을 기다립니다."
+                "'결제 화면' 공동 작업 공간에서 AI가 답을 기다립니다."
             ),
             ("workspace_done", "'i2 요청' 요청이 끝났습니다.")
         ]

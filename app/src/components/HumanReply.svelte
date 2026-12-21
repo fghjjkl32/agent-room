@@ -56,7 +56,7 @@
   {#if !bare}
     <div class="head">
       <h3 id="reply-title">사람의 답이 필요합니다</h3>
-      <p>AI 가 스스로 정하지 못한 질문입니다. 보낸 답은 "사람 답변" 으로 표시되어 상대 AI 에게 전달됩니다.</p>
+      <p>AI가 스스로 정하지 못한 질문입니다. 보낸 답은 "사람 답변"으로 표시되어 상대 AI에게 전달됩니다.</p>
     </div>
     {#if question}<blockquote>{question.body}</blockquote>{/if}
   {/if}

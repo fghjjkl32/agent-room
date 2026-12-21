@@ -73,7 +73,7 @@ fn path_of(home: &Path) -> PathBuf {
 }
 
 fn read_err(e: impl std::fmt::Display) -> AppError {
-    AppError::msg(format!("runner.toml 을 읽지 못했습니다: {e}"))
+    AppError::msg(format!("runner.toml을 읽지 못했습니다: {e}"))
 }
 
 fn to_settings(t: &RunnerToml) -> Result<AgentSettings, AppError> {
@@ -161,13 +161,13 @@ pub fn save_settings(home: &Path, user_home: &Path, settings: &AgentSettings) ->
     };
     // Without the old file's [privacy] the save would drop protections: refuse instead.
     let privacy = match &old {
-        Some(t) => toml::from_str::<RunnerToml>(t).map_err(|e| AppError::msg(format!("지금 runner.toml 을 읽을 수 없어 [privacy] 를 지키지 못하므로 저장하지 않았습니다: {e}")))?.privacy,
+        Some(t) => toml::from_str::<RunnerToml>(t).map_err(|e| AppError::msg(format!("지금 runner.toml을 읽을 수 없어 [privacy]를 지키지 못하므로 저장하지 않았습니다: {e}")))?.privacy,
         None => toml::Table::new(),
     };
     let text = toml::to_string(&from_settings(settings, privacy)).map_err(|e| AppError::msg(format!("설정을 저장하지 못했습니다: {e}")))?;
     let (_, warnings) = RunnerConfig::from_toml_str(&text, user_home).map_err(|e| AppError::msg(format!("{e:#}")))?;
 
-    let fail = |e: std::io::Error| AppError::msg(format!("runner.toml 을 저장하지 못했습니다: {e}"));
+    let fail = |e: std::io::Error| AppError::msg(format!("runner.toml을 저장하지 못했습니다: {e}"));
     std::fs::create_dir_all(home).map_err(fail)?;
     if let Some(old) = &old {
         std::fs::write(home.join("runner.toml.bak"), old).map_err(fail)?;

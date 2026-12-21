@@ -133,7 +133,7 @@ fi
 if grep -q QUESTION_FIRST "$markers" && printf '%s' "$first" | grep -q '^# Agent Room 요청'; then
   room=$(sed -n 's/.*방 id \([0-9A-Za-z_-]*\),.*/\1/p' "$prompt_file" | head -n 1)
   task="${AGENT_ROOM_TASK_ID:-}"
-  mcp_reply "$room" "$task" "birthYear 는 숫자(연도 4자리)로 저장할까요? ANSWER_OK" false > /dev/null
+  mcp_reply "$room" "$task" "birthYear는 숫자(연도 4자리)로 저장할까요? ANSWER_OK" false > /dev/null
   thread=$(mktemp "${TMPDIR:-/tmp}/fake-agent.XXXXXX")
   i=0
   while [ $i -lt 60 ]; do

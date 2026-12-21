@@ -379,7 +379,7 @@ const sec=[
 ['감사 기록','누가 누구에게 무엇을 요청했고 결과가 어땠는지 모두 남깁니다.'],
 ['비밀 값 금지','요청 내용에 비밀번호, API 키 같은 값을 넣지 않도록 AI 지시문과 설정 화면에서 안내합니다.']];
 document.getElementById('secGrid').innerHTML=sec.map(s=>`<div class="card"><h3>${esc(s[0])}</h3><p>${esc(s[1])}</p></div>`).join('');
-const v1=['사용량 빌려주기: 전용 폴더 격리, 하루 작업 수 한도, 빌려준 내역','방 만들기, 초대 코드, 참여 승인, 같은 네트워크 방 자동 발견','네트워크 안내 문구 3곳과 같은 대역 사전 확인','로컬 MCP 서버와 도구 7개','러너: Claude Code, Codex 실행','에이전트 지정 요청과 공용 대기열','자동화 수준 A (PR까지)','작업 범위 제한: 방장과 멤버가 허용할 저장소·폴더 지정','결과물 파일 주고받기','GitHub·Bitbucket PR 생성','받은 질문에 AI가 먼저 답하고 어려우면 사람에게 넘기기','대화 상한, 데스크톱 알림, 트레이 상주, 로그인 시 자동 실행','macOS 설치 파일과 한 줄 설치 명령: 방장 PC가 사내망에서 설치 파일을 제공하고, 초대 화면에 curl http://방장IP:7420/install.sh | sh 를 함께 표시'];
+const v1=['사용량 빌려주기: 전용 폴더 격리, 하루 작업 수 한도, 빌려준 내역','방 만들기, 초대 코드, 참여 승인, 같은 네트워크 방 자동 발견','네트워크 안내 문구 3곳과 같은 대역 사전 확인','로컬 MCP 서버와 도구 7개','러너: Claude Code, Codex 실행','에이전트 지정 요청과 공용 대기열','자동화 수준 A (PR까지)','작업 범위 제한: 방장과 멤버가 허용할 저장소·폴더 지정','결과물 파일 주고받기','GitHub·Bitbucket PR 생성','받은 질문에 AI가 먼저 답하고 어려우면 사람에게 넘기기','대화 상한, 데스크톱 알림, 트레이 상주, 로그인 시 자동 실행','macOS 설치 파일과 한 줄 설치 명령: 방장 PC가 사내망에서 설치 파일을 제공하고, 초대 화면에 curl http://방장IP:7420/install.sh | sh를 함께 표시'];
 const v2=['자동화 수준 B·C','빌려주기 시간대 설정','OS 수준 격리(별도 계정·샌드박스)','Windows 설치 파일, 코드 서명, 한 줄 설치 명령 (irm … | iex)','Claude Code, Codex 외 다른 AI 실행 템플릿'];
 document.getElementById('v1List').innerHTML=v1.map(x=>`<li>${esc(x)}</li>`).join('');
 document.getElementById('v2List').innerHTML=v2.map(x=>`<li>${esc(x)}</li>`).join('');

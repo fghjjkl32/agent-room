@@ -75,7 +75,7 @@ async fn bridge_emits_member_pending_and_thread_updated() {
     wait_for("thread-updated", &ui, |e| *e == updated).await;
     htx.send(HumanNeeded { task_id: task.clone() }).unwrap();
     let h = wait_for("human notice", &notices, |n| n.kind == "human_needed").await;
-    assert_eq!(h.body, "'로그인 고치기' 작업에 AI 가 확실히 답하지 못한 질문이 있습니다.");
+    assert_eq!(h.body, "'로그인 고치기' 작업에 AI가 확실히 답하지 못한 질문이 있습니다.");
     stranger.finish(&task, TaskState::Done, "됐습니다", &lease).await.unwrap();
     let done = wait_for("done notice", &notices, |n| n.kind == "task_done").await;
     assert_eq!((done.body.as_str(), done.room.as_ref(), done.task.as_ref()), ("'로그인 고치기' 작업이 끝났습니다.", Some(&room), Some(&task)));
@@ -172,7 +172,7 @@ async fn workspace_changed_becomes_workspace_updated() {
     let q = proto::PostMessage { from: agent.clone(), kind: proto::MsgKind::Question, body: "어느 색인가요?".into(), needs_human: false, answered_by: None };
     client.post_message(&item, &q).await.unwrap();
     let asked = wait_for("question notice", &notices, |n| n.kind == "workspace_question").await;
-    assert_eq!((asked.title.as_str(), asked.body.as_str()), ("AI 질문", "'결제 화면' 공동 작업 공간에서 AI 가 답을 기다립니다."));
+    assert_eq!((asked.title.as_str(), asked.body.as_str()), ("AI 질문", "'결제 화면' 공동 작업 공간에서 AI가 답을 기다립니다."));
     assert_eq!((asked.room.as_ref(), asked.workspace.as_ref()), (Some(&room), Some(&ws)));
     client.finish(&item, TaskState::Done, "바꿨습니다", &lease).await.unwrap();
     let done = wait_for("done notice", &notices, |n| n.kind == "workspace_done").await;

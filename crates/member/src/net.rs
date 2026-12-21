@@ -50,9 +50,9 @@ pub enum NetHint {
 /// Fixed user-facing guidance (spec §7); the wording is part of the product.
 pub fn network_notice(h: NetHint) -> &'static str {
     match h {
-        NetHint::Create => "같은 사무실 네트워크(같은 사내 Wi-Fi 또는 유선망)에 있는 사람만 참여할 수 있습니다. 게스트 Wi-Fi 나 VPN 에 연결된 사람은 참여할 수 없습니다.",
+        NetHint::Create => "같은 사무실 네트워크(같은 사내 Wi-Fi 또는 유선망)에 있는 사람만 참여할 수 있습니다. 게스트 Wi-Fi나 VPN에 연결된 사람은 참여할 수 없습니다.",
         NetHint::Join => "방장과 같은 사무실 네트워크에 연결되어 있어야 참여할 수 있습니다.",
-        NetHint::ConnectFailed => "방장 PC 에 연결하지 못했습니다. 방장과 같은 사무실 네트워크에 있는지, 게스트 Wi-Fi 나 VPN 에 연결되어 있지 않은지 확인해 주세요. 방장 PC 가 켜져 있는지도 확인해 주세요.",
+        NetHint::ConnectFailed => "방장 PC에 연결하지 못했습니다. 방장과 같은 사무실 네트워크에 있는지, 게스트 Wi-Fi나 VPN에 연결되어 있지 않은지 확인해 주세요. 방장 PC가 켜져 있는지도 확인해 주세요.",
     }
 }
 
@@ -79,12 +79,12 @@ mod tests {
     fn network_notice_copy_is_exact() {
         assert_eq!(
             network_notice(NetHint::Create),
-            "같은 사무실 네트워크(같은 사내 Wi-Fi 또는 유선망)에 있는 사람만 참여할 수 있습니다. 게스트 Wi-Fi 나 VPN 에 연결된 사람은 참여할 수 없습니다."
+            "같은 사무실 네트워크(같은 사내 Wi-Fi 또는 유선망)에 있는 사람만 참여할 수 있습니다. 게스트 Wi-Fi나 VPN에 연결된 사람은 참여할 수 없습니다."
         );
         assert_eq!(network_notice(NetHint::Join), "방장과 같은 사무실 네트워크에 연결되어 있어야 참여할 수 있습니다.");
         assert_eq!(
             network_notice(NetHint::ConnectFailed),
-            "방장 PC 에 연결하지 못했습니다. 방장과 같은 사무실 네트워크에 있는지, 게스트 Wi-Fi 나 VPN 에 연결되어 있지 않은지 확인해 주세요. 방장 PC 가 켜져 있는지도 확인해 주세요."
+            "방장 PC에 연결하지 못했습니다. 방장과 같은 사무실 네트워크에 있는지, 게스트 Wi-Fi나 VPN에 연결되어 있지 않은지 확인해 주세요. 방장 PC가 켜져 있는지도 확인해 주세요."
         );
     }
 

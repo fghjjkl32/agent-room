@@ -155,7 +155,7 @@
   }
 </script>
 
-<PageHeader title="내 에이전트 설정" subtitle="이 PC 의 AI 가 방에서 어떤 일을 받아 어디에서 일할지 정합니다. 저장하면 러너가 새 설정으로 다시 시작합니다." />
+<PageHeader title="내 에이전트 설정" subtitle="이 PC의 AI가 방에서 어떤 일을 받아 어디에서 일할지 정합니다. 저장하면 러너가 새 설정으로 다시 시작합니다." />
 
 {#if loadError}
   <Notice tone="error" text={loadError}>
@@ -195,12 +195,12 @@
                   {#if d?.path}
                     <br />찾은 위치: <span class="mono">{d.path}</span>
                   {:else if d}
-                    <br /><span class="missing" role="alert">이 PC 에서 <span class="mono">{agent.runtime}</span> 명령을 찾지 못했습니다. 설치한 뒤 앱을 다시 열어 주세요.</span>
+                    <br /><span class="missing" role="alert">이 PC에서 <span class="mono">{agent.runtime}</span> 명령을 찾지 못했습니다. 설치한 뒤 앱을 다시 열어 주세요.</span>
                   {:else}
-                    (러너의 PATH 에서 찾습니다)
+                    (러너의 PATH에서 찾습니다)
                   {/if}
                 {:else}
-                  실행 명령이 없습니다. runner.toml 에 command_template 을 적어 주세요.
+                  실행 명령이 없습니다. runner.toml에 command_template을 적어 주세요.
                 {/if}
               </p>
             </div>
@@ -222,7 +222,7 @@
     {:else}
       <section>
         <h2 class="section-title">에이전트</h2>
-        <div class="group"><div class="row muted">아직 등록한 에이전트가 없습니다. 에이전트를 추가하면 이 PC 의 AI 가 방에서 요청을 받습니다.</div></div>
+        <div class="group"><div class="row muted">아직 등록한 에이전트가 없습니다. 에이전트를 추가하면 이 PC의 AI가 방에서 요청을 받습니다.</div></div>
       </section>
     {/each}
     <div class="under"><Button icon="plus" onclick={addAgent}>에이전트 추가</Button></div>
@@ -255,7 +255,7 @@
         {:else if warnings !== null}
           <span class="ok">저장했습니다. 러너를 다시 시작합니다.</span>
         {:else}
-          runner.toml 에 저장됩니다.
+          runner.toml에 저장됩니다.
         {/if}
       </div>
       <Button variant="primary" type="submit" disabled={busy || !dirty}>설정 저장</Button>
@@ -292,7 +292,7 @@
     <div class="row">
       <label class="toggle-label" for="autostart">
         <span>로그인 시 자동 실행</span>
-        <span class="hint">맥에 로그인하면 Agent Room 이 메뉴 막대에서 바로 시작합니다.</span>
+        <span class="hint">맥에 로그인하면 Agent Room이 메뉴 막대에서 바로 시작합니다.</span>
       </label>
       <input id="autostart" class="switch" type="checkbox" role="switch" checked={status?.autostart ?? false} disabled={status === null} onchange={(e) => void toggleAutostart(e.currentTarget.checked)} />
     </div>
@@ -306,7 +306,7 @@
     <div class="row">
       <span class="toggle-label">
         <span>처음 소개</span>
-        <span class="hint">Agent Room 이 어떤 앱인지 그림으로 다시 봅니다.</span>
+        <span class="hint">Agent Room이 어떤 앱인지 그림으로 다시 봅니다.</span>
       </span>
       <Button disabled={dirty} onclick={() => startIntro()}>처음 소개 다시 보기</Button>
     </div>
@@ -327,11 +327,11 @@
   <div class="group">
     <div class="row note-row">
       <span class="note-key">개인 정보</span>
-      <p>메신저 대화, 메일, 브라우저 데이터, 키체인, 사진, 개인 문서, 연락처·캘린더 같은 PC 주인의 개인 정보는 어떤 요청으로도 이 PC 밖으로 나가지 않습니다. 러너가 실행하는 AI 는 운영체제 격리 안에서 돌아 이 위치를 읽을 수 없습니다.</p>
+      <p>메신저 대화, 메일, 브라우저 데이터, 키체인, 사진, 개인 문서, 연락처·캘린더 같은 PC 주인의 개인 정보는 어떤 요청으로도 이 PC 밖으로 나가지 않습니다. 러너가 실행하는 AI는 운영체제 격리 안에서 돌아 이 위치를 읽을 수 없습니다.</p>
     </div>
     <div class="row note-row">
       <span class="note-key">비밀 값</span>
-      <p>토큰, 비밀번호, .env 같은 비밀 값은 요청 본문에 직접 적지 마세요. Agent Room 토큰과 Claude 실행 토큰은 AI 에게 넘기지 않습니다. 프로젝트 작업에 꼭 필요한 .env 나 프로젝트 API 키는 AI 가 작업 폴더 안에서 다룰 수 있습니다.</p>
+      <p>토큰, 비밀번호, .env 같은 비밀 값은 요청 본문에 직접 적지 마세요. Agent Room 토큰과 Claude 실행 토큰은 AI에게 넘기지 않습니다. 프로젝트 작업에 꼭 필요한 .env나 프로젝트 API 키는 AI가 작업 폴더 안에서 다룰 수 있습니다.</p>
     </div>
     <div class="row note-row">
       <span class="note-key">브랜치 보호</span>
@@ -340,9 +340,9 @@
   </div>
   {#if settings && settings.privacy.trim()}
     <details class="privacy">
-      <summary>runner.toml 의 [privacy] 설정 (읽기 전용)</summary>
+      <summary>runner.toml의 [privacy] 설정 (읽기 전용)</summary>
       <pre>{settings.privacy}</pre>
-      <p class="foot">이 설정은 앱에서 바꾸지 않고 저장할 때 그대로 지킵니다. 바꾸려면 runner.toml 을 직접 고쳐 주세요.</p>
+      <p class="foot">이 설정은 앱에서 바꾸지 않고 저장할 때 그대로 지킵니다. 바꾸려면 runner.toml을 직접 고쳐 주세요.</p>
     </details>
   {/if}
 </section>

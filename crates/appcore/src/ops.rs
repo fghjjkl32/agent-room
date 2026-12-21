@@ -9,7 +9,7 @@ use proto::RoomId;
 
 /// The member name this PC uses in the rooms it hosts.
 pub const SELF_MEMBER_NAME: &str = "방장";
-const NOT_JOINED: &str = "이 PC 가 참여한 방이 아닙니다.";
+const NOT_JOINED: &str = "이 PC가 참여한 방이 아닙니다.";
 const EMPTY_NAME: &str = "이름을 적어 주세요.";
 
 impl App {
