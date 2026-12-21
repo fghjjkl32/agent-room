@@ -37,7 +37,7 @@ const HELPERS = `
   };
 `;
 
-/** name, hash route, optional ?scenario= or raw query, optional in-page action, optional themes. */
+/** name, hash route, optional ?scenario= or raw query, optional in-page action, optional themes, optional wait (ms). */
 const SHOTS = [
   { name: "rooms", route: "rooms" },
   { name: "rooms-empty", route: "rooms", scenario: "empty" },
@@ -67,6 +67,19 @@ const SHOTS = [
   ),
   ...["owner", "participant"].map((viewer) => ({ name: `workspace-paused-${viewer}`, route: "workspace/r-web/w-payment", query: `?ws=running&viewer=${viewer}&paused=1`, themes: ["light"] })),
   { name: "workspace-running-owner-changes", route: "workspace/r-web/w-payment", query: "?ws=running&viewer=owner", action: `clickText("변경 내용");`, themes: ["light", "dark"] },
+  // First-run onboarding: the welcome slides and each tour step (they switch screens themselves).
+  ...[1, 2, 3, 4].map((n) => ({ name: `onboarding-intro-${n}`, route: "rooms", query: `?onboarding=intro&slide=${n}` })),
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ name: `onboarding-tour-${n}`, route: "rooms", query: `?onboarding=tour&step=${n}`, wait: 1600 })),
+  // The tour overlay takes every click outside its card, the spotlight included.
+  {
+    name: "onboarding-tour-blocks-clicks",
+    route: "rooms",
+    query: "?onboarding=tour&step=1",
+    wait: 1600,
+    themes: ["light"],
+    action: `for (const [x, y] of [[100, 32], [100, 100], [700, 400]]) { const el = document.elementFromPoint(x, y); if (!el || !el.closest('[data-onboarding="tour"]')) throw new Error("tour overlay does not cover " + x + "," + y + ": " + (el && el.outerHTML.slice(0, 80))); }`,
+  },
+  { name: "onboarding-tour-8-no-room", route: "rooms", query: "?onboarding=tour&step=8&scenario=empty", wait: 2000 },
 ];
 
 /** `APP_SHOTS_ONLY=workspace-` keeps the shots whose name starts with it. */
@@ -162,7 +175,7 @@ async function main() {
         const loaded = cdp.once("Page.loadEventFired");
         await cdp.send("Page.navigate", { url: `http://localhost:${PORT}/${query}#${shot.route}` });
         await loaded;
-        await sleep(500);
+        await sleep(shot.wait ?? 500);
         if (shot.action) {
           const r = await cdp.send("Runtime.evaluate", { expression: `(() => { ${HELPERS} ${shot.action} })()`, awaitPromise: true });
           if (r.exceptionDetails) throw new Error(`${shot.name}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);

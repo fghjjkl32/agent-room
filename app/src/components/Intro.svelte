@@ -109,6 +109,8 @@
     border-bottom: 1px solid var(--separator);
   }
   .text {
+    /* Room for the last slide's extra line, so the dialog keeps its size between slides. */
+    min-height: 150px;
     padding: var(--space-3) var(--space-5) 0;
   }
   .progress {

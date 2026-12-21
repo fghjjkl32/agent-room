@@ -56,14 +56,14 @@
       <circle cx="44" cy="45" r="1.6" />
     </g>
     <text class="label strong" x="62" y="44">사무실 네트워크의 방</text>
-    {@render laptop(92, 128, "나", true)}
-    {@render laptop(240, 104, "동료", false)}
-    {@render laptop(388, 128, "동료", false)}
-    <path class="flow" d="M140 104C160 78 176 72 190 74" marker-end="url(#intro-arrow)" />
-    <path class="flow ok" d="M192 136C176 150 160 150 142 142" marker-end="url(#intro-arrow-ok)" />
-    <path class="link" d="M290 104C312 100 326 104 340 116" />
-    {@render chip(160, 66, "요청", "accent")}
-    {@render chip(168, 160, "결과", "ok")}
+    {@render laptop(80, 128, "나", true)}
+    {@render laptop(256, 106, "동료", false)}
+    {@render laptop(400, 128, "동료", false)}
+    <path class="flow" d="M128 94C142 72 176 66 204 84" marker-end="url(#intro-arrow)" />
+    <path class="flow ok" d="M206 132C186 152 160 156 132 148" marker-end="url(#intro-arrow-ok)" />
+    <path class="link" d="M306 104C322 102 336 106 350 116" />
+    {@render chip(162, 64, "요청", "accent")}
+    {@render chip(170, 172, "결과", "ok")}
   {:else if art === "sandbox"}
     <rect class="room" x="14" y="12" width="214" height="196" rx="18" />
     <text class="label strong" x="121" y="40" text-anchor="middle">격리된 작업 공간</text>
@@ -147,8 +147,8 @@
     {@render person(150, 194, true)}
     {@render person(240, 194, true)}
     {@render person(330, 194, true)}
-    {@render robot(420, 110, 1.4)}
-    <path class="flow" d="M400 110h-6" marker-end="url(#intro-arrow)" />
+    {@render robot(434, 92, 1.4)}
+    <text class="label" x="434" y="134" text-anchor="middle">AI</text>
   {/if}
 </svg>
 
