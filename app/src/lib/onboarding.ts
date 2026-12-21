@@ -24,12 +24,12 @@ export const SLIDES: readonly Slide[] = [
   {
     art: "sandbox",
     title: "내 PC 의 AI 가 격리된 곳에서 일합니다",
-    body: "동료의 요청은 내 PC 의 AI 가 처리합니다. 카카오톡, 슬랙 DM, 브라우저, 키체인, 개인 파일에는 닿지 않고, 작업할 프로젝트 폴더와 그 안의 비밀 값만 다룹니다.",
+    body: "동료의 요청은 내 PC 의 AI 가 처리합니다. 카카오톡, 슬랙 DM, 브라우저, 키체인, 개인 파일에는 닿지 않고, 작업 폴더 안에서만 일하고, 프로젝트에 필요한 .env 같은 값도 그 안에서만 다룹니다.",
   },
   {
     art: "pr",
     title: "결과는 PR 로 돌아옵니다",
-    body: "작업이 끝나면 PR 이 만들어집니다. 스레드의 변경 내용에서 AI 가 고친 코드를 파일별로 확인할 수 있습니다.",
+    body: "코드 작업이 끝나면 PR 이 만들어집니다. 스레드의 변경 내용에서 AI 가 고친 코드를 파일별로 확인할 수 있습니다.",
   },
   {
     art: "together",
@@ -64,7 +64,7 @@ export const STEPS: readonly Step[] = [
   {
     target: "claude-token",
     title: "Claude 실행 토큰",
-    body: "실제 작업을 받기 전에 먼저 등록해야 합니다. 터미널에서 claude setup-token 으로 만든 토큰을 붙여 넣고 저장합니다. 이 토큰은 AI 에게 넘기지 않습니다.",
+    body: "Claude 로 일하려면 먼저 등록해야 합니다. 터미널에서 claude setup-token 으로 만든 토큰을 붙여 넣고 저장합니다. 토큰이 없으면 기본 Claude 명령을 쓰는 할 줄 아는 일은 방에 등록되지 않습니다.",
     screen: "agents",
   },
   {
@@ -83,7 +83,7 @@ export const STEPS: readonly Step[] = [
   {
     target: "mcp",
     title: "작업 요청 보내기",
-    body: "요청은 내 AI 클라이언트(Claude Code 등)에서 보냅니다. 이 명령을 AI 클라이언트에 넣으면 그 AI 가 방의 동료 에이전트에게 일을 맡기고 결과를 받습니다.",
+    body: "요청은 내 AI 클라이언트(Claude Code 등)에서 보냅니다. 이 명령을 AI 클라이언트에 넣으면 그 AI 가 동료 에이전트에게 일을 맡기고 결과를 받습니다. 이 PC 전용 토큰이 들어 있으니 다른 사람에게 보내지 마세요.",
     screen: "agents",
   },
   {
@@ -229,14 +229,16 @@ export function cardOrigin(target: Rect | null, card: Size, win: Size): { x: num
   const clampX = (x: number): number => Math.max(MARGIN, Math.min(x, win.w - card.w - MARGIN));
   const clampY = (y: number): number => Math.max(MARGIN, Math.min(y, win.h - card.h - MARGIN));
   const centre = { x: (win.w - card.w) / 2, y: (win.h - card.h) / 2 };
-  if (!target) return { x: Math.max(MARGIN, centre.x), y: Math.max(MARGIN, centre.y) };
+  // No target, or one clipped away to nothing (off screen): centred.
+  if (!target || target.w <= 0 || target.h <= 0) return { x: Math.max(MARGIN, centre.x), y: Math.max(MARGIN, centre.y) };
   // A target that covers most of the window: keep the card centred on it.
   if (target.w > win.w * 0.6 && target.h > win.h * 0.5) {
     return { x: clampX(target.x + (target.w - card.w) / 2), y: clampY(target.y + (target.h - card.h) / 2) };
   }
-  if (bottom(target) + GAP + card.h + MARGIN <= win.h) return { x: clampX(target.x), y: bottom(target) + GAP };
-  if (target.y - GAP - card.h >= MARGIN) return { x: clampX(target.x), y: target.y - GAP - card.h };
-  if (right(target) + GAP + card.w + MARGIN <= win.w) return { x: right(target) + GAP, y: clampY(target.y) };
-  if (target.x - GAP - card.w >= MARGIN) return { x: target.x - GAP - card.w, y: clampY(target.y) };
+  // Every branch is clamped, so a target partly outside the window still keeps the card inside.
+  if (bottom(target) + GAP + card.h + MARGIN <= win.h) return { x: clampX(target.x), y: clampY(bottom(target) + GAP) };
+  if (target.y - GAP - card.h >= MARGIN) return { x: clampX(target.x), y: clampY(target.y - GAP - card.h) };
+  if (right(target) + GAP + card.w + MARGIN <= win.w) return { x: clampX(right(target) + GAP), y: clampY(target.y) };
+  if (target.x - GAP - card.w >= MARGIN) return { x: clampX(target.x - GAP - card.w), y: clampY(target.y) };
   return { x: clampX(centre.x), y: clampY(centre.y) };
 }

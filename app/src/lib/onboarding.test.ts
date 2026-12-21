@@ -132,3 +132,14 @@ describe("card placement", () => {
     expect(r.y + r.h).toBe(100);
   });
 });
+
+describe("card placement off screen", () => {
+  it("centres the card for a target clipped away and clamps a target below the window", () => {
+    const win = { w: 1100, h: 720 };
+    const card = { w: 380, h: 220 };
+    expect(cardOrigin({ x: 300, y: 720, w: 500, h: 0 }, card, win)).toEqual({ x: (1100 - 380) / 2, y: (720 - 220) / 2 });
+    const o = cardOrigin({ x: 300, y: 900, w: 500, h: 80 }, card, win);
+    expect(o.y + card.h).toBeLessThanOrEqual(win.h);
+    expect(o.y).toBeGreaterThanOrEqual(0);
+  });
+});

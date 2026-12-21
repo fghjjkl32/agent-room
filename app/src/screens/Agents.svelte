@@ -301,16 +301,18 @@
         <span>처음 소개</span>
         <span class="hint">Agent Room 이 어떤 앱인지 그림으로 다시 봅니다.</span>
       </span>
-      <Button onclick={() => startIntro()}>처음 소개 다시 보기</Button>
+      <Button disabled={dirty} onclick={() => startIntro()}>처음 소개 다시 보기</Button>
     </div>
     <div class="row">
       <span class="toggle-label">
         <span>튜토리얼</span>
         <span class="hint">화면을 차례로 짚으며 처음 쓰는 순서를 안내합니다.</span>
       </span>
-      <Button onclick={() => startTour()}>튜토리얼 다시 보기</Button>
+      <Button disabled={dirty} onclick={() => startTour()}>튜토리얼 다시 보기</Button>
     </div>
   </div>
+  <!-- The tour moves between screens, which would drop unsaved settings. -->
+  {#if dirty}<p class="foot">저장하지 않은 설정이 있습니다. 설정을 먼저 저장해야 다시 볼 수 있습니다.</p>{/if}
 </section>
 
 <section aria-labelledby="safety-title">

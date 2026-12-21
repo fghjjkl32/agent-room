@@ -31,7 +31,11 @@
     if ($onboarding.kind === "off" && shouldAutoStart(loadDone(), ipcMode())) startIntro();
     void loadRooms();
     const offRooms = onEvent("rooms-changed", () => void loadRooms());
-    const offNav = onEvent("navigate", (p) => navigate(p.route));
+    // A tray or notification click ends the onboarding first, so the screen it opens is usable.
+    const offNav = onEvent("navigate", (p) => {
+      if ($onboarding.kind !== "off") finishOnboarding();
+      navigate(p.route);
+    });
     return () => {
       offRooms();
       offNav();
@@ -39,7 +43,7 @@
   });
 </script>
 
-<div class="shell">
+<div class="shell" inert={$onboarding.kind !== "off"}>
   <Sidebar {rooms} current={$route} />
   <main>
     <div class="content" class:wide={$route.name === "workspace"}>

@@ -1,6 +1,6 @@
 <script lang="ts">
   // The welcome slides shown on first launch: what Agent Room is, picture first.
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import Button from "./Button.svelte";
   import IntroArt from "./IntroArt.svelte";
   import { isFirst, isLast, label, next, prev, progress, SLIDES, type Progress } from "../lib/onboarding";
@@ -13,13 +13,21 @@
   const current = $derived(SLIDES[p.index]);
   let dialog: HTMLDivElement | undefined = $state();
 
+  /** The buttons change between slides; keep focus in the dialog when the focused one goes away. */
+  async function keepFocus(): Promise<void> {
+    await tick();
+    if (dialog && !dialog.contains(document.activeElement)) dialog.focus();
+  }
+
   function forward(): void {
     const n = next(p);
     if (n) p = n;
+    void keepFocus();
   }
 
   function back(): void {
     p = prev(p);
+    void keepFocus();
   }
 
   function onkey(e: KeyboardEvent): void {
@@ -28,7 +36,7 @@
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const isButton = e.target instanceof HTMLButtonElement;
+    const isButton = e.target instanceof HTMLButtonElement && !!dialog?.contains(e.target);
     if (e.key === "Escape") onclose();
     else if (e.key === "ArrowRight" || (e.key === "Enter" && !isButton)) isLast(p) ? onstarttour() : forward();
     else if (e.key === "ArrowLeft") back();
@@ -38,9 +46,13 @@
   }
 
   onMount(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog?.focus();
     window.addEventListener("keydown", onkey, true);
-    return () => window.removeEventListener("keydown", onkey, true);
+    return () => {
+      window.removeEventListener("keydown", onkey, true);
+      if (opener?.isConnected) opener.focus();
+    };
   });
 </script>
 

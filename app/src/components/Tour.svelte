@@ -15,6 +15,8 @@
   const WAIT_MS = 1200;
   const SPOT_PAD = 6;
   const HOLE_R = 10;
+  /** Room left above a target scrolled into view. */
+  const SCROLL_TOP = 24;
 
   // svelte-ignore state_referenced_locally
   let p: Progress = $state(progress(STEPS.length, step)!);
@@ -50,7 +52,10 @@
   // Bumped on every step change so a slow `listRooms` from an older step does nothing.
   let generation = 0;
   let stepStarted = 0;
-  let scrolled = false;
+  /** Scrolls done for this step: once to bring the target in, again if loading pushed it away. */
+  let scrolls = 0;
+  /** The step's screen is not on yet (waiting for the room list): the old screen is not measured. */
+  let navigating = false;
 
   async function show(index: number): Promise<void> {
     const gen = ++generation;
@@ -58,18 +63,41 @@
     hole = null;
     missing = false;
     settled = false;
-    scrolled = false;
+    scrolls = 0;
+    navigating = true;
+    stepStarted = performance.now();
     const s = STEPS[index];
     const r = await screenRoute(s.screen);
     if (gen !== generation) return;
     navigate(r);
+    navigating = false;
     stepStarted = performance.now();
     if (s.target === null) {
       missing = true;
       settled = true;
     }
-    await tick();
-    card?.focus();
+  }
+
+  // The card is hidden until it has a place; focus it once it shows (a hidden element takes no focus).
+  $effect(() => {
+    if (settled && card) void tick().then(() => card?.focus());
+  });
+
+  const MAX_SCROLLS = 4;
+
+  function setHole(next: Rect | null): void {
+    const same = next === hole || (next && hole && next.x === hole.x && next.y === hole.y && next.w === hole.w && next.h === hole.h);
+    if (!same) hole = next;
+  }
+
+  /**
+   * Scroll the screen so the target sits near its top, leaving room for the card below. Only the
+   * main column scrolls: `scrollIntoView` would also scroll the window itself at the end of a page.
+   */
+  function bringIn(el: HTMLElement): void {
+    const box = el.closest("main");
+    if (!box) return;
+    box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - SCROLL_TOP;
   }
 
   /** One frame: where the target is now. */
@@ -80,20 +108,23 @@
       cardH = card.offsetHeight;
     }
     const s = current;
-    if (s.target === null) return;
+    if (s.target === null || navigating) return;
     const el = document.querySelector<HTMLElement>(`[data-tour="${s.target}"]`);
     const r = el?.getBoundingClientRect();
     if (el && r && r.width > 0 && r.height > 0) {
-      if (!scrolled) {
-        scrolled = true;
-        el.scrollIntoView({ block: "center", inline: "nearest" });
+      // Scroll it into view first, and again if the screen finished loading and pushed it out.
+      const out = r.bottom > win.h || r.top < 0;
+      if (scrolls === 0 || (out && scrolls < MAX_SCROLLS)) {
+        scrolls++;
+        bringIn(el);
         return; // measure after the scroll
       }
-      hole = paddedWithin({ x: r.left, y: r.top, w: r.width, h: r.height }, SPOT_PAD, win);
+      const h = paddedWithin({ x: r.left, y: r.top, w: r.width, h: r.height }, SPOT_PAD, win);
+      setHole(h.w > 0 && h.h > 0 ? h : null);
       missing = false;
       settled = true;
     } else {
-      hole = null;
+      setHole(null);
       if (performance.now() - stepStarted > WAIT_MS) {
         missing = true;
         settled = true;
@@ -118,7 +149,8 @@
     }
     // App and system shortcuts (⌘Q, ⌘W, …) keep working.
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const isButton = e.target instanceof HTMLButtonElement;
+    // Only the card's own buttons; anything focused behind the overlay gets no keys.
+    const isButton = e.target instanceof HTMLButtonElement && !!card?.contains(e.target);
     if (e.key === "Escape") onclose();
     else if (e.key === "ArrowRight") forward();
     else if (e.key === "ArrowLeft") back();
@@ -131,6 +163,8 @@
   }
 
   onMount(() => {
+    // Give focus back to what started the tour (e.g. 튜토리얼 다시 보기) when it ends.
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     void show(p.index);
     let frame = requestAnimationFrame(function loop() {
       locate();
@@ -140,6 +174,7 @@
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener("keydown", onkey, true);
+      if (opener?.isConnected) opener.focus();
     };
   });
 

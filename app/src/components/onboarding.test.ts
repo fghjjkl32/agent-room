@@ -93,4 +93,13 @@ describe("first-run onboarding", () => {
     await fireEvent.click(await screen.findByRole("button", { name: "처음 소개 다시 보기" }));
     expect(await screen.findByRole("dialog", { name: SLIDES[0].title })).toBeTruthy();
   });
+
+  it("keeps the replay buttons off while agent settings are unsaved", async () => {
+    render(App);
+    navigate({ name: "agents" });
+    const name = (await screen.findByLabelText("이름", { selector: "#agent-0-name" })) as HTMLInputElement;
+    await fireEvent.input(name, { target: { value: name.value + "-x" } });
+    await waitFor(() => expect((screen.getByRole("button", { name: "튜토리얼 다시 보기" }) as HTMLButtonElement).disabled).toBe(true));
+    expect((screen.getByRole("button", { name: "처음 소개 다시 보기" }) as HTMLButtonElement).disabled).toBe(true);
+  });
 });
