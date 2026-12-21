@@ -22,7 +22,7 @@ const tab = (name: string) => screen.findByRole("tab", { name: new RegExp(`^${na
 describe("Thread", () => {
   it("shows the four tabs and the progress of a finished task", async () => {
     open("t-done");
-    for (const name of ["대화", "작업 내역", "변경 내용", "결과"]) expect(await tab(name)).toBeTruthy();
+    for (const name of ["대화", "작업 기록", "변경 내용", "결과"]) expect(await tab(name)).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "로그인 화면 버튼 색 바꾸기" })).toBeTruthy();
     expect(screen.getByText("완료", { selector: ".state" })).toBeTruthy();
     expect((await tab("대화")).getAttribute("aria-selected")).toBe("true");
@@ -50,21 +50,21 @@ describe("Thread", () => {
     const reply = vi.spyOn(ipc, "replyAsHuman");
     open("t-paused");
     const form = await screen.findByRole("form", { name: "사람의 답이 필요합니다" });
-    expect(within(form).getByText("기존 결제 API 를 유지할까요, 새 API 로 바꿀까요?")).toBeTruthy();
+    expect(within(form).getByText("기존 결제 API를 유지할까요, 새 API로 바꿀까요?")).toBeTruthy();
     await fireEvent.click(within(form).getByRole("button", { name: "답장 보내기" }));
     expect(within(form).getByRole("alert").textContent).toContain("답장 내용을 적어 주세요.");
     expect(reply).not.toHaveBeenCalled();
 
-    await fireEvent.input(within(form).getByLabelText("답장"), { target: { value: "새 API 로 바꿔 주세요." } });
+    await fireEvent.input(within(form).getByLabelText("답장"), { target: { value: "새 API로 바꿔 주세요." } });
     await fireEvent.click(within(form).getByRole("button", { name: "답장 보내기" }));
-    expect(reply).toHaveBeenCalledWith("r-web", "t-paused", "새 API 로 바꿔 주세요.");
+    expect(reply).toHaveBeenCalledWith("r-web", "t-paused", "새 API로 바꿔 주세요.");
     expect(await screen.findByText("사람 답변")).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole("form", { name: "사람의 답이 필요합니다" })).toBeNull());
   });
 
   it("groups the work log by step and filters by kind", async () => {
     open("t-claimed");
-    await fireEvent.click(await tab("작업 내역"));
+    await fireEvent.click(await tab("작업 기록"));
     const groups = screen.getAllByText(/^(읽은 파일|고친 파일|실행한 명령|기타) \d+(개|번|건)$/);
     expect(groups[0].textContent).toBe("기타 1건");
     expect(groups[1].textContent).toBe("읽은 파일 6개");
@@ -95,12 +95,12 @@ describe("Thread", () => {
 
   it("says so when the change was not committed", async () => {
     const d = await ipc.threadDetail("r-web", "t-done");
-    d.changes = { summary: "변경 내용: 파일 1개, +2 −0 (커밋되지 않음)\n- 추가 notes.md (+2 −0)\n이 변경은 커밋되지 않아 PR 에 들어가지 않습니다. 받는 쪽 PC 의 작업 복사본에 남아 있습니다.\n전체 diff 를 올리지 못했습니다: 연결 끊김", patchArtifactId: null };
+    d.changes = { summary: "변경 내용: 파일 1개, +2 −0 (커밋되지 않음)\n- 추가 notes.md (+2 −0)\n이 변경은 커밋되지 않아 PR에 들어가지 않습니다. 받는 쪽 PC의 작업 복사본에 남아 있습니다.\n전체 diff를 올리지 못했습니다: 연결 끊김", patchArtifactId: null };
     vi.spyOn(ipc, "threadDetail").mockResolvedValue(d);
     open("t-done");
     await fireEvent.click(await tab("변경 내용"));
-    expect(screen.getByText("커밋하지 않은 변경입니다. PR 에 들어가지 않았습니다.")).toBeTruthy();
-    expect(screen.getByText("전체 diff 를 올리지 못했습니다: 연결 끊김")).toBeTruthy();
+    expect(screen.getByText("커밋하지 않은 변경입니다. PR에 들어가지 않았습니다.")).toBeTruthy();
+    expect(screen.getByText("전체 diff를 올리지 못했습니다: 연결 끊김")).toBeTruthy();
     expect((screen.getByRole("button", { name: "전체 diff(.patch) 내려받기" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -140,23 +140,23 @@ describe("Thread", () => {
     open("t-done");
     await fireEvent.click(await tab("결과"));
     expect(screen.queryByText("사용량")).toBeNull();
-    expect(screen.getByText("AI 가 토큰 사용량을 알려 주지 않았습니다.")).toBeTruthy();
+    expect(screen.getByText("AI가 토큰 사용량을 알려 주지 않았습니다.")).toBeTruthy();
   });
 
   it("lets the host resume a paused thread", async () => {
     const resume = vi.spyOn(ipc, "resumeThread");
     open("t-paused");
-    await fireEvent.click(await screen.findByRole("button", { name: "이어가기" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "이어 가기" }));
     expect(resume).toHaveBeenCalledWith("r-web", "t-paused");
-    await waitFor(() => expect(screen.queryByRole("button", { name: "이어가기" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "이어 가기" })).toBeNull());
   });
 
   it("tells members who are not host that the host can resume", async () => {
     const rooms = await ipc.listRooms();
     vi.spyOn(ipc, "listRooms").mockResolvedValue(rooms.map((r) => ({ ...r, isHost: false })));
     open("t-paused");
-    expect(await screen.findByText("방장이 이어갈 수 있습니다.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "이어가기" })).toBeNull();
+    expect(await screen.findByText("방장이 이어 갈 수 있습니다.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "이어 가기" })).toBeNull();
   });
 
   it("reloads on thread-updated for this task only", async () => {
@@ -190,13 +190,13 @@ describe("Thread", () => {
   it("keeps the last thread shown and says so when a refresh fails", async () => {
     open("t-done");
     await screen.findByRole("heading", { name: "로그인 화면 버튼 색 바꾸기" });
-    const spy = vi.spyOn(ipc, "threadDetail").mockRejectedValueOnce(new Error("방장 PC 에 연결하지 못했습니다."));
+    const spy = vi.spyOn(ipc, "threadDetail").mockRejectedValueOnce(new Error("방장 PC에 연결하지 못했습니다."));
     mock.emit("thread-updated", { roomId: "r-web", taskId: "t-done" });
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("최신 내용을 불러오지 못했습니다");
-    expect(alert.textContent).toContain("방장 PC 에 연결하지 못했습니다.");
+    expect(alert.textContent).toContain("방장 PC에 연결하지 못했습니다.");
     expect(screen.getByRole("heading", { name: "로그인 화면 버튼 색 바꾸기" })).toBeTruthy();
-    await fireEvent.click(within(alert).getByRole("button", { name: "다시 불러오기" }));
+    await fireEvent.click(within(alert).getByRole("button", { name: "다시 시도" }));
     await waitFor(() => expect(screen.queryByText(/최신 내용을 불러오지 못했습니다/)).toBeNull());
     expect(spy).toHaveBeenCalledTimes(2);
   });
@@ -204,10 +204,10 @@ describe("Thread", () => {
   it("says when it cannot tell whether this PC hosts a paused thread", async () => {
     const rooms = vi.spyOn(ipc, "listRooms").mockRejectedValueOnce(new Error("x"));
     open("t-paused");
-    expect(await screen.findByText(/방 정보를 불러오지 못해 이 PC 가 방장인지 알 수 없습니다/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "이어가기" })).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "다시 불러오기" }));
-    expect(await screen.findByRole("button", { name: "이어가기" })).toBeTruthy();
+    expect(await screen.findByText(/방 정보를 불러오지 못해 이 PC가 방장인지 알 수 없습니다/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "이어 가기" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    expect(await screen.findByRole("button", { name: "이어 가기" })).toBeTruthy();
     expect(rooms).toHaveBeenCalledTimes(2);
   });
 
@@ -220,14 +220,14 @@ describe("Thread", () => {
 
 describe("thread text helpers", () => {
   it("reads the runner's changes summary", () => {
-    const p = parseChanges("변경 내용: 파일 2개, +3 −1, 커밋 1개\n- 이름 변경 a.rs → b.rs (+1 −1)\n- 추가 logo.png (바이너리)\n- 외 3개\n커밋:\n- abc1234 rename\n커밋되지 않은 변경도 남아 있습니다 (위 목록과 전체 diff 에는 포함되지 않음, PR 에도 들어가지 않습니다).\n전체 diff: 결과물 art1 (크기 제한으로 뒷부분을 잘랐습니다). MCP download_artifact 로 받을 수 있습니다.")!;
+    const p = parseChanges("변경 내용: 파일 2개, +3 −1, 커밋 1개\n- 이름 변경 a.rs → b.rs (+1 −1)\n- 추가 logo.png (바이너리)\n- 외 3개\n커밋:\n- abc1234 rename\n커밋되지 않은 변경도 남아 있습니다 (위 목록과 전체 diff 에는 포함되지 않음, PR 에도 들어가지 않습니다).\n전체 diff: 결과물 art1 (크기 제한으로 뒷부분을 잘랐습니다). MCP download_artifact로 받을 수 있습니다.")!;
     expect(p.files).toEqual([
       { status: "이름 변경", path: "a.rs → b.rs", lines: [1, 1] },
       { status: "추가", path: "logo.png", lines: null },
     ]);
     expect(p.moreFiles).toBe(3);
     expect(p.commits).toEqual([{ hash: "abc1234", subject: "rename" }]);
-    expect(p.notes).toEqual(["커밋되지 않은 변경도 남아 있습니다 (위 목록과 전체 diff 에는 포함되지 않음, PR 에도 들어가지 않습니다).", "전체 diff 가 커서 뒷부분을 잘랐습니다."]);
+    expect(p.notes).toEqual(["커밋되지 않은 변경도 남아 있습니다 (위 목록과 전체 diff 에는 포함되지 않음, PR 에도 들어가지 않습니다).", "전체 diff가 커서 뒷부분을 잘랐습니다."]);
     expect(parseChanges("변경 내용을 확인하지 못했습니다: git 없음")).toBeNull();
   });
 

@@ -258,7 +258,7 @@ pub fn upsert_codex_mcp(text: &str, url: &str, token: &str) -> Result<String> {
     let parsed = out.parse::<toml::Table>().map_err(|e| anyhow::anyhow!("Codex 설정(config.toml)을 고치면 형식이 깨지므로 고치지 않았습니다: {e}"))?;
     let got = parsed.get("mcp_servers").and_then(|m| m.get(MCP_NAME)).and_then(|e| e.get("url")).and_then(|u| u.as_str());
     if got != Some(url) {
-        bail!("Codex 설정(config.toml)에 agent-room 을 넣지 못했습니다. 파일의 [mcp_servers] 부분을 확인해 주세요.");
+        bail!("Codex 설정(config.toml)에 agent-room을 넣지 못했습니다. 파일의 [mcp_servers] 부분을 확인해 주세요.");
     }
     Ok(out)
 }
@@ -271,7 +271,7 @@ pub fn register_codex_mcp(config_toml: &Path, url: &str, token: &str) -> Result<
     let old = match std::fs::read_to_string(config_toml) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e).with_context(|| format!("{} 을 읽지 못했습니다", config_toml.display())),
+        Err(e) => return Err(e).with_context(|| format!("{} 파일을 읽지 못했습니다", config_toml.display())),
     };
     let text = upsert_codex_mcp(old.as_deref().unwrap_or(""), url, token)?;
     // A config.toml that is a link (dotfiles) stays a link: write where it points.
@@ -301,7 +301,7 @@ pub fn register_codex_mcp(config_toml: &Path, url: &str, token: &str) -> Result<
         std::io::Write::write_all(&mut opts.open(&tmp)?, text.as_bytes())?;
         std::fs::rename(&tmp, config_toml)
     };
-    save().with_context(|| format!("{} 을 저장하지 못했습니다", config_toml.display()))
+    save().with_context(|| format!("{} 파일을 저장하지 못했습니다", config_toml.display()))
 }
 
 fn run_quiet(cmd: &mut Command) -> Result<std::process::Output> {
@@ -326,9 +326,9 @@ pub fn register_claude_mcp(claude: &Path, url: &str, token: &str) -> Result<()> 
         let _ = run_quiet(Command::new(claude).args(["mcp", "remove", MCP_NAME, "-s", scope]));
     }
     let out = run_quiet(Command::new(claude).args(["mcp", "add", "--transport", "http", "-s", "user", MCP_NAME, url, "--header"]).arg(format!("Authorization: Bearer {token}")))
-        .with_context(|| format!("{} 을 실행하지 못했습니다", claude.display()))?;
+        .with_context(|| format!("실행하지 못했습니다: {}", claude.display()))?;
     if !out.status.success() {
-        bail!("Claude Code 에 MCP 를 등록하지 못했습니다: {}", failure_line(&out, token));
+        bail!("Claude Code에 MCP를 등록하지 못했습니다: {}", failure_line(&out, token));
     }
     Ok(())
 }
@@ -337,9 +337,9 @@ pub fn register_claude_mcp(claude: &Path, url: &str, token: &str) -> Result<()> 
 pub fn register_gemini_mcp(gemini: &Path, url: &str, token: &str) -> Result<()> {
     let _ = run_quiet(Command::new(gemini).args(["mcp", "remove", "-s", "user", MCP_NAME]));
     let out = run_quiet(Command::new(gemini).args(["mcp", "add", "-s", "user", "--transport", "http", "--header"]).arg(format!("Authorization: Bearer {token}")).args([MCP_NAME, url]))
-        .with_context(|| format!("{} 을 실행하지 못했습니다", gemini.display()))?;
+        .with_context(|| format!("실행하지 못했습니다: {}", gemini.display()))?;
     if !out.status.success() {
-        bail!("Gemini CLI 에 MCP 를 등록하지 못했습니다: {}", failure_line(&out, token));
+        bail!("Gemini CLI에 MCP를 등록하지 못했습니다: {}", failure_line(&out, token));
     }
     Ok(())
 }
@@ -415,14 +415,14 @@ pub fn claude_login(claude: &Path, home: &Path) -> Result<PathBuf> {
         // `script` needs a terminal or nothing on stdin (a socket or pipe makes it fail).
         .stdin(if std::io::IsTerminal::is_terminal(&std::io::stdin()) { Stdio::inherit() } else { Stdio::null() })
         .status()
-        .context("claude setup-token 을 실행하지 못했습니다");
+        .context("claude setup-token을 실행하지 못했습니다");
     let text = std::fs::read(&rec).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);
     let status = status?;
     match extract_claude_token(&text) {
         Some(t) => crate::save_claude_token(home, &t),
-        None if status.success() => bail!("claude setup-token 의 출력에서 토큰을 찾지 못했습니다. 화면에 나온 토큰을 복사한 뒤 `agent-room claude-token --from-clipboard` 를 실행해 주세요."),
-        None => bail!("claude setup-token 이 끝나지 않았습니다 (로그인을 취소했거나 실패했습니다). 다시 실행해 주세요."),
+        None if status.success() => bail!("claude setup-token의 출력에서 토큰을 찾지 못했습니다. 화면에 나온 토큰을 복사한 뒤 `agent-room claude-token --from-clipboard`를 실행해 주세요."),
+        None => bail!("claude setup-token이 끝나지 않았습니다. 로그인을 취소했거나 로그인에 실패했습니다. 다시 실행해 주세요."),
     }
 }
 
@@ -490,9 +490,9 @@ pub fn open_login_terminal(cli: &Path, home: &Path, agent: Agent) -> Result<()> 
 
 /// Runs `codex login` on this terminal (browser sign-in; Codex saves its own `auth.json`).
 pub fn codex_login(codex: &Path) -> Result<()> {
-    let st = Command::new(codex).arg("login").status().context("codex login 을 실행하지 못했습니다")?;
+    let st = Command::new(codex).arg("login").status().context("codex login을 실행하지 못했습니다")?;
     if !st.success() {
-        bail!("codex login 이 끝나지 않았습니다 (로그인을 취소했거나 실패했습니다). 다시 실행해 주세요.");
+        bail!("codex login이 끝나지 않았습니다. 로그인을 취소했거나 로그인에 실패했습니다. 다시 실행해 주세요.");
     }
     Ok(())
 }
@@ -551,7 +551,7 @@ pub fn setup_state_text(s: &SetupState, agents: &[Agent]) -> String {
             (Agent::Claude, _) => "로그인 필요 (Claude 실행 토큰: 저장되지 않음)",
             (_, RunnerReady::Ready) => "준비됨 (로그인됨)",
             (_, RunnerReady::NeedsLogin) => "로그인 필요",
-            (_, RunnerReady::NotSupported) => "지원하지 않음 (방에 요청을 보낼 수만 있습니다. 일을 받으려면 Claude Code 나 Codex 가 필요합니다)",
+            (_, RunnerReady::NotSupported) => "지원하지 않음 (방에 요청을 보낼 수만 있습니다. 일을 받으려면 Claude Code나 Codex가 필요합니다)",
         };
         out.push_str(&format!("{label} ({})\n  MCP 등록: {mcp}\n  일 받기: {runner}\n", path.display()));
     }
@@ -580,7 +580,7 @@ mod tests {
     #[test]
     fn pasted_token_accepts_one_word_or_embedded_token() {
         assert_eq!(parse_pasted_token(&format!("  {TOK}\n")).as_deref(), Some(TOK));
-        assert_eq!(parse_pasted_token(&format!("토큰은 {TOK} 입니다")).as_deref(), Some(TOK));
+        assert_eq!(parse_pasted_token(&format!("토큰은 {TOK}입니다")).as_deref(), Some(TOK));
         assert_eq!(parse_pasted_token("other-format-token").as_deref(), Some("other-format-token"));
         assert_eq!(parse_pasted_token("two words"), None);
         assert_eq!(parse_pasted_token("  \n"), None);

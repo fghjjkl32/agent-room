@@ -161,7 +161,7 @@ fn decide(ev: &AppEvent, ctx: &NotifyCtx) -> Option<Notice> {
     let sent_by_me = |t: &TaskView| t.workspace_id.is_none() && ctx.my_agents.contains(&t.from_agent);
     let involves_me = |t: &TaskView| sent_by_me(t) || t.workspace_id.is_none() && t.claimed_by.as_ref().is_some_and(|c| ctx.my_agents.contains(c));
     let human = |t: &TaskView, room: Option<&RoomId>| {
-        task_notice("human_needed", "사람 확인 필요", format!("'{}' 작업에 AI 가 확실히 답하지 못한 질문이 있습니다.", short_title(&t.body)), room, &t.id)
+        task_notice("human_needed", "사람 확인 필요", format!("'{}' 작업에 AI가 확실히 답하지 못한 질문이 있습니다.", short_title(&t.body)), room, &t.id)
     };
     let (room, event) = match ev {
         AppEvent::HumanNeeded { task } => return human(ctx.tasks.get(task)?, None),
@@ -222,7 +222,7 @@ fn workspace_notices_keyed(prev: Option<&WorkspaceSnapshot>, next: &WorkspaceSna
     // workspace, as a question still waits for someone.
     let asked_before = |id: &proto::MessageId| prev.is_some_and(|p| p.conversation.iter().any(|m| &m.id == id));
     for q in next.conversation.iter().filter(|m| crate::workspaces::is_open_question(next, m) && !asked_before(&m.id)) {
-        out.push((format!("{ws}/{}", q.id), ws_notice("workspace_question", "AI 질문", format!("'{title}' 공동 작업 공간에서 AI 가 답을 기다립니다."), next)));
+        out.push((format!("{ws}/{}", q.id), ws_notice("workspace_question", "AI 질문", format!("'{title}' 공동 작업 공간에서 AI가 답을 기다립니다."), next)));
     }
     // The current item stopped at the thread cap: only the owner can let it go on.
     if let (true, Some(cur)) = (next.paused && &next.owner.member_id == me, &next.current) {
@@ -246,7 +246,7 @@ fn workspace_notices_keyed(prev: Option<&WorkspaceSnapshot>, next: &WorkspaceSna
             out.push((format!("{ws}/{}", item.id), ws_notice("workspace_done", head, format!("'{}' 요청이 {tail}.", short_title(&item.body)), next)));
         }
         if prev.pr_url.is_none() && next.pr_url.is_some() {
-            out.push((ws.to_string(), ws_notice("workspace_finished", "PR 생성", format!("'{title}' 공동 작업 공간의 PR 을 만들었습니다."), next)));
+            out.push((ws.to_string(), ws_notice("workspace_finished", "PR 생성", format!("'{title}' 공동 작업 공간의 PR을 만들었습니다."), next)));
         }
     }
     out
@@ -640,7 +640,7 @@ mod tests {
         let tasks = vec![task("t1", "mine", Some("other"), "배포 준비")];
         let mut d = Decider::new();
         let n = d.decide(&needs_human("t1"), &ctx(tasks.clone())).unwrap();
-        assert_eq!((n.kind, n.title.as_str(), n.body.as_str()), ("human_needed", "사람 확인 필요", "'배포 준비' 작업에 AI 가 확실히 답하지 못한 질문이 있습니다."));
+        assert_eq!((n.kind, n.title.as_str(), n.body.as_str()), ("human_needed", "사람 확인 필요", "'배포 준비' 작업에 AI가 확실히 답하지 못한 질문이 있습니다."));
         // serve's signal for the same task is the same notice.
         assert_eq!(d.decide(&AppEvent::HumanNeeded { task: TaskId("t1".into()) }, &ctx(tasks.clone())), None);
         assert_eq!(d.decide(&needs_human("t1"), &ctx(tasks.clone())), None);

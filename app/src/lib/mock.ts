@@ -29,10 +29,10 @@ import { WS_PATCH_ARTIFACT, WS_PATCH_TEXT, WS_ROOM, derivePhase, pickFromQuery, 
 
 /** Copied from `crates/member/src/net.rs` (test `network_notice_copy_is_exact`). */
 export const NETWORK_NOTICES: Record<NetHint, string> = {
-  create: "같은 사무실 네트워크(같은 사내 Wi-Fi 또는 유선망)에 있는 사람만 참여할 수 있습니다. 게스트 Wi-Fi 나 VPN 에 연결된 사람은 참여할 수 없습니다.",
+  create: "같은 사무실 네트워크(같은 사내 Wi-Fi 또는 유선망)에 있는 사람만 참여할 수 있습니다. 게스트 Wi-Fi나 VPN에 연결된 사람은 참여할 수 없습니다.",
   join: "방장과 같은 사무실 네트워크에 연결되어 있어야 참여할 수 있습니다.",
   connect_failed:
-    "방장 PC 에 연결하지 못했습니다. 방장과 같은 사무실 네트워크에 있는지, 게스트 Wi-Fi 나 VPN 에 연결되어 있지 않은지 확인해 주세요. 방장 PC 가 켜져 있는지도 확인해 주세요.",
+    "방장 PC에 연결하지 못했습니다. 방장과 같은 사무실 네트워크에 있는지, 게스트 Wi-Fi나 VPN에 연결되어 있지 않은지 확인해 주세요. 방장 PC가 켜져 있는지도 확인해 주세요.",
 };
 
 /** A 480x300 drawing of a login screen, for the result tab preview. */
@@ -121,11 +121,11 @@ function fixture(): State {
   const design: RoomSummary = { roomId: "r-design", name: "디자인팀", isHost: false, connected: "online", memberCount: 2, pendingCount: 0 };
   const agents = [
     { id: "a-web", name: "web-claude", memberName: "방장", runtime: "claude", status: "online" as const, capabilities: [{ name: "웹 프론트 수정", kind: "code" as const, repo: "github.com/team/web" }] },
-    { id: "a-design", name: "design-claude", memberName: "김디자인", runtime: "claude", status: "busy" as const, capabilities: [{ name: "아이콘 다듬기", kind: "lending" as const, repo: null }] },
+    { id: "a-design", name: "design-claude", memberName: "김수아", runtime: "claude", status: "busy" as const, capabilities: [{ name: "아이콘 다듬기", kind: "lending" as const, repo: null }] },
   ];
   const done = task("t-done", "done", "로그인 화면 버튼 색 바꾸기", min(10));
   const paused = task("t-paused", "paused", "결제 모듈 리팩터링", min(20), true);
-  const question = msg("t-paused-m2", "design-claude", "question", "질문", "기존 결제 API 를 유지할까요, 새 API 로 바꿀까요?", min(22));
+  const question = msg("t-paused-m2", "design-claude", "question", "질문", "기존 결제 API를 유지할까요, 새 API로 바꿀까요?", min(22));
   const aiAnswer = msg("t-paused-m3", "web-claude", "answer", "답변 (AI 자동 답변)", "확실하지 않습니다.", min(23), { needsHuman: true, answeredBy: "ai" });
   return {
     rooms: [web, design],
@@ -136,13 +136,13 @@ function fixture(): State {
         scopeRules: ["~/work/web 아래"],
         members: [
           { id: "m-host", name: "방장", status: "approved", online: true },
-          { id: "m-kim", name: "김디자인", status: "approved", online: true },
-          { id: "m-lee", name: "이개발", status: "pending", online: false },
+          { id: "m-kim", name: "김수아", status: "approved", online: true },
+          { id: "m-lee", name: "이도윤", status: "pending", online: false },
         ],
         agents,
-        pending: [{ memberId: "m-lee", name: "이개발" }],
+        pending: [{ memberId: "m-lee", name: "이도윤" }],
       },
-      "r-design": { summary: design, roomMax: "A", scopeRules: [], members: [{ id: "m-kim", name: "김디자인", status: "approved", online: true }], agents: [agents[1]], pending: [] },
+      "r-design": { summary: design, roomMax: "A", scopeRules: [], members: [{ id: "m-kim", name: "김수아", status: "approved", online: true }], agents: [agents[1]], pending: [] },
     },
     threads: {
       "r-web": [
@@ -151,12 +151,12 @@ function fixture(): State {
           steps: claimedSteps(),
         }),
         thread(done, {
-          result: "로그인 버튼 색을 브랜드 색(#2B62C9)으로 바꾸고, 눌렀을 때와 비활성 상태 색도 맞췄습니다. 테스트를 모두 통과했고 PR 을 만들었습니다.\nhttps://github.com/team/web/pull/42",
+          result: "로그인 버튼 색을 브랜드 색(#2B62C9)으로 바꾸고, 눌렀을 때와 비활성 상태 색도 맞췄습니다. 테스트를 모두 통과했고 PR을 만들었습니다.\nhttps://github.com/team/web/pull/42",
           messages: [
             msg("t-done-m1", "web-claude", "request", "요청", `${done.bodyFirstLine}\n지금 회색인 로그인 버튼을 브랜드 색으로 바꿔 주세요. 다크 모드도 같이 봐 주세요.`, min(10)),
             msg("t-done-m2", "design-claude", "question", "질문", "비활성 상태 버튼도 브랜드 색 계열로 바꿀까요, 지금처럼 회색으로 둘까요?", min(11)),
             msg("t-done-m3", "web-claude", "answer", "답변 (AI 자동 답변)", "브랜드 색을 40% 투명도로 써 주세요. 디자인 문서의 버튼 규칙과 같습니다.", min(11) + 20_000, { answeredBy: "ai" }),
-            msg("t-done-m4", "design-claude", "result", "결과", "버튼 색을 바꾸고 PR 을 만들었습니다.\nhttps://github.com/team/web/pull/42", min(14)),
+            msg("t-done-m4", "design-claude", "result", "결과", "버튼 색을 바꾸고 PR을 만들었습니다.\nhttps://github.com/team/web/pull/42", min(14)),
           ],
           steps: doneSteps(),
           changes: {
@@ -169,7 +169,7 @@ function fixture(): State {
               "커밋:",
               "- 3f9c2ab 로그인 버튼을 브랜드 색으로",
               "- 81d04e7 비활성 버튼 색 규칙 추가",
-              "전체 diff: 결과물 art-patch. MCP download_artifact 로 받을 수 있습니다.",
+              "전체 diff: 결과물 art-patch. MCP download_artifact로 받을 수 있습니다.",
             ].join("\n"),
             patchArtifactId: "art-patch",
           },
@@ -313,7 +313,7 @@ function settingsWarnings(s: AgentSettings): string[] {
   for (const a of s.agents)
     for (const c of a.capabilities)
       if (a.runtime === "codex" && c.kind === "lending")
-        out.push(`'${a.name}' 의 할 줄 아는 일 '${c.name}' 을 껐습니다: Codex 는 셸 없이 실행할 수 없어 사용량 빌려주기에 쓸 수 없습니다. Claude Code 에이전트로 등록해 주세요.`);
+        out.push(`'${a.name}'의 할 줄 아는 일 '${c.name}' 일을 껐습니다: Codex는 셸 없이 실행할 수 없어 사용량 빌려주기에 쓸 수 없습니다. Claude Code 에이전트로 등록해 주세요.`);
   return out;
 }
 
@@ -335,12 +335,12 @@ function str(args: Record<string, unknown>, key: string): string {
 }
 
 function room(id: string): RoomDetail {
-  return state.details[id] ?? fail("이 PC 가 참여한 방이 아닙니다.");
+  return state.details[id] ?? fail("이 PC가 참여한 방이 아닙니다.");
 }
 
 function hostRoom(id: string): RoomDetail {
   const r = room(id);
-  if (!r.summary.isHost) fail("이 PC 가 방장인 방이 아닙니다.");
+  if (!r.summary.isHost) fail("이 PC가 방장인 방이 아닙니다.");
   return r;
 }
 
@@ -460,7 +460,7 @@ function workspaceCommand(cmd: string, args: Record<string, unknown>): unknown {
       return undefined;
     }
     case "workspace_resume": {
-      if (!mine.isOwner) fail("작업 공간 주인만 할 수 있습니다.");
+      if (!mine.isOwner) fail("공동 작업 공간 주인만 할 수 있습니다.");
       if (!w.current || !w.paused) fail("멈춘 작업이 없어 이어 갈 수 없습니다.");
       w.paused = false;
       touch(roomId, w);
@@ -587,7 +587,7 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
     case "resume_thread": {
       const r = hostRoom(str(args, "roomId"));
       const t = findThread(r.summary.roomId, str(args, "taskId"));
-      if (!t.paused) fail("대화 상한에 닿아 멈춘 작업만 이어갈 수 있습니다.");
+      if (!t.paused) fail("대화 상한에 닿아 멈춘 작업만 이어 갈 수 있습니다.");
       t.paused = false;
       t.task.state = "claimed";
       return undefined;

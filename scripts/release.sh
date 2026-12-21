@@ -28,7 +28,7 @@ VERSION=$v_cargo
 TAG="${RELEASE_TAG:-${GITHUB_REF_NAME:-}}"
 case "$TAG" in v*) ;; *) TAG="" ;; esac # a branch name (manual run) is not a version tag
 if [ -n "$TAG" ] && [ "${TAG#v}" != "$VERSION" ]; then
-  echo "태그 $TAG 와 버전 $VERSION 이 다릅니다." >&2
+  echo "태그 $TAG와 버전 $VERSION이 다릅니다." >&2
   exit 1
 fi
 

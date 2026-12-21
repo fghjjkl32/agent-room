@@ -29,7 +29,7 @@ describe("connect prompt", () => {
   });
 
   it("works for each of the three tools", () => {
-    for (const [name, id] of [["Claude Code", "claude"], ["Codex", "codex"], ["Gemini CLI", "gemini"]]) expect(p).toContain(`${name} 이면 ${id}`);
+    for (const [name, id] of [["Claude Code", "claude"], ["Codex", "codex"], ["Gemini CLI", "gemini"]]) expect(p).toContain(`${name}이면 ${id}`);
   });
 
   it("never carries a token and tells the AI not to show one", () => {
@@ -64,7 +64,7 @@ describe("status", () => {
     const rows = agentRows(status({}, { claude: { path: null }, codex: { mcp: "registered" } }));
     expect(rows.map((r) => r.id)).toEqual(["codex", "gemini", "claude"]);
     expect(rows[0]).toMatchObject({ connected: true, detail: "연결됨. 동료의 일도 받을 수 있습니다." });
-    expect(rows[1].detail).toContain("Claude Code 나 Codex 가 필요합니다");
+    expect(rows[1].detail).toContain("Claude Code나 Codex가 필요합니다");
     expect(rows[2]).toMatchObject({ installed: false, detail: "설치되어 있지 않습니다." });
     expect(agentRows(status())[0].detail).toContain("Claude 실행 토큰이 필요합니다");
   });

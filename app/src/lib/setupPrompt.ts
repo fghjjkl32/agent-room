@@ -24,8 +24,8 @@ export function terminalCommand(cliPath: string, os: Os = currentOs()): string {
 /** Where to paste {@link terminalCommand}. */
 export function terminalHint(os: Os = currentOs()): string {
   return os === "windows"
-    ? "PowerShell(시작 메뉴에서 PowerShell 검색)에 붙여 넣고 Enter 를 누릅니다. 설치된 AI 도구를 모두 연결합니다."
-    : "터미널(응용 프로그램 → 유틸리티 → 터미널)에 붙여 넣고 Enter 를 누릅니다. 설치된 AI 도구를 모두 연결하고, 필요한 로그인은 브라우저로 진행합니다.";
+    ? "PowerShell에 붙여 넣고 Enter를 누릅니다. PowerShell은 시작 메뉴에서 찾을 수 있습니다. 이 명령이 설치된 AI 도구를 모두 연결합니다."
+    : "터미널에 붙여 넣고 Enter를 누릅니다. 터미널은 응용 프로그램 → 유틸리티 폴더에 있습니다. 이 명령이 설치된 AI 도구를 모두 연결하고, 필요한 로그인 창을 차례로 엽니다.";
 }
 
 /** The request for any of the three AI tools, with this PC's real values filled in. */
@@ -33,18 +33,18 @@ export function connectPrompt(s: { cliPath: string; mcpUrl: string }, os: Os = c
   if (os === "windows") return windowsPrompt(s);
   const cli = shQuote(s.cliPath);
   return [
-    "Agent Room 연결을 도와주세요. 아래 순서대로 진행하고, 끝나면 결과를 한국어로 짧게 알려 주세요.",
+    "Agent Room 연결을 도와주세요. 아래 순서대로 하고, 끝나면 결과를 한국어로 짧게 알려 주세요.",
     "",
-    "이 PC 의 값",
+    "이 PC의 값",
     `- Agent Room 명령줄 도구: ${cli}`,
     `- 로컬 MCP 주소: ${s.mcpUrl}`,
     "",
-    "1. 지금 당신이 어떤 AI 도구인지 확인합니다. Claude Code 이면 claude, Codex 이면 codex, Gemini CLI 이면 gemini 입니다.",
+    "1. 지금 당신이 어떤 AI 도구인지 확인합니다. Claude Code이면 claude, Codex이면 codex, Gemini CLI이면 gemini입니다.",
     "2. 다음 명령을 실행합니다. <도구> 자리에 1번의 이름을 넣습니다. 샌드박스나 권한 때문에 막히면 저에게 허락을 받아 다시 실행합니다.",
     `   ${cli} setup --agent <도구>`,
-    "   이 명령이 MCP 서버 agent-room 을 모든 폴더용으로 등록하고, 동료의 일을 받는 데 필요한 로그인이 없으면 새 터미널 창을 엽니다. 인증 값은 명령이 파일에서 직접 읽으므로 따로 넣지 않습니다.",
-    '3. 출력에 "새 터미널 창을 열었습니다" 가 있으면 저에게 "새 터미널 창과 브라우저에서 로그인을 마쳐 주세요" 라고 안내하고, 제가 끝났다고 할 때까지 기다립니다.',
-    `4. ${cli} status --agent <도구> 를 실행해 "MCP 등록: 등록됨" 이 나오는지 확인합니다. 아니면 출력 내용을 저에게 보여 줍니다.`,
+    "   이 명령이 MCP 서버 agent-room을 모든 폴더용으로 등록하고, 동료의 일을 받는 데 필요한 로그인이 없으면 새 터미널 창을 엽니다. 인증 값은 명령이 파일에서 직접 읽으므로 따로 넣지 않습니다.",
+    '3. 출력에 "새 터미널 창을 열었습니다"가 있으면 저에게 "새 터미널 창과 브라우저에서 로그인을 마쳐 주세요"라고 안내하고, 제가 끝났다고 할 때까지 기다립니다.',
+    `4. ${cli} status --agent <도구>를 실행해 "MCP 등록: 등록됨"이 나오는지 확인합니다. 아니면 출력 내용을 저에게 보여 줍니다.`,
     "5. 지금 쓰는 AI 도구를 다시 시작해야 agent-room 도구가 보인다고 알려 줍니다.",
     "",
     "지켜 주세요",
@@ -109,17 +109,17 @@ export type AgentRow = {
 export function agentRows(s: SetupStatus): AgentRow[] {
   const rows = s.agents.map((a): AgentRow => {
     if (!a.path) return { id: a.id, label: a.label, installed: false, connected: false, detail: "설치되어 있지 않습니다." };
-    const mcp = { registered: "연결됨.", outdated: "다시 연결해야 합니다 (주소나 토큰이 바뀌었습니다).", missing: "아직 연결되지 않았습니다." }[a.mcp];
+    const mcp = { registered: "연결됨.", outdated: "주소나 토큰이 바뀌어 다시 연결해야 합니다.", missing: "아직 연결되지 않았습니다." }[a.mcp];
     const work =
       a.runner === "os_unsupported"
-        ? "이 Windows PC 는 방에 요청을 보낼 수 있고, 동료의 요청은 실행하지 않습니다."
+        ? "이 Windows PC는 방에 요청을 보낼 수 있고, 동료의 요청은 실행하지 않습니다."
         : a.runner === "not_supported"
-        ? "방에 요청을 보낼 수 있습니다. 동료의 일을 받으려면 Claude Code 나 Codex 가 필요합니다."
+        ? "방에 요청을 보낼 수 있습니다. 동료의 일을 받으려면 Claude Code나 Codex가 필요합니다."
         : a.runner === "ready"
           ? "동료의 일도 받을 수 있습니다."
           : a.id === "claude"
-            ? "동료의 일을 받으려면 Claude 실행 토큰이 필요합니다 (프롬프트가 로그인 창을 엽니다)."
-            : "동료의 일을 받으려면 로그인이 필요합니다 (프롬프트가 로그인 창을 엽니다).";
+            ? "동료의 일을 받으려면 Claude 실행 토큰이 필요합니다. 연결 프롬프트를 AI에게 붙여 넣으면 로그인 창이 열립니다."
+            : "동료의 일을 받으려면 로그인이 필요합니다. 연결 프롬프트를 AI에게 붙여 넣으면 로그인 창이 열립니다.";
     return { id: a.id, label: a.label, installed: true, connected: a.mcp === "registered", detail: `${mcp} ${work}` };
   });
   return [...rows.filter((r) => r.installed), ...rows.filter((r) => !r.installed)];
@@ -128,13 +128,13 @@ export function agentRows(s: SetupStatus): AgentRow[] {
 /** The CLI line under the rows: linked, inside the app (link offered), or missing. */
 export function cliNote(s: SetupStatus, os: Os = currentOs()): { text: string; canLink: boolean } {
   if (os === "windows") {
-    if (s.cliLinked) return { text: `명령줄 도구: ${s.linkPath}. 이 폴더가 PATH 에 추가되어 있습니다.`, canLink: false };
-    if (s.bundledCli) return { text: `명령줄 도구: ${s.bundledCli}. PATH 에 추가하면 PowerShell 에서 agent-room 으로 바로 쓸 수 있습니다.`, canLink: true };
+    if (s.cliLinked) return { text: `명령줄 도구: ${s.linkPath}. 이 폴더가 PATH에 추가되어 있습니다.`, canLink: false };
+    if (s.bundledCli) return { text: `명령줄 도구: ${s.bundledCli}. PATH에 추가하면 PowerShell에서 agent-room 명령을 쓸 수 있습니다.`, canLink: true };
   }
-  if (s.cliLinked) return { text: `명령줄 도구: ${s.linkPath} 에 연결되어 있습니다.`, canLink: false };
-  if (s.bundledCli) return { text: `명령줄 도구: 앱 안에 있습니다. ${s.linkPath} 에 연결하면 터미널에서 agent-room 으로 바로 쓸 수 있습니다.`, canLink: true };
+  if (s.cliLinked) return { text: `명령줄 도구: ${s.linkPath}에 연결되어 있습니다.`, canLink: false };
+  if (s.bundledCli) return { text: `명령줄 도구: 앱 안에 있습니다. ${s.linkPath}에 연결하면 터미널에서 agent-room 명령을 쓸 수 있습니다.`, canLink: true };
   if (s.cliPath) return { text: `명령줄 도구: ${s.cliPath}`, canLink: false };
-  return { text: "명령줄 도구를 찾지 못했습니다. README 의 설치 방법으로 앱을 다시 설치해 주세요.", canLink: false };
+  return { text: "명령줄 도구를 찾지 못했습니다. README의 설치 방법으로 앱을 다시 설치해 주세요.", canLink: false };
 }
 
 /** The button that links the CLI (macOS: `~/.local/bin`, Windows: the user PATH), idle and busy. */

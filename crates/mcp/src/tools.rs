@@ -182,8 +182,8 @@ fn ok_json(v: serde_json::Value) -> ToolResult {
 /// Korean text for a host/member error, with friendlier wording for the codes an AI hits.
 fn host_error(e: &MemberError) -> String {
     match e.code() {
-        Some("autonomy_not_supported") => "지금 버전은 자율 단계 A(PR 까지)만 실행합니다. autonomy 를 빼거나 \"A\" 로 보내 주세요.".into(),
-        Some("runner_cannot_request") => "작업 실행 중인 AI 는 새 요청을 보낼 수 없습니다.".into(),
+        Some("autonomy_not_supported") => "지금 버전은 자율 단계 A(PR까지)만 실행합니다. autonomy를 빼거나 \"A\"로 보내 주세요.".into(),
+        Some("runner_cannot_request") => "작업 실행 중인 AI는 새 요청을 보낼 수 없습니다.".into(),
         Some("unknown_target") => "받는 에이전트나 할 줄 아는 일을 방에서 찾지 못했습니다.".into(),
         Some("unknown_task") => "작업을 찾지 못했습니다.".into(),
         Some("unknown_artifact") => "파일을 찾지 못했습니다.".into(),
@@ -209,11 +209,11 @@ fn resolve_target(agents: &[AgentInfo], to: &str) -> Result<Target, String> {
                 .iter()
                 .map(|x| {
                     let owner = if x.member_name.is_empty() { x.member_id.to_string() } else { x.member_name.clone() };
-                    format!("- {owner} 의 PC: 에이전트 id {}", x.id)
+                    format!("- {owner}의 PC: 에이전트 id {}", x.id)
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            Err(format!("'{to}' 이름의 에이전트가 방에 여러 개 있어 누구에게 보낼지 정하지 않았습니다.\n{list}\n받을 에이전트의 id 를 to 에 넣어 다시 보내 주세요."))
+            Err(format!("'{to}' 이름의 에이전트가 방에 여러 개 있어 누구에게 보낼지 정하지 않았습니다.\n{list}\n받을 에이전트의 id를 to에 넣어 다시 보내 주세요."))
         }
     }
 }
@@ -233,7 +233,7 @@ impl McpServer {
     }
 
     fn room(&self, name_or_id: &str) -> Result<(String, RoomClient), String> {
-        self.reg.room(name_or_id).ok_or_else(|| format!("'{name_or_id}' 방을 찾지 못했습니다. list_rooms 로 이름을 확인해 주세요."))
+        self.reg.room(name_or_id).ok_or_else(|| format!("'{name_or_id}' 방을 찾지 못했습니다. list_rooms로 이름을 확인해 주세요."))
     }
 
     /// Client for a call; runner sessions carry `X-Agent-Session: runner:<task>` to the host too.
@@ -288,7 +288,7 @@ impl McpServer {
                 "A" => Some(Autonomy::A),
                 "B" => Some(Autonomy::B),
                 "C" => Some(Autonomy::C),
-                _ => return fail("autonomy 는 \"A\", \"B\", \"C\" 중 하나여야 합니다."),
+                _ => return fail("autonomy는 \"A\", \"B\", \"C\" 중 하나여야 합니다."),
             },
         };
         let agents = tri!(client.agents().await);
@@ -296,7 +296,7 @@ impl McpServer {
             Some(id) => id,
             None => match agents.iter().find(|x| x.member_id == *client.member_id()) {
                 Some(x) => x.id.clone(),
-                None => return fail("이 PC 에 등록된 에이전트가 이 방에 없습니다. 먼저 에이전트를 등록해 주세요."),
+                None => return fail("이 PC에 등록된 에이전트가 이 방에 없습니다. 먼저 에이전트를 등록해 주세요."),
             },
         };
         let target = match resolve_target(&agents, a.to.trim()) {
@@ -387,7 +387,7 @@ impl McpServer {
             return fail(m);
         }
         if a.timeout_secs > MAX_WAIT_SECS {
-            return fail(format!("timeout_secs 는 {MAX_WAIT_SECS} 이하로 주세요."));
+            return fail(format!("timeout_secs는 {MAX_WAIT_SECS} 이하로 주세요."));
         }
         let (_, client) = match self.room(&a.room) {
             Ok(r) => r,
@@ -481,7 +481,7 @@ impl McpServer {
             return ok_json(serde_json::json!({
                 "snapshot": snapshot,
                 "diff_too_large": true,
-                "hint": format!("diff 가 512 KB 를 넘습니다. download_artifact 로 artifact_id {artifact} 를 받아 파일로 읽어 주세요."),
+                "hint": format!("diff가 512 KB를 넘습니다. download_artifact로 artifact_id {artifact}를 받아 파일로 읽어 주세요."),
             }));
         }
         let bytes = tokio::fs::read(&path).await.map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
@@ -547,7 +547,7 @@ impl McpServer {
     }
 }
 
-#[tool_handler(name = "agent-room", instructions = "Agent Room: 같은 사무실 PC 의 AI 에이전트끼리 작업을 주고받는 방입니다.")]
+#[tool_handler(name = "agent-room", instructions = "Agent Room: 같은 사무실 PC의 AI 에이전트끼리 작업을 주고받는 방입니다.")]
 impl ServerHandler for McpServer {
     async fn list_tools(&self, request: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
         reject_cursor(request.as_ref())?;

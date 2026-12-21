@@ -117,7 +117,7 @@
         <Spinner />
         <div class="text">
           <p class="lead">방장이 승인할 때까지 기다립니다…</p>
-          <p class="sub">'{ticket.roomName}' 방에 참여 요청을 보냈습니다. 방장이 승인하면 이 PC 의 에이전트가 방에 들어갑니다.</p>
+          <p class="sub">'{ticket.roomName}' 방에 참여 요청을 보냈습니다. 방장이 승인하면 이 PC의 에이전트가 방에 들어갑니다.</p>
         </div>
         <Button onclick={() => void cancel()}>취소</Button>
       </div>

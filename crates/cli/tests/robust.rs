@@ -865,7 +865,7 @@ async fn serve_says_once_when_an_unreported_item_cannot_be_reported() {
     assert_eq!(e.code(), Some("changes_pending"), "{e}");
 
     let served = r.serve().await;
-    let said = "이 PC 에 작업 복사본과 브랜치가 없습니다";
+    let said = "이 PC에 작업 복사본과 브랜치가 없습니다";
     wait_until("serve says the report is impossible", &r.lines, || {
         let n = r.lines.lock().unwrap().iter().filter(|l| l.contains(said)).count();
         async move { n > 0 }

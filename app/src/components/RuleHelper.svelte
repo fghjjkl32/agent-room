@@ -57,9 +57,9 @@
     {#if scan}
       <span class="count" role="status">
         {#if live.length === 0}
-          비워 두면 이 PC 저장소 {scan.repos.length}개 모두 허용됩니다
+          비워 두면 이 PC의 저장소 {scan.repos.length}개가 모두 허용됩니다
         {:else}
-          이 규칙으로 허용되는 이 PC 저장소: {allowed.length}개 / {scan.repos.length}개
+          이 규칙으로 허용되는 이 PC의 저장소: {allowed.length}개 / {scan.repos.length}개
         {/if}
       </span>
     {/if}
@@ -77,9 +77,9 @@
   {#if error}<p class="err" role="alert">{error}</p>{/if}
 
   {#if scan && scan.repos.length > 0}
-    <button type="button" class="link" aria-expanded={showRepos} onclick={() => (showRepos = !showRepos)}>{showRepos ? "저장소 목록 닫기" : `이 PC 저장소에서 고르기 (${scan.repos.length}개)`}</button>
+    <button type="button" class="link" aria-expanded={showRepos} onclick={() => (showRepos = !showRepos)}>{showRepos ? "저장소 목록 닫기" : `이 PC의 저장소에서 고르기 (${scan.repos.length}개)`}</button>
     {#if showRepos}
-      <ul class="repos" aria-label="이 PC 의 저장소">
+      <ul class="repos" aria-label="이 PC의 저장소">
         {#each scan.repos as r (r.path)}
           {@const rule = repoRule(r)}
           <li>
@@ -102,7 +102,7 @@
       <input id="rule-sentence" type="text" bind:value={sentence} placeholder="예: 팀 웹 프로젝트만, 게임은 빼고" autocomplete="off" />
       <Button type="submit" disabled={!scan || !sentence.trim()}>규칙 제안 받기</Button>
     </div>
-    <p class="hint">이 PC 저장소 이름에서 맞는 것을 찾아 규칙을 제안합니다. 적은 글은 PC 밖으로 나가지 않고, 추가를 눌러야 반영됩니다.</p>
+    <p class="hint">이 PC에 있는 저장소의 이름에서 맞는 것을 찾아 규칙을 제안합니다. 적은 글은 PC 밖으로 나가지 않습니다. 추가를 눌러야 규칙에 반영됩니다.</p>
   </form>
   {#if suggestion}
     <div class="suggest" role="status">

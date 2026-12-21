@@ -309,7 +309,7 @@ async fn send_request_refuses_ambiguous_agent_name() {
     let agents = f.a.agents().await.unwrap();
     let ids: Vec<_> = agents.iter().filter(|x| x.name == "claude").map(|x| x.id.to_string()).collect();
     assert_eq!(ids.len(), 2);
-    assert!(err.contains("여러 개") && err.contains("민수 의 PC") && err.contains("지영 의 PC"), "{err}");
+    assert!(err.contains("여러 개") && err.contains("민수의 PC") && err.contains("지영의 PC"), "{err}");
     for id in &ids {
         assert!(err.contains(id.as_str()), "{err}");
     }

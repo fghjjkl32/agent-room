@@ -36,7 +36,7 @@ async fn create_writes_index_and_issues_invite() {
     assert_eq!(rules.len(), 1);
     assert_eq!(rooms.with(&id, |h| h.room_id().clone()).unwrap(), id);
     let not_mine = rooms.with(&proto::RoomId("other".into()), |_| ()).unwrap_err();
-    assert_eq!(not_mine.message, "이 PC 가 방장인 방이 아닙니다.");
+    assert_eq!(not_mine.message, "이 PC가 방장인 방이 아닙니다.");
     rooms.shutdown_all().await;
     assert_eq!(rooms.count(), 0);
 }

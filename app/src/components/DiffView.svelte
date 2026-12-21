@@ -13,10 +13,10 @@
 
 <section class="diff" aria-label="diff">
   {#if truncated}
-    <Notice text="diff 가 너무 커서 앞부분만 보여 줍니다. 나머지는 PR 에서 확인할 수 있습니다." />
+    <Notice text="diff가 너무 커서 앞부분만 보여 줍니다. 나머지는 PR에서 확인할 수 있습니다." />
   {/if}
   {#if shown.length === 0}
-    <p class="empty">{only ? "이 파일의 diff 가 잘린 부분에 있어 보여 줄 수 없습니다." : "보여 줄 diff 가 없습니다."}</p>
+    <p class="empty">{only ? "이 파일의 diff가 잘린 부분에 있어 보여 줄 수 없습니다." : "보여 줄 diff가 없습니다."}</p>
   {/if}
   {#each shown as f (f.path)}
     {@const [dir, base] = splitPath(f.path)}

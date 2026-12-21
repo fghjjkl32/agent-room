@@ -35,7 +35,7 @@ describe("slides and steps", () => {
     expect(STEPS[0].kind).toBe("connect");
     expect(titles[1]).toBe("내 에이전트 설정");
     expect(titles.at(-1)).toBe("도움말");
-    for (const t of ["방 만들기와 참여", "작업 범위", "작업 요청 보내기", "받은 요청과 진행 상황", "AI 가 고친 코드 보기", "공동 작업 공간"]) {
+    for (const t of ["방 만들기와 참여", "허용 저장소·폴더", "작업 요청 보내기", "받은 요청과 진행 상황", "AI가 고친 코드 보기", "공동 작업 공간"]) {
       expect(titles).toContain(t);
     }
     // Every card is short, and no text carries an emoji.

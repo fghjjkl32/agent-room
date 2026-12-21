@@ -47,7 +47,7 @@ describe("Agents settings", () => {
     vi.spyOn(ipc, "detectAiCommands").mockRejectedValue(new Error("x"));
     render(Agents);
     await loaded();
-    expect(screen.getByText(/러너의 PATH 에서 찾습니다/)).toBeTruthy();
+    expect(screen.getByText(/러너의 PATH에서 찾습니다/)).toBeTruthy();
   });
 
   it("shows the runner's warning after saving Codex with a lending capability", async () => {
@@ -56,7 +56,7 @@ describe("Agents settings", () => {
     await fireEvent.change(screen.getByLabelText("AI"), { target: { value: "codex" } });
     await fireEvent.click(screen.getByRole("button", { name: "설정 저장" }));
     expect(await screen.findByText("저장했지만 러너가 다음 내용을 알려 왔습니다.")).toBeTruthy();
-    expect(screen.getByText(/Codex 는 셸 없이 실행할 수 없어 사용량 빌려주기에 쓸 수 없습니다/)).toBeTruthy();
+    expect(screen.getByText(/Codex는 셸 없이 실행할 수 없어 사용량 빌려주기에 쓸 수 없습니다/)).toBeTruthy();
     expect((await ipc.agentSettings()).agents[0].runtime).toBe("codex");
   });
 
@@ -88,7 +88,7 @@ describe("Agents settings", () => {
   });
 
   it("shows a save failure from the shell", async () => {
-    vi.spyOn(ipc, "saveAgentSettings").mockRejectedValueOnce({ code: "error", message: "에이전트 'x' 의 runtime 'y' 은 기본 실행 명령이 없습니다." });
+    vi.spyOn(ipc, "saveAgentSettings").mockRejectedValueOnce({ code: "error", message: "에이전트 'x'의 runtime 'y'은 기본 실행 명령이 없습니다." });
     render(Agents);
     await loaded();
     await fireEvent.input(screen.getAllByLabelText("이름")[0], { target: { value: "web-claude-2" } });
@@ -106,7 +106,7 @@ describe("Agents settings", () => {
       ["B", true],
       ["C", true],
     ]);
-    expect(screen.getAllByText(/B·C 는 2차 버전에서 열립니다/).length).toBe(2);
+    expect(screen.getAllByText(/B·C는 2차 버전에서 열립니다/).length).toBe(2);
   });
 
   it("adds a capability and fills its folder from the mock picker", async () => {
@@ -140,9 +140,9 @@ describe("Agents settings", () => {
   it("shows the safety notes", async () => {
     render(Agents);
     expect(screen.getByText(/토큰, 비밀번호, .env 같은 비밀 값은 요청 본문에 직접 적지 마세요/)).toBeTruthy();
-    expect(screen.getByText(/Claude 실행 토큰은 AI 에게 넘기지 않습니다/)).toBeTruthy();
+    expect(screen.getByText(/Claude 실행 토큰은 AI에게 넘기지 않습니다/)).toBeTruthy();
     expect(screen.getByText(/개인 정보는 어떤 요청으로도 이 PC 밖으로 나가지 않습니다/)).toBeTruthy();
-    expect(screen.getByText("A 단계는 PR 까지만 만듭니다. 저장소 기본 브랜치에 보호 규칙을 걸어 두세요.")).toBeTruthy();
+    expect(screen.getByText("A 단계에서는 PR까지만 만듭니다. 저장소 기본 브랜치에 보호 규칙을 걸어 두세요.")).toBeTruthy();
     await loaded();
     expect(screen.getByText(/extra_deny/)).toBeTruthy();
   });

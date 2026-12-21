@@ -29,7 +29,7 @@
 
 <div class="box">
   <div class="head">
-    <p class="guide">AI 클라이언트에 이 명령을 넣으면 그 AI 가 방에 요청을 보내고 결과를 받을 수 있습니다. 이 PC 전용 토큰이 들어 있으니 다른 사람에게 보내지 마세요.</p>
+    <p class="guide">AI 클라이언트에 이 명령을 넣으면 그 AI가 방에 요청을 보내고 결과를 받을 수 있습니다. 이 PC 전용 토큰이 들어 있으니 다른 사람에게 보내지 마세요.</p>
     <Button icon={copied === "done" ? "check" : "copy"} disabled={text === null} onclick={() => void copy()}>{copied === "done" ? "복사했습니다" : "복사"}</Button>
   </div>
   {#if error}

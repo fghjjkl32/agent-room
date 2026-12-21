@@ -54,7 +54,7 @@ describe("CreateRoom", () => {
   it("shows the Create network notice and the autonomy help", async () => {
     render(CreateRoom);
     expect(await screen.findByText(create)).toBeTruthy();
-    expect(screen.getByText("A: PR 까지, B: 머지까지, C: 배포까지. 지금 버전은 A 단계만 실행합니다.")).toBeTruthy();
+    expect(screen.getByText("A는 PR까지, B는 머지까지, C는 배포까지입니다. 지금 버전은 A 단계만 실행합니다.")).toBeTruthy();
   });
 
   it("refuses an empty name", async () => {
@@ -82,11 +82,11 @@ describe("CreateRoom", () => {
   });
 
   it("shows the shell's error when creating fails", async () => {
-    vi.spyOn(ipc, "createRoom").mockRejectedValueOnce({ code: "error", message: "이 PC 의 사설 IP 주소를 찾지 못했습니다." });
+    vi.spyOn(ipc, "createRoom").mockRejectedValueOnce({ code: "error", message: "이 PC의 사설 IP 주소를 찾지 못했습니다." });
     render(CreateRoom);
     await fireEvent.input(screen.getByLabelText("방 이름"), { target: { value: "웹팀" } });
     await fireEvent.click(screen.getByRole("button", { name: "방 만들기" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("이 PC 의 사설 IP 주소를 찾지 못했습니다.");
+    expect((await screen.findByRole("alert")).textContent).toContain("이 PC의 사설 IP 주소를 찾지 못했습니다.");
   });
 });
 
@@ -134,8 +134,8 @@ describe("JoinRoom", () => {
     render(JoinRoom);
     await sendJoin();
     await screen.findByText("방장이 승인할 때까지 기다립니다…");
-    mock.emit("join-progress", { joinId: "join-1", stage: "retrying", message: "방장 PC 에 잠시 연결하지 못했습니다. 연결될 때까지 계속 기다립니다…" });
-    expect(await screen.findByText("방장 PC 에 잠시 연결하지 못했습니다. 연결될 때까지 계속 기다립니다…")).toBeTruthy();
+    mock.emit("join-progress", { joinId: "join-1", stage: "retrying", message: "방장 PC에 잠시 연결하지 못했습니다. 연결될 때까지 계속 기다립니다…" });
+    expect(await screen.findByText("방장 PC에 잠시 연결하지 못했습니다. 연결될 때까지 계속 기다립니다…")).toBeTruthy();
     mock.emit("join-progress", { joinId: "other", stage: "approved", message: "다른 방" });
     expect(screen.queryByText("다른 방")).toBeNull();
     mock.emit("join-progress", { joinId: "join-1", stage: "approved", message: "'모바일팀' 방에 참여했습니다." });

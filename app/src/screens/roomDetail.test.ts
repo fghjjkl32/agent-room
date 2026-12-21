@@ -22,7 +22,7 @@ describe("RoomDetail", () => {
     expect(await screen.findByRole("heading", { name: "디자인팀" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "상태" })).toBeTruthy();
     expect(screen.getByText("연결됨")).toBeTruthy();
-    expect(within(screen.getByRole("list", { name: "멤버" })).getByText("김디자인")).toBeTruthy();
+    expect(within(screen.getByRole("list", { name: "멤버" })).getByText("김수아")).toBeTruthy();
     expect(screen.getByText("design-claude")).toBeTruthy();
     expect(screen.getByText("아이콘 다듬기")).toBeTruthy();
     for (const name of ["승인", "거절", "규칙 추가", "규칙 편집", "새 초대 코드"]) {
@@ -41,7 +41,7 @@ describe("RoomDetail", () => {
     const reject = vi.spyOn(ipc, "rejectMember");
     render(RoomDetail, { roomId: "r-web" });
     const pending = await screen.findByRole("list", { name: "참여 승인 대기" });
-    expect(within(pending).getByText("이개발")).toBeTruthy();
+    expect(within(pending).getByText("이도윤")).toBeTruthy();
     await fireEvent.click(within(pending).getByRole("button", { name: "승인" }));
     await waitFor(() => expect(approve).toHaveBeenCalledWith("r-web", "m-lee"));
     expect(await screen.findByText("승인을 기다리는 참여 요청이 없습니다.")).toBeTruthy();
@@ -91,7 +91,7 @@ describe("RoomDetail", () => {
 
   it("shows the error for a room this PC has not joined", async () => {
     render(RoomDetail, { roomId: "r-missing" });
-    expect((await screen.findByRole("alert")).textContent).toContain("이 PC 가 참여한 방이 아닙니다.");
+    expect((await screen.findByRole("alert")).textContent).toContain("이 PC가 참여한 방이 아닙니다.");
   });
 });
 

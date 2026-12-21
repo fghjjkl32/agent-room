@@ -231,18 +231,18 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
     } else if cfg!(windows) {
         return Err(format!("첨부 파일 '{path}' 는 C:\\ 나 ~/ 로 시작하는 절대 경로여야 합니다."));
     } else {
-        return Err(format!("첨부 파일 '{path}' 는 / 나 ~/ 로 시작하는 절대 경로여야 합니다."));
+        return Err(format!("첨부 파일 '{path}'는 / 나 ~/ 로 시작하는 절대 경로여야 합니다."));
     };
-    let not_file = || format!("첨부 파일 '{path}' 을 찾을 수 없거나 일반 파일이 아닙니다.");
+    let not_file = || format!("첨부 파일 '{path}'을 찾을 수 없거나 일반 파일이 아닙니다.");
     let meta = std::fs::symlink_metadata(&given).map_err(|_| not_file())?;
     if meta.file_type().is_symlink() {
-        return Err(format!("첨부 파일 '{path}' 은 심볼릭 링크라서 보낼 수 없습니다. 실제 파일 경로를 적어 주세요."));
+        return Err(format!("첨부 파일 '{path}'은 심볼릭 링크라서 보낼 수 없습니다. 실제 파일 경로를 적어 주세요."));
     }
     let canonical = given.canonicalize().map_err(|_| not_file())?;
     if !std::fs::metadata(&canonical).map(|m| m.is_file()).unwrap_or(false) {
         return Err(not_file());
     }
-    let refused = || format!("첨부 파일 '{path}' 은 보낼 수 없는 위치에 있습니다 (Agent Room 저장 폴더, 홈의 숨김 폴더, 내 작업 범위 밖).");
+    let refused = || format!("첨부 파일 '{path}'은 보낼 수 없는 위치에 있습니다 (Agent Room 저장 폴더, 홈의 숨김 폴더, 내 작업 범위 밖).");
     if canonical.starts_with(canonical_or_same(agent_room_home)) || canonical.starts_with(agent_room_home) {
         return Err(refused());
     }
@@ -286,7 +286,7 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
     });
     if folders.is_empty() && (loose_in_home || shared || personal || windows_off_profile(&canonical, &home)) {
         return Err(format!(
-            "첨부 파일 '{path}' 은 개인 폴더(데스크톱, 문서, 다운로드, 사진, 동영상, 음악, Library, OneDrive 같은 동기화 폴더, 홈 폴더 바로 아래, 공유 폴더, 외장 디스크, 다른 드라이브)에 있어 보낼 수 없습니다. 프로젝트 폴더로 옮기거나 runner.toml 의 [access] allow 에 그 폴더를 적어 주세요."
+            "첨부 파일 '{path}'은 개인 폴더(데스크톱, 문서, 다운로드, 사진, 동영상, 음악, Library, OneDrive 같은 동기화 폴더, 홈 폴더 바로 아래, 공유 폴더, 외장 디스크, 다른 드라이브)에 있어 보낼 수 없습니다. 프로젝트 폴더로 옮기거나 runner.toml의 [access] allow에 그 폴더를 적어 주세요."
         ));
     }
     Ok(canonical)

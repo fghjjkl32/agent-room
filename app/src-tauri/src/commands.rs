@@ -204,7 +204,7 @@ pub async fn setup_status(sh: Sh<'_>) -> Res<appcore::setup::SetupStatus> {
 #[tauri::command]
 pub async fn link_cli() -> Res<String> {
     let exe = std::env::current_exe().ok();
-    let bundled = appcore::setup::bundled_cli(exe.as_deref()).ok_or_else(|| AppError::msg("이 앱에는 명령줄 도구가 들어 있지 않습니다 (개발용 빌드). `cargo build --release -p cli` 로 만든 agent-room 을 쓰세요."))?;
+    let bundled = appcore::setup::bundled_cli(exe.as_deref()).ok_or_else(|| AppError::msg("개발용 빌드라 이 앱에는 명령줄 도구가 들어 있지 않습니다. `cargo build --release -p cli`로 만든 agent-room을 쓰세요."))?;
     Ok(appcore::setup::link_cli(&appcore::boot::user_home(), &bundled)?.display().to_string())
 }
 

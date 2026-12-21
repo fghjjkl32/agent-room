@@ -87,15 +87,15 @@
   </div>
 
   <div class="main">
-    <p class="lead">지금 쓰는 AI(Claude Code, Codex, Gemini CLI)에게 붙여 넣어 주세요. 그 AI 가 연결을 마치면 위 표시가 바뀝니다.</p>
+    <p class="lead">Claude Code, Codex, Gemini CLI 중 지금 쓰는 AI에게 붙여 넣어 주세요. 연결이 끝나면 위 표시가 바뀝니다.</p>
     <div class="copy-row">
       <Button variant="primary" icon={copied === "prompt" ? "check" : "copy"} disabled={!prompt} onclick={() => void copy(prompt, "prompt")}>
-        {copied === "prompt" ? "복사했습니다. AI 에게 붙여 넣어 주세요" : "연결 프롬프트 복사"}
+        {copied === "prompt" ? "복사했습니다. AI에게 붙여 넣으세요" : "연결 프롬프트 복사"}
       </Button>
       <button class="link" type="button" aria-expanded={showPrompt} onclick={() => (showPrompt = !showPrompt)}>{showPrompt ? "내용 닫기" : "복사되는 내용 보기"}</button>
     </div>
     {#if showPrompt && prompt}<pre class="prompt">{prompt}</pre>{/if}
-    {#if copied === "failed"}<p class="err" role="alert">복사하지 못했습니다. "복사되는 내용 보기" 를 눌러 직접 선택해 복사해 주세요.</p>{/if}
+    {#if copied === "failed"}<p class="err" role="alert">복사하지 못했습니다. "복사되는 내용 보기"를 눌러 직접 선택해 복사해 주세요.</p>{/if}
   </div>
 
   {#if error}

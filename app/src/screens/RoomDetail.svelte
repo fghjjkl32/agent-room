@@ -34,8 +34,8 @@
   let copied: "idle" | "done" | "failed" = $state("idle");
 
   const connectedLabel = { online: "연결됨", offline: "연결 끊김", connecting: "연결 중" } as const;
-  const stateLabel = { queued: "대기 중", claimed: "처리 중", done: "완료", failed: "실패", paused: "멈춤" } as const;
-  const autonomyLabel = { A: "A  PR 까지", B: "B  머지까지", C: "C  배포까지" } as const;
+  const stateLabel = { queued: "대기 중", claimed: "작업 중", done: "완료", failed: "실패", paused: "멈춤" } as const;
+  const autonomyLabel = { A: "A  PR까지", B: "B  머지까지", C: "C  배포까지" } as const;
 
   async function loadDetail(): Promise<void> {
     try {
@@ -148,7 +148,7 @@
 {:else}
   <PageHeader
     title={detail.summary.name}
-    subtitle={isHost ? "이 PC 가 방장인 방입니다. 창을 닫아도 방은 계속 열려 있습니다." : "참여한 방입니다. 방 설정은 방장만 바꿀 수 있습니다."}
+    subtitle={isHost ? "이 PC가 방장인 방입니다. 창을 닫아도 방은 계속 열려 있습니다." : "참여한 방입니다. 방 설정은 방장만 바꿀 수 있습니다."}
   >
     {#snippet actions()}
       <Button icon="back" onclick={() => navigate({ name: "rooms" })}>방 목록</Button>
@@ -170,14 +170,14 @@
       </div>
       <div class="row">
         <dt>멤버</dt>
-        <dd>{detail.summary.memberCount}명, 지금 접속 {onlineMembers}명</dd>
+        <dd>{detail.summary.memberCount}명, 접속 중 {onlineMembers}명</dd>
       </div>
       <div class="row">
         <dt>최대 자율 단계</dt>
         <dd class="pre">{autonomyLabel[detail.roomMax]}</dd>
       </div>
     </dl>
-    <p class="note">지금 버전은 A 단계(PR 까지)만 실행합니다.</p>
+    <p class="note">지금 버전은 A 단계(PR까지)만 실행합니다.</p>
   </section>
 
   {#if isHost}

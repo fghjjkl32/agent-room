@@ -193,7 +193,7 @@ fn notices_question_once_done_and_pr() {
         vec![
             (
                 "workspace_question",
-                "'결제 화면' 공동 작업 공간에서 AI 가 답을 기다립니다."
+                "'결제 화면' 공동 작업 공간에서 AI가 답을 기다립니다."
             ),
             ("workspace_done", "'i2 요청' 요청이 끝났습니다.")
         ]
@@ -621,7 +621,7 @@ async fn owner_resumes_a_paused_item() {
         }
     }
     let e = r.p.workspace_resume(&r.room, &ws).await.unwrap_err();
-    assert_eq!(e.message, "작업 공간 주인만 할 수 있습니다.");
+    assert_eq!(e.message, "공동 작업 공간 주인만 할 수 있습니다.");
     r.owner.workspace_resume(&r.room, &ws).await.unwrap();
     assert!(!r.p.workspace_detail(&r.room, &ws).await.unwrap().view.paused);
 }

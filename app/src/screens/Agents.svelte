@@ -159,7 +159,7 @@
   }
 </script>
 
-<PageHeader title="내 에이전트 설정" subtitle="이 PC 의 AI 가 방에서 어떤 일을 받아 어디에서 일할지 정합니다. 저장하면 러너가 새 설정으로 다시 시작합니다." />
+<PageHeader title="내 에이전트 설정" subtitle="이 PC의 AI가 방에서 어떤 일을 받아 어디에서 일할지 정합니다. 저장하면 러너가 새 설정으로 다시 시작합니다." />
 {#if sendOnly}<div class="send-only"><Notice text={sendOnly} /></div>{/if}
 
 {#if loadError}
@@ -200,12 +200,12 @@
                   {#if d?.path}
                     <br />찾은 위치: <span class="mono">{d.path}</span>
                   {:else if d}
-                    <br /><span class="missing" role="alert">이 PC 에서 <span class="mono">{agent.runtime}</span> 명령을 찾지 못했습니다. 설치한 뒤 앱을 다시 열어 주세요.</span>
+                    <br /><span class="missing" role="alert">이 PC에서 <span class="mono">{agent.runtime}</span> 명령을 찾지 못했습니다. 설치한 뒤 앱을 다시 열어 주세요.</span>
                   {:else}
-                    (러너의 PATH 에서 찾습니다)
+                    (러너의 PATH에서 찾습니다)
                   {/if}
                 {:else}
-                  실행 명령이 없습니다. runner.toml 에 command_template 을 적어 주세요.
+                  실행 명령이 없습니다. runner.toml에 command_template을 적어 주세요.
                 {/if}
               </p>
             </div>
@@ -219,7 +219,7 @@
               <CapabilityEditor id="cap-{i}-{j}" bind:cap={agent.capabilities[j]} errors={capErrors(i, j)} onremove={() => agent.capabilities.splice(j, 1)} />
             </div>
           {:else}
-            <div class="row muted">할 줄 아는 일이 없습니다. 추가해야 방에서 요청을 받을 수 있습니다.</div>
+            <div class="row muted">할 줄 아는 일이 없습니다. 하나 이상 추가해야 방에서 요청을 받습니다.</div>
           {/each}
         </div>
         <div class="under"><Button variant="plain" icon="plus" onclick={() => agent.capabilities.push(newCapability())}>할 줄 아는 일 추가</Button></div>
@@ -227,7 +227,7 @@
     {:else}
       <section>
         <h2 class="section-title">에이전트</h2>
-        <div class="group"><div class="row muted">아직 등록한 에이전트가 없습니다. 에이전트를 추가하면 이 PC 의 AI 가 방에서 요청을 받습니다.</div></div>
+        <div class="group"><div class="row muted">아직 등록한 에이전트가 없습니다. 에이전트를 추가하면 이 PC의 AI가 방에서 요청을 받습니다.</div></div>
       </section>
     {/each}
     <div class="under"><Button icon="plus" onclick={addAgent}>에이전트 추가</Button></div>
@@ -248,7 +248,7 @@
         </div>
         <RuleHelper rules={settings.allow} onadd={(r) => (settings!.allow = [...settings!.allow.filter((x) => x.trim().length > 0), r])} onremove={(r) => (settings!.allow = settings!.allow.filter((x) => x.trim() !== r).length > 0 ? settings!.allow.filter((x) => x.trim() !== r) : [""])} />
       </div>
-      <p class="foot">작업 폴더는 이 목록의 폴더({folderForms()}) 아래에 있거나, 원격 저장소 주소가 목록의 저장소(github.com/owner/repo, * 는 한 단계)와 맞아야 합니다. 맞지 않는 할 줄 아는 일은 꺼지고 방에 등록되지 않습니다. 비워 두면 작업 폴더만 쓰고 추가 제한은 두지 않습니다.</p>
+      <p class="foot">작업 폴더는 목록에 있는 폴더 아래에 있거나, 원격 저장소 주소가 목록에 있는 저장소와 맞아야 합니다. 폴더는 {folderForms()}, 저장소는 github.com/owner/repo 형식이고 *는 한 단계를 뜻합니다. 맞지 않는 할 줄 아는 일은 꺼지고 방에 등록되지 않습니다. 비워 두면 작업 폴더만 쓰고 추가 제한은 두지 않습니다.</p>
     </section>
 
     <div class="savebar">
@@ -260,7 +260,7 @@
         {:else if warnings !== null}
           <span class="ok">저장했습니다. 러너를 다시 시작합니다.</span>
         {:else}
-          runner.toml 에 저장됩니다.
+          runner.toml에 저장됩니다.
         {/if}
       </div>
       <Button variant="primary" type="submit" disabled={busy || !dirty}>설정 저장</Button>
@@ -314,7 +314,7 @@
     <div class="row">
       <span class="toggle-label">
         <span>처음 소개</span>
-        <span class="hint">Agent Room 이 어떤 앱인지 그림으로 다시 봅니다.</span>
+        <span class="hint">Agent Room이 어떤 앱인지 그림으로 다시 봅니다.</span>
       </span>
       <Button disabled={dirty} onclick={() => startIntro()}>처음 소개 다시 보기</Button>
     </div>
@@ -327,7 +327,7 @@
     </div>
   </div>
   <!-- The tour moves between screens, which would drop unsaved settings. -->
-  {#if dirty}<p class="foot">저장하지 않은 설정이 있습니다. 설정을 먼저 저장해야 다시 볼 수 있습니다.</p>{/if}
+  {#if dirty}<p class="foot">저장하지 않은 설정이 있습니다. 소개와 튜토리얼은 설정을 저장한 뒤에 다시 볼 수 있습니다.</p>{/if}
 </section>
 
 <section aria-labelledby="safety-title">
@@ -339,18 +339,18 @@
     </div>
     <div class="row note-row">
       <span class="note-key">비밀 값</span>
-      <p>토큰, 비밀번호, .env 같은 비밀 값은 요청 본문에 직접 적지 마세요. Agent Room 토큰과 Claude 실행 토큰은 AI 에게 넘기지 않습니다. 프로젝트 작업에 꼭 필요한 .env 나 프로젝트 API 키는 AI 가 작업 폴더 안에서 다룰 수 있습니다.</p>
+      <p>토큰, 비밀번호, .env 같은 비밀 값은 요청 본문에 직접 적지 마세요. Agent Room 토큰과 Claude 실행 토큰은 AI에게 넘기지 않습니다. 프로젝트 작업에 꼭 필요한 .env나 프로젝트 API 키는 AI가 작업 폴더 안에서 다룰 수 있습니다.</p>
     </div>
     <div class="row note-row">
       <span class="note-key">브랜치 보호</span>
-      <p>A 단계는 PR 까지만 만듭니다. 저장소 기본 브랜치에 보호 규칙을 걸어 두세요.</p>
+      <p>A 단계에서는 PR까지만 만듭니다. 저장소 기본 브랜치에 보호 규칙을 걸어 두세요.</p>
     </div>
   </div>
   {#if settings && settings.privacy.trim()}
     <details class="privacy">
-      <summary>runner.toml 의 [privacy] 설정 (읽기 전용)</summary>
+      <summary>runner.toml의 [privacy] 설정 (읽기 전용)</summary>
       <pre>{settings.privacy}</pre>
-      <p class="foot">이 설정은 앱에서 바꾸지 않고 저장할 때 그대로 지킵니다. 바꾸려면 runner.toml 을 직접 고쳐 주세요.</p>
+      <p class="foot">이 설정은 앱에서 바꾸지 않고 저장할 때 그대로 지킵니다. 바꾸려면 runner.toml을 직접 고쳐 주세요.</p>
     </details>
   {/if}
 </section>

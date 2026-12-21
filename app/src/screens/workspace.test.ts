@@ -43,10 +43,10 @@ describe("Workspace", () => {
   it("phase_table: badge, top-left copy and input availability per phase", async () => {
     const expected: Record<WorkspacePhase, { badge: string; copy: string; request: boolean; chat: boolean }> = {
       idle: { badge: "비어 있음", copy: "아직 요청이 없습니다. 아래에 첫 요청을 적어 주세요.", request: true, chat: true },
-      queued: { badge: "대기 중", copy: "주인의 PC 가 연결되면 시작합니다.", request: true, chat: true },
+      queued: { badge: "대기 중", copy: "주인의 PC가 연결되면 시작합니다.", request: true, chat: true },
       running: { badge: "작업 중", copy: "결제 버튼 색을 브랜드 색으로 바꿔 주세요", request: true, chat: true },
-      waiting_answer: { badge: "질문 대기", copy: "AI 가 답을 기다립니다", request: true, chat: true },
-      finishing: { badge: "마무리 중", copy: "PR 을 만드는 중입니다.", request: false, chat: true },
+      waiting_answer: { badge: "질문 대기", copy: "AI가 답을 기다립니다", request: true, chat: true },
+      finishing: { badge: "마무리 중", copy: "PR을 만드는 중입니다.", request: false, chat: true },
       finished: { badge: "종료됨", copy: "https://github.com/team/web/pull/128", request: false, chat: false },
       closed: { badge: "종료됨", copy: "주인이 공동 작업 공간을 닫았습니다.", request: false, chat: false },
     };
@@ -157,13 +157,13 @@ describe("Workspace", () => {
     const post = vi.spyOn(ipc, "workspacePost").mockResolvedValue(undefined);
     await show("waiting_answer", "participant");
     const chat = screen.getByRole("region", { name: "공동 대화" });
-    const question = within(chat).getByText("#3B5BDB 와 #4C6EF5 중 무엇인가요?");
+    const question = within(chat).getByText("브랜드 색이 #3B5BDB와 #4C6EF5 두 가지인데, 어느 쪽으로 할까요?");
     const form = within(chat).getByRole("form", { name: "AI 질문에 답하기" });
     // The box sits right under the question.
     expect(question.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    await fireEvent.input(within(form).getByLabelText("답"), { target: { value: "#4C6EF5 로 해 주세요" } });
+    await fireEvent.input(within(form).getByLabelText("답"), { target: { value: "#4C6EF5로 해 주세요" } });
     await fireEvent.click(within(form).getByRole("button", { name: "답 보내기" }));
-    await waitFor(() => expect(post).toHaveBeenCalledWith(WS_ROOM, WS_ID, "#4C6EF5 로 해 주세요", WS_QUESTION_ID));
+    await waitFor(() => expect(post).toHaveBeenCalledWith(WS_ROOM, WS_ID, "#4C6EF5로 해 주세요", WS_QUESTION_ID));
   });
 
   it("paused_item_resume: only the owner sees 이어 가기 and it resumes the item", async () => {
@@ -202,14 +202,14 @@ describe("Workspace", () => {
 
   it("offline_owner_notice", async () => {
     await show("queued", "participant");
-    expect(within(queueArea()).getByText("주인의 PC 가 연결되면 시작합니다.")).toBeTruthy();
+    expect(within(queueArea()).getByText("주인의 PC가 연결되면 시작합니다.")).toBeTruthy();
     cleanup();
     vi.restoreAllMocks();
     await show("queued", "participant", (v) => {
       v.owner.online = true;
       v.members[0].online = true;
     });
-    expect(screen.queryByText("주인의 PC 가 연결되면 시작합니다.")).toBeNull();
+    expect(screen.queryByText("주인의 PC가 연결되면 시작합니다.")).toBeNull();
   });
 
   it("sends requests and chat, and refetches the patch only when its artifact changes", async () => {
@@ -241,11 +241,11 @@ describe("Workspace", () => {
 });
 
 describe("Workspace patch retry", () => {
-  it("offers 다시 불러오기 when the patch fails, and refetches it", async () => {
+  it("offers 다시 시도 when the patch fails, and refetches it", async () => {
     const patch = vi.spyOn(ipc, "workspacePatch").mockRejectedValueOnce({ code: "error", message: "결과물을 찾지 못했습니다." });
     await show("running", "owner");
     await fireEvent.click(screen.getByRole("tab", { name: /변경 내용/ }));
-    await fireEvent.click(await screen.findByRole("button", { name: "다시 불러오기" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "다시 시도" }));
     await screen.findByRole("region", { name: "diff" });
     expect(patch).toHaveBeenCalledTimes(2);
   });

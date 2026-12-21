@@ -74,7 +74,7 @@ async fn thread_detail_shows_messages_steps_changes() {
     let task = r.task(&r.owner_client, &r.owner_agent, &r.worker_agent, "로그인 버그 고치기\n자세한 내용").await;
     let lease = r.worker_client.claim(&task, &r.worker_agent).await.unwrap().lease_id;
     r.ask(&task, "어느 브랜치인가요?").await;
-    let a = PostMessage { from: r.owner_agent.clone(), kind: MsgKind::Answer, body: "main 입니다".into(), needs_human: false, answered_by: Some(proto::AnsweredBy::Ai) };
+    let a = PostMessage { from: r.owner_agent.clone(), kind: MsgKind::Answer, body: "main입니다".into(), needs_human: false, answered_by: Some(proto::AnsweredBy::Ai) };
     r.owner_client.post_message(&task, &a).await.unwrap();
     let w = |at, kind, text: &str| WorklogEntry { at, kind, text: text.into() };
     let log = [
@@ -115,7 +115,7 @@ async fn reply_as_human_marks_human() {
     let r = room().await;
     let task = r.task(&r.owner_client, &r.owner_agent, &r.worker_agent, "배포 준비").await;
     r.worker_client.claim(&task, &r.worker_agent).await.unwrap();
-    let q = r.ask(&task, "운영 DB 를 지워도 될까요?").await;
+    let q = r.ask(&task, "운영 DB를 지워도 될까요?").await;
 
     let d = r.owner.thread_detail(&r.room, &task).await.unwrap();
     assert_eq!(d.waiting_human_question_id.as_deref(), Some(q.id.as_str()));
@@ -137,7 +137,7 @@ async fn reply_rejected_for_foreign_task() {
     // The worker sent this one: the owner's PC may not answer for it.
     let task = r.task(&r.worker_client, &r.worker_agent, &r.owner_agent, "남의 작업").await;
     let err = r.owner.reply_as_human(&r.room, &task, "대신 답합니다").await.unwrap_err();
-    assert_eq!(err.message, "이 PC 의 에이전트가 보낸 작업에만 답할 수 있습니다.");
+    assert_eq!(err.message, "이 PC의 에이전트가 보낸 작업에만 답할 수 있습니다.");
     r.close().await;
 }
 
@@ -146,7 +146,7 @@ async fn resume_only_for_host_and_paused() {
     let r = room().await;
     let task = r.task(&r.owner_client, &r.owner_agent, &r.worker_agent, "길어지는 대화").await;
     r.worker_client.claim(&task, &r.worker_agent).await.unwrap();
-    assert_eq!(r.owner.resume_thread(&r.room, &task).unwrap_err().message, "대화 상한에 닿아 멈춘 작업만 이어갈 수 있습니다.");
+    assert_eq!(r.owner.resume_thread(&r.room, &task).unwrap_err().message, "대화 상한에 닿아 멈춘 작업만 이어 갈 수 있습니다.");
 
     // `cli::start_room` keeps the host's default cap (20): talk until the thread pauses.
     let q = PostMessage { from: r.worker_agent.clone(), kind: MsgKind::Question, body: "또 질문".into(), needs_human: false, answered_by: None };
@@ -160,7 +160,7 @@ async fn resume_only_for_host_and_paused() {
     assert!(paused, "thread never paused");
     assert!(r.owner.thread_detail(&r.room, &task).await.unwrap().paused);
 
-    assert_eq!(r.worker.resume_thread(&r.room, &task).unwrap_err().message, "이 PC 가 방장인 방이 아닙니다.");
+    assert_eq!(r.worker.resume_thread(&r.room, &task).unwrap_err().message, "이 PC가 방장인 방이 아닙니다.");
     r.owner.resume_thread(&r.room, &task).unwrap();
     let d = r.owner.thread_detail(&r.room, &task).await.unwrap();
     assert!(!d.paused);
@@ -201,7 +201,7 @@ async fn preview_rejects_non_image() {
     use base64::Engine;
     assert_eq!(base64::engine::general_purpose::STANDARD.decode(&p.data_base64).unwrap(), png);
 
-    assert_eq!(r.owner.preview_artifact(&r.room, "../etc").await.unwrap_err().message, "결과물 id 가 올바르지 않습니다.");
+    assert_eq!(r.owner.preview_artifact(&r.room, "../etc").await.unwrap_err().message, "결과물 id가 올바르지 않습니다.");
     let saved = r.owner.download_artifact(&r.room, img.as_str()).await.unwrap();
     assert!(saved.starts_with(r.owner.download_dir.as_path()) && saved.ends_with("shot.png"), "{}", saved.display());
     r.close().await;

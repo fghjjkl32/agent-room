@@ -17,7 +17,7 @@ pub const HOSTED_INDEX: &str = "hosted.json";
 /// Folder under the agent-room home that holds one data folder per hosted room.
 pub const HOSTED_DIR: &str = "hosted";
 
-const NOT_HOST: &str = "이 PC 가 방장인 방이 아닙니다.";
+const NOT_HOST: &str = "이 PC가 방장인 방이 아닙니다.";
 /// How many ports above the first one to try before giving up.
 const PORT_TRIES: u16 = 200;
 /// How many times starting a room is retried on another port after a bind failure.
@@ -217,7 +217,7 @@ impl HostedRooms {
     async fn reopen(&self, entry: &HostedEntry) -> Result<RoomId, AppError> {
         let data_dir = self.home.join(HOSTED_DIR).join(&entry.dir);
         if !data_dir.join("host.db").exists() {
-            return Err(AppError::msg(format!("방 '{}' 의 저장 폴더가 없습니다: {}", entry.name, data_dir.display())));
+            return Err(AppError::msg(format!("방 '{}'의 저장 폴더가 없습니다: {}", entry.name, data_dir.display())));
         }
         let room_max = cli::parse_autonomy(&entry.room_max)?;
         let ip = self.bind_ip()?;
@@ -303,14 +303,14 @@ fn parse_rules(rules: &[String]) -> Result<Vec<ScopeRule>, AppError> {
 
 fn read_index(path: &Path) -> Result<Vec<HostedEntry>, AppError> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| AppError::msg(format!("{HOSTED_INDEX} 을 읽지 못했습니다: {e}"))),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| AppError::msg(format!("{HOSTED_INDEX}을 읽지 못했습니다: {e}"))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(AppError::msg(format!("{HOSTED_INDEX} 을 읽지 못했습니다: {e}"))),
+        Err(e) => Err(AppError::msg(format!("{HOSTED_INDEX}을 읽지 못했습니다: {e}"))),
     }
 }
 
 fn write_index(home: &Path, path: &Path, entries: &[HostedEntry]) -> Result<(), AppError> {
-    let fail = |e: &dyn std::fmt::Display| AppError::msg(format!("{HOSTED_INDEX} 을 저장하지 못했습니다: {e}"));
+    let fail = |e: &dyn std::fmt::Display| AppError::msg(format!("{HOSTED_INDEX}을 저장하지 못했습니다: {e}"));
     std::fs::create_dir_all(home).map_err(|e| fail(&e))?;
     let tmp = home.join(format!("{HOSTED_INDEX}.tmp"));
     let bytes = serde_json::to_vec_pretty(entries).map_err(|e| fail(&e))?;

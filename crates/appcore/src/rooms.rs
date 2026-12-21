@@ -7,7 +7,7 @@ use proto::{AgentId, AgentInfo, AgentStatus, MemberId, RoomId};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-const NOT_JOINED: &str = "이 PC 가 참여한 방이 아닙니다.";
+const NOT_JOINED: &str = "이 PC가 참여한 방이 아닙니다.";
 /// How long the room list waits for one room before showing it offline.
 const SUMMARY_WAIT: Duration = Duration::from_secs(3);
 /// How long `discover_rooms` listens for mDNS answers.

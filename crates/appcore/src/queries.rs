@@ -24,12 +24,12 @@ const MESSAGE_FETCHES: usize = 8;
 /// How often a preview download's size is checked against [`PREVIEW_MAX_BYTES`].
 const PREVIEW_POLL: Duration = Duration::from_millis(5);
 
-pub const NOT_MY_TASK: &str = "이 PC 의 에이전트가 보낸 작업에만 답할 수 있습니다.";
+pub const NOT_MY_TASK: &str = "이 PC의 에이전트가 보낸 작업에만 답할 수 있습니다.";
 pub const PREVIEW_ONLY_IMAGES: &str = "미리보기는 10MB 이하 이미지에만 됩니다.";
 /// Workspace items are answered on the workspace screen, by any participant.
 pub const WORKSPACE_ITEM_REPLY: &str = "공동 작업 공간 화면에서 답해 주세요.";
-const NOT_PAUSED: &str = "대화 상한에 닿아 멈춘 작업만 이어갈 수 있습니다.";
-const BAD_ARTIFACT_ID: &str = "결과물 id 가 올바르지 않습니다.";
+const NOT_PAUSED: &str = "대화 상한에 닿아 멈춘 작업만 이어 갈 수 있습니다.";
+const BAD_ARTIFACT_ID: &str = "결과물 id가 올바르지 않습니다.";
 const EMPTY_REPLY: &str = "답장 내용을 적어 주세요.";
 
 /// The question a person should answer: the last question with no answer after it, or whose

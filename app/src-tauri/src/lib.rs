@@ -139,7 +139,7 @@ pub fn run() {
             commands::workspace_patch,
         ])
         .build(tauri::generate_context!())
-        .expect("Agent Room 을 시작하지 못했습니다");
+        .expect("Agent Room을 시작하지 못했습니다");
 
     app.run(|handle, event| match event {
         // Not `AppHandle::exit` (that has a code): keep running until the quit flow, which may
