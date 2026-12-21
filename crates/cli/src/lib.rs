@@ -154,7 +154,7 @@ pub fn state_label(s: TaskState) -> &'static str {
         TaskState::Claimed => "처리 중",
         TaskState::Done => "완료",
         TaskState::Failed => "실패",
-        TaskState::Paused => "멈춤 (메시지 한도)",
+        TaskState::Paused => "멈춤 (대화 상한)",
     }
 }
 
@@ -319,7 +319,7 @@ pub async fn serve(opts: ServeOptions) -> Result<ServeHandle> {
         out(&why);
         cfg.disable_all();
     } else if sandbox_exec.is_none() {
-        out("[주의] 운영체제 격리(sandbox-exec) 없이 AI를 실행합니다 ([privacy] unsafe_no_sandbox). 개인 정보는 안내문과 요청 검사로만 보호됩니다.");
+        out("[주의] [privacy] unsafe_no_sandbox 설정에 따라 운영체제 격리(sandbox-exec) 없이 AI를 실행합니다. 개인 정보는 안내문과 요청 검사로만 보호됩니다.");
     }
     // Built-in Claude never uses the owner's keychain login (spec §12.6): without a run token its
     // capabilities stay off.
@@ -564,7 +564,7 @@ impl Room {
     async fn register(&self) -> member::Result<()> {
         let resp = self.client.register_agents(&self.cfg.registrations(&self.user_home)).await?;
         for r in resp.rejected {
-            self.say(&format!("'{}'의 할 줄 아는 일 '{}'은 방 작업 범위 밖이라 등록하지 않았습니다 ({}).", r.agent, r.capability, r.reason));
+            self.say(&format!("'{}'의 할 줄 아는 일 '{}': 방 작업 범위 밖이라 등록하지 않았습니다 ({}).", r.agent, r.capability, r.reason));
         }
         let me = self.client.member_id().clone();
         let mine: HashMap<String, AgentId> = self.client.agents().await?.into_iter().filter(|a| a.member_id == me).map(|a| (a.name, a.id)).collect();
@@ -726,7 +726,7 @@ impl Room {
                 }
             }
             Event::ThreadPaused { task_id } => {
-                self.say(&format!("작업 {task_id}의 대화가 메시지 한도에 닿아 멈췄습니다. 방장이 `resume {task_id}`로 이어 갈 수 있습니다."));
+                self.say(&format!("작업 {task_id}: 대화 상한에 닿아 멈췄습니다. 방장이 `resume {task_id}`로 이어 갈 수 있습니다."));
             }
             Event::ScopeChanged => {
                 let me = self.clone();
@@ -825,7 +825,7 @@ impl Room {
         let (agent, cap, id) = self.workspace_cap(&snap)?;
         if self.cfg.is_disabled(&agent.name, &cap.name) {
             if self.workspaces.lock().unwrap().told_off.insert(ws.clone()) {
-                self.say(&format!("공동 작업 공간 '{}'의 '{}'이 꺼져 있어 요청을 가져오지 않았습니다.", snap.title, snap.capability));
+                self.say(&format!("공동 작업 공간 '{}'의 '{}' 일이 꺼져 있어 요청을 가져오지 않았습니다.", snap.title, snap.capability));
             }
             return None;
         }
@@ -857,7 +857,7 @@ impl Room {
         self.workspaces.lock().unwrap().wakes.remove(&ws);
         let ran = match out {
             Ok(RunOutcome::Finished(r)) if r.declined.is_some() => {
-                self.say(&format!("[개인 정보 요청 거절] 공동 작업 공간 항목 {}은 PC 주인의 개인 정보를 요구해 AI를 실행하지 않고 거절했습니다.", r.task_id));
+                self.say(&format!("[개인 정보 요청 거절] 공동 작업 공간 항목 {}의 요청이 PC 주인의 개인 정보를 요구해 AI를 실행하지 않고 거절했습니다.", r.task_id));
                 false
             }
             Ok(RunOutcome::Finished(r)) => {
@@ -867,11 +867,11 @@ impl Room {
                     Ok(t) => state_label(t.state),
                     Err(_) => state_label(r.state),
                 };
-                self.say(&format!("공동 작업 공간 항목 {}을 '{}'로 처리했습니다: {label}", r.task_id, cap.name));
+                self.say(&format!("공동 작업 공간 항목 {}의 요청을 '{}' 일로 처리했습니다: {label}", r.task_id, cap.name));
                 true
             }
             Ok(RunOutcome::Skipped { reason }) => {
-                self.say(&format!("공동 작업 공간 항목 {}을 가져오지 않았습니다: {reason}", task.id));
+                self.say(&format!("공동 작업 공간 항목 {}의 요청을 가져오지 않았습니다: {reason}", task.id));
                 false
             }
             Err(e) => {
@@ -879,7 +879,7 @@ impl Room {
                 if msg.starts_with(REPORT_FAILED) {
                     self.hold(&ws, task.id.clone(), Some(&msg));
                 } else {
-                    self.say(&format!("공동 작업 공간 항목 {} 처리 중 오류: {msg}", task.id));
+                    self.say(&format!("공동 작업 공간 항목 {}의 요청을 처리하다 오류가 났습니다: {msg}", task.id));
                 }
                 true
             }
@@ -958,7 +958,7 @@ impl Room {
             // now belongs to an item whose commit can no longer reach the PR.
             self.workspaces.lock().unwrap().held.remove(ws);
             if snap.state == WorkspaceState::Finishing {
-                self.say(&format!("{REPORT_FAILED}: 공동 작업 공간 '{}'이 마무리 중이라 항목 {item}의 변경 내용을 더는 알릴 수 없습니다. 그 항목의 커밋은 PR에 들어가지 않습니다.", snap.title));
+                self.say(&format!("{REPORT_FAILED}: '{}' 공동 작업 공간이 마무리 중이라 항목 {item}의 변경 내용을 더는 알릴 수 없습니다. 그 항목의 커밋은 PR에 들어가지 않습니다.", snap.title));
             }
         } else if let Some(item) = held {
             if !self.retry_report(&snap, item).await {
@@ -980,17 +980,17 @@ impl Room {
         }
         let Some((agent, cap, agent_id)) = self.workspace_cap(&snap) else {
             if snap.state == WorkspaceState::Finishing {
-                self.say(&format!("공동 작업 공간 '{}'의 '{}'이 이 PC 설정에 없어 마무리하지 못했습니다.", snap.title, snap.capability));
+                self.say(&format!("공동 작업 공간 '{}'의 '{}' 일이 이 PC 설정에 없어 마무리하지 못했습니다.", snap.title, snap.capability));
             }
             return;
         };
         match snap.state {
             WorkspaceState::Finishing => {
-                self.say(&format!("공동 작업 공간 '{}'을 마무리합니다.", snap.title));
+                self.say(&format!("'{}' 공동 작업 공간을 마무리합니다.", snap.title));
                 let ctx = self.run_ctx(agent, agent_id);
                 match finish_workspace(&snap, &cap, &self.client, &ctx, &*self.creds, &self.api).await {
                     Ok(()) => self.say(&format!("공동 작업 공간 '{}'의 마무리 결과를 방 서버에 알렸습니다.", snap.title)),
-                    Err(e) => self.say(&format!("공동 작업 공간 '{}'을 마무리하지 못했습니다: {e:#}", snap.title)),
+                    Err(e) => self.say(&format!("'{}' 공동 작업 공간을 마무리하지 못했습니다: {e:#}", snap.title)),
                 }
             }
             WorkspaceState::Closed | WorkspaceState::Finished => {
@@ -1031,7 +1031,7 @@ impl Room {
         // and the host starts no further item before that report.
         if self.workspaces.lock().unwrap().told_lost.insert(snap.id.clone()) {
             self.say(&format!(
-                "공동 작업 공간 '{}'의 마지막 요청({}) 변경 내용을 알릴 수 없습니다. 이 PC에 작업 복사본과 브랜치가 없습니다. 다음 요청을 실행할 수 없고 마무리도 할 수 없습니다. 닫기로 끝낼 수 있습니다(PR은 만들어지지 않습니다).",
+                "공동 작업 공간 '{}'의 마지막 요청({}) 변경 내용을 알릴 수 없습니다. 이 PC에 작업 복사본과 브랜치가 없습니다. 다음 요청을 실행할 수 없고 마무리도 할 수 없습니다. 닫기로 끝낼 수 있습니다. 이때 PR은 만들어지지 않습니다.",
                 snap.title, last
             ));
         }
@@ -1123,19 +1123,19 @@ impl Room {
         }
         let ran = match run_task(&cap, &task, &self.client, &ctx).await {
             Ok(RunOutcome::Finished(r)) if r.declined.is_some() => {
-                self.say(&format!("[개인 정보 요청 거절] 작업 {}은 PC 주인의 개인 정보를 요구해 AI를 실행하지 않고 거절했습니다. 요청한 쪽에 이유를 보냈습니다.", r.task_id));
+                self.say(&format!("[개인 정보 요청 거절] 작업 {}의 요청이 PC 주인의 개인 정보를 요구해 AI를 실행하지 않고 거절했습니다. 요청한 쪽에 이유를 보냈습니다.", r.task_id));
                 false
             }
             Ok(RunOutcome::Finished(r)) => {
-                self.say(&format!("작업 {}을 '{}'로 처리했습니다: {}", r.task_id, cap.name, state_label(r.state)));
+                self.say(&format!("작업 {}의 요청을 '{}' 일로 처리했습니다: {}", r.task_id, cap.name, state_label(r.state)));
                 true
             }
             Ok(RunOutcome::Skipped { reason }) => {
-                self.say(&format!("작업 {id}을 가져오지 않았습니다: {reason}"));
+                self.say(&format!("작업 {id}의 요청을 가져오지 않았습니다: {reason}"));
                 false
             }
             Err(e) => {
-                self.say(&format!("작업 {id} 처리 중 오류: {e:#}"));
+                self.say(&format!("작업 {id}의 요청을 처리하다 오류가 났습니다: {e:#}"));
                 true
             }
         };

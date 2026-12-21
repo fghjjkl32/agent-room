@@ -50,9 +50,9 @@ pub fn load_or_create_cert(dir: &Path) -> Result<(ServerConfig, [u8; 32])> {
 fn broken_cert_message(dir: &Path, why: &str) -> String {
     format!(
         "저장된 방 인증서를 쓸 수 없습니다: {why}.\n\
-         새 인증서를 자동으로 만들지 않았습니다. 새 인증서는 지문이 달라 지금까지 나눠 준 초대 코드와 \
+         새 인증서를 자동으로 만들지 않았습니다. 새 인증서는 지문이 달라서 지금까지 나눠 준 초대 코드를 쓸 수 없게 되고 \
          참여한 모든 PC의 연결이 끊어지기 때문입니다.\n\
-         백업이 있으면 {dir}/{CERT_FILE}와 {dir}/{KEY_FILE}을 되돌려 주세요. \
+         백업이 있으면 {dir}/{CERT_FILE}, {dir}/{KEY_FILE} 두 파일을 되돌려 주세요. \
          처음부터 다시 시작하려면 두 파일을 모두 지우고 방을 다시 연 뒤, 모든 참여자에게 새 초대 코드를 보내 다시 참여하게 해 주세요.",
         dir = dir.display()
     )

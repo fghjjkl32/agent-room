@@ -28,7 +28,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// 방을 만들고 엽니다 (방장 PC). 표준 입력으로 approve / invite / allow / disallow / scope 명령을 받습니다.
+    /// 방장 PC에서 방을 만들고 엽니다. 표준 입력으로 approve / invite / allow / disallow / scope 명령을 받습니다.
     Host {
         #[arg(long)]
         name: String,
@@ -69,7 +69,7 @@ enum Cmd {
         #[arg(long)]
         room: Option<String>,
     },
-    /// 러너가 실행하는 Claude의 로그인 토큰(`claude setup-token`으로 만든 것)을 표준 입력이나 클립보드에서 받아 저장합니다.
+    /// `claude setup-token`으로 만든 Claude 실행 토큰을 표준 입력이나 클립보드에서 받아 저장합니다. 러너가 Claude를 실행할 때 씁니다.
     ClaudeToken {
         /// 표준 입력 대신 클립보드(복사해 둔 글)에서 토큰을 찾습니다.
         #[arg(long)]
@@ -80,7 +80,7 @@ enum Cmd {
         /// claude 또는 codex
         #[arg(long, default_value = "claude")]
         agent: String,
-        /// 터미널이 없어도(AI 도구 안에서도) 새 터미널 창을 열지 않고 여기서 실행합니다.
+        /// 새 터미널 창을 열지 않고 여기서 실행합니다. 터미널이 없는 AI 도구 안에서도 됩니다.
         #[arg(long)]
         here: bool,
     },
@@ -189,7 +189,7 @@ fn run_login(home: &Path, agent: Agent, here: bool) -> Result<()> {
         return Ok(());
     }
     let cmd = find_agent(agent)?;
-    println!("브라우저에서 {} 로그인을 진행합니다.", agent.label());
+    println!("브라우저에서 {}에 로그인합니다.", agent.label());
     match agent {
         Agent::Claude => {
             let path = cli::setup::claude_login(&cmd, home)?;
@@ -331,7 +331,7 @@ fn note_pending(pending: &Mutex<HashMap<String, MemberId>>, member_id: MemberId,
     if p.contains_key(member_id.as_str()) {
         return;
     }
-    println!("참여 요청: {name} (id {member_id}). 승인하려면 `approve {name}`을 입력하세요.");
+    println!("참여 요청: {name} (id {member_id}). 승인하려면 `approve {name}` 명령을 입력하세요.");
     p.insert(name, member_id.clone());
     p.insert(member_id.to_string(), member_id);
 }

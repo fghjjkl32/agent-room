@@ -23,7 +23,7 @@ pub type OptsFactory = Box<dyn Fn() -> ServeOptions + Send + Sync>;
 const WATCH_EVERY: Duration = Duration::from_secs(2);
 /// How long one check may take.
 const WATCH_CONNECT: Duration = Duration::from_secs(2);
-const STOPPED_LINE: &str = "serve가 스스로 멈췄습니다. 다시 시작해 주세요.";
+const STOPPED_LINE: &str = "러너가 스스로 멈췄습니다. 다시 시작해 주세요.";
 
 /// The running `serve` and its watchdog.
 struct Run {

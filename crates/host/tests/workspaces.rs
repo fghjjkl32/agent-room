@@ -414,7 +414,7 @@ async fn answer_at_thread_cap_is_paused() {
     let s = snap(&fx, &a.token, &id).await;
     assert!(s.conversation.iter().any(|m| m.kind == WsMsgKind::System
         && m.body
-            == "스레드 메시지 상한에 도달해 작업이 멈췄습니다. 주인이 이어 가기를 누르면 다시 시작합니다."));
+            == "대화 상한에 닿아 작업이 멈췄습니다. 주인이 이어 가기를 누르면 다시 시작합니다."));
     fx.host.resume_thread(&item.id).unwrap();
     let q2 = ask(&fx, &id, &item.id, "둘째 질문").await;
     ok(ws_post(&fx, a, &id, json!({"body": "둘째 답", "reply_to": q2})).await).await;

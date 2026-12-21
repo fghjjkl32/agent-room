@@ -161,7 +161,7 @@ pub fn save_settings(home: &Path, user_home: &Path, settings: &AgentSettings) ->
     };
     // Without the old file's [privacy] the save would drop protections: refuse instead.
     let privacy = match &old {
-        Some(t) => toml::from_str::<RunnerToml>(t).map_err(|e| AppError::msg(format!("지금 runner.toml을 읽을 수 없어 [privacy]를 지키지 못하므로 저장하지 않았습니다: {e}")))?.privacy,
+        Some(t) => toml::from_str::<RunnerToml>(t).map_err(|e| AppError::msg(format!("runner.toml을 지금 읽을 수 없어 저장하지 않았습니다. 저장하면 [privacy] 설정을 지키지 못합니다: {e}")))?.privacy,
         None => toml::Table::new(),
     };
     let text = toml::to_string(&from_settings(settings, privacy)).map_err(|e| AppError::msg(format!("설정을 저장하지 못했습니다: {e}")))?;

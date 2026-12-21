@@ -621,7 +621,7 @@ async fn owner_resumes_a_paused_item() {
         }
     }
     let e = r.p.workspace_resume(&r.room, &ws).await.unwrap_err();
-    assert_eq!(e.message, "작업 공간 주인만 할 수 있습니다.");
+    assert_eq!(e.message, "공동 작업 공간 주인만 할 수 있습니다.");
     r.owner.workspace_resume(&r.room, &ws).await.unwrap();
     assert!(!r.p.workspace_detail(&r.room, &ws).await.unwrap().view.paused);
 }

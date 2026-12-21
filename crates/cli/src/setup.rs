@@ -271,7 +271,7 @@ pub fn register_codex_mcp(config_toml: &Path, url: &str, token: &str) -> Result<
     let old = match std::fs::read_to_string(config_toml) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e).with_context(|| format!("{}을 읽지 못했습니다", config_toml.display())),
+        Err(e) => return Err(e).with_context(|| format!("{} 파일을 읽지 못했습니다", config_toml.display())),
     };
     let text = upsert_codex_mcp(old.as_deref().unwrap_or(""), url, token)?;
     // A config.toml that is a link (dotfiles) stays a link: write where it points.
@@ -295,7 +295,7 @@ pub fn register_codex_mcp(config_toml: &Path, url: &str, token: &str) -> Result<
         std::io::Write::write_all(&mut opts.open(&tmp)?, text.as_bytes())?;
         std::fs::rename(&tmp, config_toml)
     };
-    save().with_context(|| format!("{}을 저장하지 못했습니다", config_toml.display()))
+    save().with_context(|| format!("{} 파일을 저장하지 못했습니다", config_toml.display()))
 }
 
 fn run_quiet(cmd: &mut Command) -> Result<std::process::Output> {
@@ -317,7 +317,7 @@ pub fn register_claude_mcp(claude: &Path, url: &str, token: &str) -> Result<()> 
         let _ = run_quiet(Command::new(claude).args(["mcp", "remove", MCP_NAME, "-s", scope]));
     }
     let out = run_quiet(Command::new(claude).args(["mcp", "add", "--transport", "http", "-s", "user", MCP_NAME, url, "--header"]).arg(format!("Authorization: Bearer {token}")))
-        .with_context(|| format!("{}을 실행하지 못했습니다", claude.display()))?;
+        .with_context(|| format!("실행하지 못했습니다: {}", claude.display()))?;
     if !out.status.success() {
         bail!("Claude Code에 MCP를 등록하지 못했습니다: {}", failure_line(&out, token));
     }
@@ -328,7 +328,7 @@ pub fn register_claude_mcp(claude: &Path, url: &str, token: &str) -> Result<()> 
 pub fn register_gemini_mcp(gemini: &Path, url: &str, token: &str) -> Result<()> {
     let _ = run_quiet(Command::new(gemini).args(["mcp", "remove", "-s", "user", MCP_NAME]));
     let out = run_quiet(Command::new(gemini).args(["mcp", "add", "-s", "user", "--transport", "http", "--header"]).arg(format!("Authorization: Bearer {token}")).args([MCP_NAME, url]))
-        .with_context(|| format!("{}을 실행하지 못했습니다", gemini.display()))?;
+        .with_context(|| format!("실행하지 못했습니다: {}", gemini.display()))?;
     if !out.status.success() {
         bail!("Gemini CLI에 MCP를 등록하지 못했습니다: {}", failure_line(&out, token));
     }
@@ -402,7 +402,7 @@ pub fn claude_login(claude: &Path, home: &Path) -> Result<PathBuf> {
     match extract_claude_token(&text) {
         Some(t) => crate::save_claude_token(home, &t),
         None if status.success() => bail!("claude setup-token의 출력에서 토큰을 찾지 못했습니다. 화면에 나온 토큰을 복사한 뒤 `agent-room claude-token --from-clipboard`를 실행해 주세요."),
-        None => bail!("claude setup-token이 끝나지 않았습니다 (로그인을 취소했거나 실패했습니다). 다시 실행해 주세요."),
+        None => bail!("claude setup-token이 끝나지 않았습니다. 로그인을 취소했거나 로그인에 실패했습니다. 다시 실행해 주세요."),
     }
 }
 
@@ -468,7 +468,7 @@ pub fn open_login_terminal(cli: &Path, home: &Path, agent: Agent) -> Result<()> 
 pub fn codex_login(codex: &Path) -> Result<()> {
     let st = Command::new(codex).arg("login").status().context("codex login을 실행하지 못했습니다")?;
     if !st.success() {
-        bail!("codex login이 끝나지 않았습니다 (로그인을 취소했거나 실패했습니다). 다시 실행해 주세요.");
+        bail!("codex login이 끝나지 않았습니다. 로그인을 취소했거나 로그인에 실패했습니다. 다시 실행해 주세요.");
     }
     Ok(())
 }

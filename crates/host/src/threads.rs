@@ -108,7 +108,7 @@ pub(crate) fn insert_message(
 }
 
 /// Shared-conversation notice when an item's thread reaches the message cap (plan R9).
-pub(crate) const PAUSED_NOTICE: &str = "스레드 메시지 상한에 도달해 작업이 멈췄습니다. 주인이 이어 가기를 누르면 다시 시작합니다.";
+pub(crate) const PAUSED_NOTICE: &str = "대화 상한에 닿아 작업이 멈췄습니다. 주인이 이어 가기를 누르면 다시 시작합니다.";
 
 /// Stores a client message inside the caller's transaction, counts it, and pauses the task when
 /// the count reaches `cap`. `workspace` of the outcome is left `None` for the caller to fill.
@@ -138,7 +138,7 @@ pub(crate) fn post_in_tx(
     let mut notice = None;
     if count >= i64::from(cap) {
         tx.execute("UPDATE tasks SET state = 'paused', paused_from = ?1, msg_count = ?2 WHERE id = ?3", (&state, count, task.as_str()))?;
-        let text = format!("메시지가 {cap}개에 도달해 대화를 멈췄습니다. 방장이 재개하면 이어집니다.");
+        let text = format!("메시지가 {cap}개에 이르러 대화 상한에서 멈췄습니다. 방장이 이어 가면 다시 시작합니다.");
         notice = Some(insert_message(tx, task, &AgentId(HOST_AUTHOR.into()), MsgKind::System, &text, false, None, now)?);
         Store::audit(tx, HOST_AUTHOR, "thread_paused", task.as_str(), now)?;
     } else {
@@ -209,7 +209,7 @@ impl Store {
             "UPDATE tasks SET state = ?1, paused_from = NULL, msg_count = 0, lease_until = CASE WHEN ?1 = 'claimed' THEN ?2 ELSE lease_until END WHERE id = ?3",
             (&back, now + lease_ms, task.as_str()),
         )?;
-        let note = insert_message(&tx, task, &AgentId(HOST_AUTHOR.into()), MsgKind::System, "방장이 대화를 재개했습니다.", false, None, now)?;
+        let note = insert_message(&tx, task, &AgentId(HOST_AUTHOR.into()), MsgKind::System, "방장이 대화를 다시 시작했습니다.", false, None, now)?;
         Store::audit(&tx, "owner", "thread_resumed", task.as_str(), now)?;
         let ws: Option<String> = tx.query_row("SELECT workspace_id FROM tasks WHERE id = ?1", [task.as_str()], |r| r.get(0))?;
         let ws = ws.map(WorkspaceId);

@@ -94,7 +94,7 @@ pub fn setup_status(home: &Path, user_home: &Path, app_exe: Option<&Path>) -> Re
 /// is left alone (someone installed their own build there).
 pub fn link_cli(user_home: &Path, bundled: &Path) -> Result<PathBuf, AppError> {
     let link = link_path(user_home);
-    let fail = |e: std::io::Error| AppError::msg(format!("{}을 만들지 못했습니다: {e}", link.display()));
+    let fail = |e: std::io::Error| AppError::msg(format!("{} 링크를 만들지 못했습니다: {e}", link.display()));
     match std::fs::symlink_metadata(&link) {
         Ok(m) if m.file_type().is_symlink() => std::fs::remove_file(&link).map_err(fail)?,
         Ok(_) => return Err(AppError::msg(format!("{}에 이미 다른 agent-room 파일이 있어 바꾸지 않았습니다. 그 파일을 지운 뒤 다시 눌러 주세요.", link.display()))),

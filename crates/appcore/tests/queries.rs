@@ -146,7 +146,7 @@ async fn resume_only_for_host_and_paused() {
     let r = room().await;
     let task = r.task(&r.owner_client, &r.owner_agent, &r.worker_agent, "길어지는 대화").await;
     r.worker_client.claim(&task, &r.worker_agent).await.unwrap();
-    assert_eq!(r.owner.resume_thread(&r.room, &task).unwrap_err().message, "대화 상한에 닿아 멈춘 작업만 이어갈 수 있습니다.");
+    assert_eq!(r.owner.resume_thread(&r.room, &task).unwrap_err().message, "대화 상한에 닿아 멈춘 작업만 이어 갈 수 있습니다.");
 
     // `cli::start_room` keeps the host's default cap (20): talk until the thread pauses.
     let q = PostMessage { from: r.worker_agent.clone(), kind: MsgKind::Question, body: "또 질문".into(), needs_human: false, answered_by: None };
