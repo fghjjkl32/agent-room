@@ -75,8 +75,8 @@ export function agentRows(s: SetupStatus): AgentRow[] {
         : a.runner === "ready"
           ? "동료의 일도 받을 수 있습니다."
           : a.id === "claude"
-            ? "동료의 일을 받으려면 Claude 실행 토큰이 필요합니다. 연결 프롬프트가 로그인 창을 엽니다."
-            : "동료의 일을 받으려면 로그인이 필요합니다. 연결 프롬프트가 로그인 창을 엽니다.";
+            ? "동료의 일을 받으려면 Claude 실행 토큰이 필요합니다. 연결 프롬프트를 AI에게 붙여 넣으면 로그인 창이 열립니다."
+            : "동료의 일을 받으려면 로그인이 필요합니다. 연결 프롬프트를 AI에게 붙여 넣으면 로그인 창이 열립니다.";
     return { id: a.id, label: a.label, installed: true, connected: a.mcp === "registered", detail: `${mcp} ${work}` };
   });
   return [...rows.filter((r) => r.installed), ...rows.filter((r) => !r.installed)];

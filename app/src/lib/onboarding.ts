@@ -34,7 +34,7 @@ export const SLIDES: readonly Slide[] = [
   {
     art: "together",
     title: "여럿이 한 작업을 함께 봅니다",
-    body: "공동 작업 공간에서는 여러 사람이 한 저장소에 요청을 쌓고, AI가 일하는 과정을 함께 지켜봅니다.",
+    body: "공동 작업 공간에서는 여러 사람이 한 저장소에 요청을 쌓고, AI가 일하는 모습을 함께 봅니다.",
   },
 ];
 
@@ -61,7 +61,7 @@ export const STEPS: readonly Step[] = [
     target: null,
     kind: "connect",
     title: "AI 연결하기",
-    body: "Agent Room은 지금 쓰는 AI 도구를 통해 일합니다. 연결 프롬프트를 복사해 그 AI에게 붙여 넣으면, AI가 연결 명령을 실행하고 필요한 로그인 창을 엽니다.",
+    body: "Agent Room은 지금 쓰는 AI 도구를 통해 일합니다. 연결 프롬프트를 복사해 그 AI에게 붙여 넣으면 AI가 연결 명령을 실행합니다. 로그인이 필요하면 이 명령이 새 터미널 창을 엽니다.",
     screen: "agents",
   },
   {
@@ -98,7 +98,7 @@ export const STEPS: readonly Step[] = [
   {
     target: null,
     title: "AI가 고친 코드 보기",
-    body: "스레드의 변경 내용 탭에는 AI가 고친 파일, 추가·삭제된 줄 수, 커밋, PR 주소가 나옵니다. 전체 변경은 .patch 파일로 내려받아 확인합니다.",
+    body: "스레드의 변경 내용 탭에는 AI가 고친 파일, 늘고 준 줄 수, 커밋, PR 주소가 나옵니다. 전체 변경은 .patch 파일로 내려받아 확인합니다.",
     screen: "activity",
   },
   {

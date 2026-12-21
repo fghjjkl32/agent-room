@@ -173,7 +173,7 @@ fn read_claude_token(home: &Path, from_clipboard: bool) -> Result<()> {
 
 /// `agent`'s command, or a Korean error.
 fn find_agent(agent: Agent) -> Result<PathBuf> {
-    runner::resolve_ai_command(agent.id()).with_context(|| format!("{} 명령({})을 찾지 못했습니다. {}를 먼저 설치해 주세요.", agent.label(), agent.id(), agent.label()))
+    runner::resolve_ai_command(agent.id()).with_context(|| format!("{} 명령({})를 찾지 못했습니다. {}를 먼저 설치해 주세요.", agent.label(), agent.id(), agent.label()))
 }
 
 /// `login`: here when this is a terminal (or `--here`), else in a new Terminal window.

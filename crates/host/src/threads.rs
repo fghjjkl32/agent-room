@@ -138,7 +138,7 @@ pub(crate) fn post_in_tx(
     let mut notice = None;
     if count >= i64::from(cap) {
         tx.execute("UPDATE tasks SET state = 'paused', paused_from = ?1, msg_count = ?2 WHERE id = ?3", (&state, count, task.as_str()))?;
-        let text = format!("메시지가 {cap}개에 이르러 대화 상한에서 멈췄습니다. 방장이 이어 가면 다시 시작합니다.");
+        let text = format!("메시지가 {cap}개가 되어 대화 상한에 닿았습니다. 방장이 이어 가면 다시 시작합니다.");
         notice = Some(insert_message(tx, task, &AgentId(HOST_AUTHOR.into()), MsgKind::System, &text, false, None, now)?);
         Store::audit(tx, HOST_AUTHOR, "thread_paused", task.as_str(), now)?;
     } else {

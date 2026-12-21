@@ -39,7 +39,7 @@ fn api_message(code: &str) -> String {
         "unauthorized" => "인증이 만료되었거나 방에서 제외되었습니다. 방장에게 새 초대 코드를 받아 다시 참여해 주세요.".into(),
         "not_your_agent" => "내 에이전트가 아니어서 사용할 수 없습니다.".into(),
         "not_code_capability" => "코드 작업용 일이 아니어서 공동 작업 공간에서 쓸 수 없습니다. 코드 작업용 일을 골라 주세요.".into(),
-        "unknown_capability" => "에이전트가 할 줄 아는 일에 없습니다. 이름을 다시 확인해 주세요.".into(),
+        "unknown_capability" => "그 일은 에이전트가 할 줄 아는 일 목록에 없습니다. 일 이름을 다시 확인해 주세요.".into(),
         "workspace_exists" => "이미 같은 공동 작업 공간이 열려 있습니다.".into(),
         "too_many_members" => "공동 작업 공간 참여자가 너무 많습니다. 참여자를 줄인 뒤 다시 시도해 주세요.".into(),
         "unknown_member" => "방에 없는 참여자입니다.".into(),

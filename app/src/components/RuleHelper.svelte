@@ -59,7 +59,7 @@
         {#if live.length === 0}
           비워 두면 이 PC의 저장소 {scan.repos.length}개가 모두 허용됩니다
         {:else}
-          이 규칙으로 허용되는 이 PC 저장소: {allowed.length}개 / {scan.repos.length}개
+          이 규칙으로 허용되는 이 PC의 저장소: {allowed.length}개 / {scan.repos.length}개
         {/if}
       </span>
     {/if}

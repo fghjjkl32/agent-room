@@ -14,7 +14,7 @@ function setup(rules: string[] = [""]) {
 describe("RuleHelper", () => {
   it("adds a development folder or a whole owner with one click, and counts what is allowed", async () => {
     const { added } = setup(["github.com/team/*"]);
-    expect(await screen.findByText("이 규칙으로 허용되는 이 PC 저장소: 3개 / 6개")).toBeTruthy();
+    expect(await screen.findByText("이 규칙으로 허용되는 이 PC의 저장소: 3개 / 6개")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: /~\/work 전체/ }));
     expect(added).toEqual(["~/work"]);
     // A rule already in the list is not offered again.

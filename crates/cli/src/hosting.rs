@@ -22,7 +22,7 @@ pub fn parse_autonomy(s: &str) -> Result<Autonomy> {
 
 /// A room work-scope rule as the owner types it.
 pub fn parse_rule(s: &str) -> Result<ScopeRule> {
-    ScopeRule::parse(s).ok_or_else(|| anyhow!("'{s}' 규칙을 읽을 수 없습니다. 폴더(~/… 또는 /…)나 저장소(github.com/owner/repo, * 는 한 단계) 형태로 적어 주세요."))
+    ScopeRule::parse(s).ok_or_else(|| anyhow!("'{s}' 규칙을 읽을 수 없습니다. 폴더(~/… 또는 /…)나 저장소(github.com/owner/repo, *는 한 단계) 형태로 적어 주세요."))
 }
 
 /// The rule as written.

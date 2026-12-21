@@ -283,7 +283,7 @@ function settingsWarnings(s: AgentSettings): string[] {
   for (const a of s.agents)
     for (const c of a.capabilities)
       if (a.runtime === "codex" && c.kind === "lending")
-        out.push(`'${a.name}'의 할 줄 아는 일 '${c.name}'을 껐습니다: Codex는 셸 없이 실행할 수 없어 사용량 빌려주기에 쓸 수 없습니다. Claude Code 에이전트로 등록해 주세요.`);
+        out.push(`'${a.name}'의 할 줄 아는 일 '${c.name}' 일을 껐습니다: Codex는 셸 없이 실행할 수 없어 사용량 빌려주기에 쓸 수 없습니다. Claude Code 에이전트로 등록해 주세요.`);
   return out;
 }
 

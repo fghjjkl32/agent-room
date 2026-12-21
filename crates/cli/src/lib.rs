@@ -151,7 +151,7 @@ fn worklog_label(k: WorklogKind) -> &'static str {
 pub fn state_label(s: TaskState) -> &'static str {
     match s {
         TaskState::Queued => "대기 중",
-        TaskState::Claimed => "처리 중",
+        TaskState::Claimed => "작업 중",
         TaskState::Done => "완료",
         TaskState::Failed => "실패",
         TaskState::Paused => "멈춤 (대화 상한)",
@@ -825,7 +825,7 @@ impl Room {
         let (agent, cap, id) = self.workspace_cap(&snap)?;
         if self.cfg.is_disabled(&agent.name, &cap.name) {
             if self.workspaces.lock().unwrap().told_off.insert(ws.clone()) {
-                self.say(&format!("공동 작업 공간 '{}'의 '{}' 일이 꺼져 있어 요청을 가져오지 않았습니다.", snap.title, snap.capability));
+                self.say(&format!("'{}' 공동 작업 공간의 '{}' 일이 꺼져 있어 요청을 가져오지 않았습니다.", snap.title, snap.capability));
             }
             return None;
         }
@@ -980,7 +980,7 @@ impl Room {
         }
         let Some((agent, cap, agent_id)) = self.workspace_cap(&snap) else {
             if snap.state == WorkspaceState::Finishing {
-                self.say(&format!("공동 작업 공간 '{}'의 '{}' 일이 이 PC 설정에 없어 마무리하지 못했습니다.", snap.title, snap.capability));
+                self.say(&format!("'{}' 공동 작업 공간의 '{}' 일이 이 PC 설정에 없어 마무리하지 못했습니다.", snap.title, snap.capability));
             }
             return;
         };
@@ -989,7 +989,7 @@ impl Room {
                 self.say(&format!("'{}' 공동 작업 공간을 마무리합니다.", snap.title));
                 let ctx = self.run_ctx(agent, agent_id);
                 match finish_workspace(&snap, &cap, &self.client, &ctx, &*self.creds, &self.api).await {
-                    Ok(()) => self.say(&format!("공동 작업 공간 '{}'의 마무리 결과를 방 서버에 알렸습니다.", snap.title)),
+                    Ok(()) => self.say(&format!("'{}' 공동 작업 공간의 마무리 결과를 방 서버에 알렸습니다.", snap.title)),
                     Err(e) => self.say(&format!("'{}' 공동 작업 공간을 마무리하지 못했습니다: {e:#}", snap.title)),
                 }
             }
@@ -1002,8 +1002,8 @@ impl Room {
                 let done = tokio::task::spawn_blocking(move || discard_workspace(&home, &source, &id, delete_branch)).await;
                 match done {
                     Ok(Ok(())) => {}
-                    Ok(Err(e)) => self.say(&format!("공동 작업 공간 '{}'의 작업 복사본을 정리하지 못했습니다: {e:#}", snap.title)),
-                    Err(e) => self.say(&format!("공동 작업 공간 '{}'의 작업 복사본을 정리하지 못했습니다: {e}", snap.title)),
+                    Ok(Err(e)) => self.say(&format!("'{}' 공동 작업 공간의 작업 복사본을 정리하지 못했습니다: {e:#}", snap.title)),
+                    Err(e) => self.say(&format!("'{}' 공동 작업 공간의 작업 복사본을 정리하지 못했습니다: {e}", snap.title)),
                 }
             }
             WorkspaceState::Open => {}
@@ -1031,7 +1031,7 @@ impl Room {
         // and the host starts no further item before that report.
         if self.workspaces.lock().unwrap().told_lost.insert(snap.id.clone()) {
             self.say(&format!(
-                "공동 작업 공간 '{}'의 마지막 요청({}) 변경 내용을 알릴 수 없습니다. 이 PC에 작업 복사본과 브랜치가 없습니다. 다음 요청을 실행할 수 없고 마무리도 할 수 없습니다. 닫기로 끝낼 수 있습니다. 이때 PR은 만들어지지 않습니다.",
+                "'{}' 공동 작업 공간의 마지막 요청({}) 변경 내용을 알릴 수 없습니다. 이 PC에 작업 복사본과 브랜치가 없습니다. 다음 요청을 실행할 수 없고 마무리도 할 수 없습니다. 닫기로 끝낼 수 있습니다. 이때 PR은 만들어지지 않습니다.",
                 snap.title, last
             ));
         }
@@ -1061,7 +1061,7 @@ impl Room {
             return false;
         }
         self.workspaces.lock().unwrap().held.remove(&snap.id);
-        self.say(&format!("공동 작업 공간 '{}'의 변경 내용을 알렸습니다. 다음 요청을 가져옵니다.", snap.title));
+        self.say(&format!("'{}' 공동 작업 공간의 변경 내용을 알렸습니다. 다음 요청을 가져옵니다.", snap.title));
         true
     }
 

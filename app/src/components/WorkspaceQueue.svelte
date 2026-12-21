@@ -78,7 +78,7 @@
 
   const canCancel = (it: WsItemDto) => viewer.isOwner || it.requesterId === viewer.memberId;
   const firstLine = (s: string) => s.split("\n")[0];
-  const endLabel: Record<WsItemDto["state"], string> = { queued: "대기", running: "처리 중", done: "완료", failed: "실패", cancelled: "취소됨", stopped: "중단됨" };
+  const endLabel: Record<WsItemDto["state"], string> = { queued: "대기", running: "작업 중", done: "완료", failed: "실패", cancelled: "취소됨", stopped: "중단됨" };
 
   const hint = $derived(
     view.phase === "finishing" ? "마무리하는 동안에는 새 요청을 받지 않습니다." : canRequest ? "" : "끝난 공동 작업 공간이라 읽기만 할 수 있습니다.",
@@ -89,7 +89,7 @@
   <div class="status">
     {#if view.current}
       {@const cur = view.current}
-      <h2 class="section-title">지금 처리 중</h2>
+      <h2 class="section-title">지금 작업 중</h2>
       <div class="card now" class:asking={view.phase === "waiting_answer"}>
         <div class="who">
           <strong>{cur.requesterName}</strong>
