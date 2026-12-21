@@ -1,0 +1,51 @@
+# Builds the macOS app (arm64 and x86_64, CLI inside) on a version tag and publishes a GitHub
+# release with the zip, dmg and sha256 files that install.sh downloads.
+#   git tag v0.1.0 && git push origin v0.1.0
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v0.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Test
+        run: |
+          cargo test --workspace --locked
+          cd app && npm ci && npm test && npm run check
+      - name: Build release files
+        env:
+          GITHUB_REF_NAME: ${{ env.TAG }}
+        run: scripts/release.sh
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=$(ls dist/AgentRoom-* )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $files --clobber
+          else
+            gh release create "$TAG" $files --title "Agent Room $TAG" --generate-notes
+          fi
