@@ -13,6 +13,7 @@ pub mod queries;
 pub mod rooms;
 pub mod serve_sup;
 pub mod settings;
+pub mod setup;
 pub mod workspaces;
 
 pub use dto::*;

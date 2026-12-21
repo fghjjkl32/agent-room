@@ -174,6 +174,26 @@ pub async fn save_claude_token(sh: Sh<'_>, token: String) -> Res<()> {
     appcore::settings::save_claude_token(&sh.app.home, &token)
 }
 
+/// Runs blocking setup work (`sh`, `claude`) off the async threads.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| AppError::msg(format!("설정 작업을 마치지 못했습니다: {e}")))?
+}
+
+/// The 처음 설정 card: token saved, MCP registered in Claude Code, CLI linked. No token values.
+#[tauri::command]
+pub async fn setup_status(sh: Sh<'_>) -> Res<appcore::setup::SetupStatus> {
+    let home = sh.app.home.clone();
+    blocking(move || appcore::setup::setup_status(&home, &appcore::boot::user_home(), std::env::current_exe().ok().as_deref())).await
+}
+
+/// Links `~/.local/bin/agent-room` to the CLI inside the app.
+#[tauri::command]
+pub async fn link_cli() -> Res<String> {
+    let exe = std::env::current_exe().ok();
+    let bundled = appcore::setup::bundled_cli(exe.as_deref()).ok_or_else(|| AppError::msg("이 앱에는 명령줄 도구가 들어 있지 않습니다 (개발용 빌드). `cargo build --release -p cli` 로 만든 agent-room 을 쓰세요."))?;
+    Ok(appcore::setup::link_cli(&appcore::boot::user_home(), &bundled)?.display().to_string())
+}
+
 #[tauri::command]
 pub async fn mcp_config_text(sh: Sh<'_>) -> Res<String> {
     appcore::settings::mcp_text(&sh.app.home)

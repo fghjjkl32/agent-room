@@ -112,6 +112,8 @@ pub fn run() {
             commands::detect_ai_commands,
             commands::save_claude_token,
             commands::mcp_config_text,
+            commands::setup_status,
+            commands::link_cli,
             commands::app_status,
             commands::set_autostart,
             commands::list_workspaces,

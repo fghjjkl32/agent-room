@@ -106,11 +106,14 @@ fn claude_token_from_a_pipe_finds_the_token_and_never_prints_it() {
 fn status_reports_token_and_registration() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
-    let out = agent_room(&home, &["status"], "");
+    let out = agent_room(&home, &["status", "--agent", "claude"], "");
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(out.status.success(), "{out:?}");
+    if text.contains("설치되어 있지 않음") {
+        return; // No `claude` on this machine's PATH.
+    }
+    assert!(text.contains("MCP 등록: 등록되지 않음"), "{text}");
     assert!(text.contains("Claude 실행 토큰: 저장되지 않음"), "{text}");
-    assert!(text.contains("Claude Code MCP 등록: 등록되지 않음"), "{text}");
 
     let token = std::fs::read_to_string(home.join("mcp-token")).unwrap();
     std::fs::write(
@@ -119,7 +122,86 @@ fn status_reports_token_and_registration() {
     )
     .unwrap();
     agent_room(&home, &["claude-token"], TOK);
-    let text = String::from_utf8_lossy(&agent_room(&home, &["status"], "").stdout).into_owned();
+    let text = String::from_utf8_lossy(&agent_room(&home, &["status", "--agent", "claude"], "").stdout).into_owned();
     assert!(text.contains("Claude 실행 토큰: 저장됨"), "{text}");
-    assert!(text.contains("Claude Code MCP 등록: 등록됨"), "{text}");
+    assert!(text.contains("MCP 등록: 등록됨"), "{text}");
+}
+
+/// `setup --no-login` with fake `claude`, `codex` and `gemini` on PATH: Claude and Gemini are
+/// registered through their CLIs, Codex through `~/.codex/config.toml`; `status` then shows all
+/// three registered and Gemini as send-only.
+#[test]
+fn setup_registers_every_installed_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.path().join("calls.log");
+    let user_home = dir.path();
+    // Fakes that record their arguments and, on `mcp add`, write what the real tools write.
+    let claude_json = user_home.join(".claude.json");
+    fake_claude(
+        &bin,
+        &format!(
+            r#"echo "claude $*" >> '{log}'
+if [ "$2" = add ]; then printf '{{"mcpServers":{{"agent-room":{{"type":"http","url":"%s","headers":{{"Authorization":"%s"}}}}}}}}' "$8" "$(echo "${{10}}" | sed 's/^Authorization: //')" > '{cj}'; fi"#,
+            log = log.display(),
+            cj = claude_json.display()
+        ),
+    );
+    let gemini_dir = user_home.join(".gemini");
+    std::fs::create_dir_all(&gemini_dir).unwrap();
+    let g = bin.join("gemini");
+    std::fs::write(
+        &g,
+        format!(
+            "#!/bin/sh\necho \"gemini $*\" >> '{log}'\nif [ \"$2\" = add ]; then printf '{{\"mcpServers\":{{\"agent-room\":{{\"httpUrl\":\"%s\",\"headers\":{{\"Authorization\":\"%s\"}}}}}}}}' \"${{10}}\" \"$(echo \"$8\" | sed 's/^Authorization: //')\" > '{gs}'; fi\n",
+            log = log.display(),
+            gs = gemini_dir.join("settings.json").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&g, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let c = bin.join("codex");
+    std::fs::write(&c, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(user_home.join(".codex")).unwrap();
+    std::fs::write(user_home.join(".codex/config.toml"), "# mine\nmodel = \"o3\"\n").unwrap();
+
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_agent-room"))
+            .arg("--home")
+            .arg(&home)
+            .args(args)
+            .env("HOME", user_home)
+            .env("PATH", &path)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env_remove("OPENAI_API_KEY")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let out = run(&["setup", "--no-login"]);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{out:?}");
+    let token = std::fs::read_to_string(home.join("mcp-token")).unwrap().trim().to_string();
+    assert!(!text.contains(&token), "token printed: {text}");
+    assert!(text.contains("[Codex]") && text.contains("[Gemini CLI]") && text.contains("[Claude Code]"), "{text}");
+
+    let codex = std::fs::read_to_string(user_home.join(".codex/config.toml")).unwrap();
+    assert!(codex.starts_with("# mine\nmodel = \"o3\"\n"), "{codex}");
+    assert!(codex.contains(&format!("Authorization = \"Bearer {token}\"")), "{codex}");
+    assert!(std::fs::read_to_string(&log).unwrap().contains("gemini mcp add -s user --transport http --header"));
+
+    let status = String::from_utf8_lossy(&run(&["status"]).stdout).into_owned();
+    assert_eq!(status.matches("MCP 등록: 등록됨").count(), 3, "{status}");
+    assert!(status.contains("요청을 보낼 수만 있습니다"), "{status}");
+    assert!(status.contains("일 받기: 로그인 필요"), "{status}");
+
+    // Twice is fine and changes nothing.
+    let out = run(&["setup", "--no-login"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("이미 되어 있습니다"));
+    assert_eq!(std::fs::read_to_string(user_home.join(".codex/config.toml")).unwrap(), codex);
 }

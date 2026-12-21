@@ -78,19 +78,69 @@ pub fn parse_pasted_token(text: &str) -> Option<String> {
     (!t.is_empty() && !t.contains(char::is_whitespace)).then(|| t.to_string())
 }
 
-/// Where Claude Code keeps its user settings, MCP servers included (`$CLAUDE_CONFIG_DIR/.claude.json`
-/// when that is set, else `~/.claude.json`).
-pub fn claude_config_path(user_home: &Path) -> PathBuf {
-    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
-        Some(d) => PathBuf::from(d).join(".claude.json"),
-        None => user_home.join(".claude.json"),
+/// An AI tool Agent Room connects to. Claude Code and Codex can also receive work as a runner;
+/// Gemini CLI can only send requests (the runner does not run it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Agent {
+    Claude,
+    Codex,
+    Gemini,
+}
+
+impl Agent {
+    pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::Gemini];
+
+    /// The command and wire name (`claude`, `codex`, `gemini`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+            Agent::Gemini => "gemini",
+        }
+    }
+
+    /// The product name shown to people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+            Agent::Gemini => "Gemini CLI",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Agent> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" | "claudecode" => Ok(Agent::Claude),
+            "codex" => Ok(Agent::Codex),
+            "gemini" | "gemini-cli" => Ok(Agent::Gemini),
+            other => bail!("알 수 없는 AI 도구입니다: '{other}'. claude, codex, gemini 중 하나를 적어 주세요."),
+        }
+    }
+
+    /// Where this tool keeps its MCP servers (user level).
+    pub fn config_path(self, user_home: &Path) -> PathBuf {
+        match self {
+            Agent::Claude => std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| user_home.to_path_buf()).join(".claude.json"),
+            Agent::Codex => codex_home(user_home).join("config.toml"),
+            Agent::Gemini => user_home.join(".gemini").join("settings.json"),
+        }
     }
 }
 
-/// Whether Claude Code can reach this PC's Agent Room MCP.
+/// `$CODEX_HOME`, else `~/.codex` (the runner's rule).
+pub fn codex_home(user_home: &Path) -> PathBuf {
+    std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| user_home.join(".codex"))
+}
+
+/// Where Claude Code keeps its user settings, MCP servers included.
+pub fn claude_config_path(user_home: &Path) -> PathBuf {
+    Agent::Claude.config_path(user_home)
+}
+
+/// Whether a tool can reach this PC's Agent Room MCP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpRegistration {
-    /// Registered for every folder (user scope) with the current address and token.
+    /// Registered for every folder with the current address and token.
     Registered,
     /// An `agent-room` entry exists but with another address or token, or only in one folder.
     Outdated,
@@ -109,14 +159,20 @@ impl McpRegistration {
     }
 }
 
-/// Reads Claude Code's settings file and checks the `agent-room` MCP entry against `url` and the
-/// bearer `token`. A missing or unreadable file counts as not registered.
-pub fn claude_mcp_registration(claude_json: &Path, url: &str, token: &str) -> McpRegistration {
-    let Ok(text) = std::fs::read_to_string(claude_json) else { return McpRegistration::Missing };
+fn bearer(token: &str) -> String {
+    format!("Bearer {token}")
+}
+
+/// Checks a JSON settings file (Claude Code's `~/.claude.json`, Gemini's `settings.json`) for an
+/// `agent-room` entry with `url` (Gemini may write `httpUrl`) and the bearer `token`. Claude
+/// Code's per-folder entries (`projects.*.mcpServers`) count as outdated. Unreadable is missing.
+pub fn json_mcp_registration(path: &Path, url: &str, token: &str) -> McpRegistration {
+    let Ok(text) = std::fs::read_to_string(path) else { return McpRegistration::Missing };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return McpRegistration::Missing };
+    let auth = bearer(token);
     let matches = |e: &serde_json::Value| {
-        e.get("url").and_then(|u| u.as_str()) == Some(url)
-            && e.get("headers").and_then(|h| h.get("Authorization")).and_then(|a| a.as_str()) == Some(&format!("Bearer {token}"))
+        let u = e.get("url").or_else(|| e.get("httpUrl")).and_then(|u| u.as_str());
+        u == Some(url) && e.get("headers").and_then(|h| h.get("Authorization")).and_then(|a| a.as_str()) == Some(auth.as_str())
     };
     if let Some(e) = v.get("mcpServers").and_then(|m| m.get(MCP_NAME)) {
         return if matches(e) { McpRegistration::Registered } else { McpRegistration::Outdated };
@@ -129,8 +185,108 @@ pub fn claude_mcp_registration(claude_json: &Path, url: &str, token: &str) -> Mc
     }
 }
 
+/// Claude Code's registration (see [`json_mcp_registration`]).
+pub fn claude_mcp_registration(claude_json: &Path, url: &str, token: &str) -> McpRegistration {
+    json_mcp_registration(claude_json, url, token)
+}
+
+/// Checks Codex's `config.toml` for `[mcp_servers.agent-room]` with `url` and the bearer header.
+pub fn codex_mcp_registration(config_toml: &Path, url: &str, token: &str) -> McpRegistration {
+    let Ok(text) = std::fs::read_to_string(config_toml) else { return McpRegistration::Missing };
+    let Ok(v) = text.parse::<toml::Table>() else { return McpRegistration::Missing };
+    let Some(e) = v.get("mcp_servers").and_then(|m| m.get(MCP_NAME)) else { return McpRegistration::Missing };
+    let ok = e.get("url").and_then(|u| u.as_str()) == Some(url) && e.get("http_headers").and_then(|h| h.get("Authorization")).and_then(|a| a.as_str()) == Some(bearer(token).as_str());
+    if ok {
+        McpRegistration::Registered
+    } else {
+        McpRegistration::Outdated
+    }
+}
+
+/// `agent`'s registration of this PC's MCP.
+pub fn mcp_registration(agent: Agent, user_home: &Path, url: &str, token: &str) -> McpRegistration {
+    let path = agent.config_path(user_home);
+    match agent {
+        Agent::Codex => codex_mcp_registration(&path, url, token),
+        Agent::Claude | Agent::Gemini => json_mcp_registration(&path, url, token),
+    }
+}
+
+/// Whether a TOML header line opens the `agent-room` server table or one of its sub-tables.
+fn is_agent_room_header(line: &str) -> bool {
+    let name: String = line.trim().trim_start_matches('[').split(']').next().unwrap_or("").chars().filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'').collect();
+    name == "mcp_servers.agent-room" || name.starts_with("mcp_servers.agent-room.")
+}
+
+/// `config.toml` text with the `agent-room` server replaced (or added) and everything else,
+/// comments included, left as it was. Errors when the result would not be valid TOML or would
+/// not hold the entry (an inline `mcp_servers = { … }`, for example), so the file is never broken.
+pub fn upsert_codex_mcp(text: &str, url: &str, token: &str) -> Result<String> {
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with('[') {
+            skipping = is_agent_room_header(line);
+        }
+        if !skipping {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.truncate(out.trim_end().len());
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    let q = |s: &str| toml::Value::String(s.to_string()).to_string();
+    out.push_str(&format!("[mcp_servers.agent-room]\nurl = {}\n\n[mcp_servers.agent-room.http_headers]\nAuthorization = {}\n", q(url), q(&bearer(token))));
+    let parsed = out.parse::<toml::Table>().map_err(|e| anyhow::anyhow!("Codex 설정(config.toml)을 고치면 형식이 깨지므로 고치지 않았습니다: {e}"))?;
+    let got = parsed.get("mcp_servers").and_then(|m| m.get(MCP_NAME)).and_then(|e| e.get("url")).and_then(|u| u.as_str());
+    if got != Some(url) {
+        bail!("Codex 설정(config.toml)에 agent-room 을 넣지 못했습니다. 파일의 [mcp_servers] 부분을 확인해 주세요.");
+    }
+    Ok(out)
+}
+
+/// Registers the MCP in Codex by editing `config.toml` (`codex mcp add` takes a bearer token only
+/// from an environment variable, which a Codex started elsewhere would not have). Keeps the old
+/// file as `config.toml.bak` and the file's mode (0600 when new).
+pub fn register_codex_mcp(config_toml: &Path, url: &str, token: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let old = match std::fs::read_to_string(config_toml) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("{} 을 읽지 못했습니다", config_toml.display())),
+    };
+    let text = upsert_codex_mcp(old.as_deref().unwrap_or(""), url, token)?;
+    let save = || -> std::io::Result<()> {
+        if let Some(d) = config_toml.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let mode = std::fs::metadata(config_toml).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o600);
+        if let Some(old) = &old {
+            let bak = config_toml.with_extension("toml.bak");
+            std::fs::write(&bak, old)?;
+            std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(mode))?;
+        }
+        let tmp = config_toml.with_extension("toml.agent-room-tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, mode);
+        std::io::Write::write_all(&mut opts.open(&tmp)?, text.as_bytes())?;
+        std::fs::rename(&tmp, config_toml)
+    };
+    save().with_context(|| format!("{} 을 저장하지 못했습니다", config_toml.display()))
+}
+
 fn run_quiet(cmd: &mut Command) -> Result<std::process::Output> {
     Ok(cmd.stdin(Stdio::null()).output()?)
+}
+
+/// First non-empty line of a failed command's output, with the token masked.
+fn failure_line(out: &std::process::Output, token: &str) -> String {
+    let (e, o) = (String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    e.lines().chain(o.lines()).find(|l| !l.trim().is_empty()).unwrap_or("").replace(token, "(토큰)")
 }
 
 /// Registers the local MCP in Claude Code for every folder (`claude mcp add -s user`), replacing
@@ -144,11 +300,66 @@ pub fn register_claude_mcp(claude: &Path, url: &str, token: &str) -> Result<()> 
     let out = run_quiet(Command::new(claude).args(["mcp", "add", "--transport", "http", "-s", "user", MCP_NAME, url, "--header"]).arg(format!("Authorization: Bearer {token}")))
         .with_context(|| format!("{} 을 실행하지 못했습니다", claude.display()))?;
     if !out.status.success() {
-        // `claude` redacts the header in its own output, but keep only the first line anyway.
-        let why = String::from_utf8_lossy(&out.stderr).lines().chain(String::from_utf8_lossy(&out.stdout).lines()).next().unwrap_or("").replace(token, "(토큰)");
-        bail!("Claude Code 에 MCP 를 등록하지 못했습니다: {why}");
+        bail!("Claude Code 에 MCP 를 등록하지 못했습니다: {}", failure_line(&out, token));
     }
     Ok(())
+}
+
+/// Registers the local MCP in Gemini CLI for every folder (`gemini mcp add -s user`).
+pub fn register_gemini_mcp(gemini: &Path, url: &str, token: &str) -> Result<()> {
+    let _ = run_quiet(Command::new(gemini).args(["mcp", "remove", "-s", "user", MCP_NAME]));
+    let out = run_quiet(Command::new(gemini).args(["mcp", "add", "-s", "user", "--transport", "http", "--header"]).arg(format!("Authorization: Bearer {token}")).args([MCP_NAME, url]))
+        .with_context(|| format!("{} 을 실행하지 못했습니다", gemini.display()))?;
+    if !out.status.success() {
+        bail!("Gemini CLI 에 MCP 를 등록하지 못했습니다: {}", failure_line(&out, token));
+    }
+    Ok(())
+}
+
+/// Registers this PC's MCP in `agent` (`cmd` is where its command resolves).
+pub fn register_mcp(agent: Agent, cmd: &Path, user_home: &Path, url: &str, token: &str) -> Result<()> {
+    match agent {
+        Agent::Claude => register_claude_mcp(cmd, url, token),
+        Agent::Codex => register_codex_mcp(&agent.config_path(user_home), url, token),
+        Agent::Gemini => register_gemini_mcp(cmd, url, token),
+    }
+}
+
+/// Whether `agent` can take work as this PC's runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunnerReady {
+    /// Claude: run token saved. Codex: logged in (or an API key in the environment).
+    Ready,
+    /// A login is missing (`agent-room login --agent …`).
+    NeedsLogin,
+    /// The runner does not run this tool (Gemini CLI): it can only send requests.
+    NotSupported,
+}
+
+impl RunnerReady {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::NeedsLogin => "needs_login",
+            Self::NotSupported => "not_supported",
+        }
+    }
+}
+
+/// Runner readiness of `agent`, by the runner's own rules (`<home>/claude-token` or a login in the
+/// environment for Claude; Codex's `auth.json` or `OPENAI_API_KEY`).
+pub fn runner_ready(agent: Agent, home: &Path, user_home: &Path) -> RunnerReady {
+    let env_set = |k: &str| std::env::var(k).is_ok_and(|v| !v.trim().is_empty());
+    let ready = match agent {
+        Agent::Claude => crate::claude_token_saved(home) || ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|k| env_set(k)),
+        Agent::Codex => codex_home(user_home).join("auth.json").is_file() || env_set("OPENAI_API_KEY"),
+        Agent::Gemini => return RunnerReady::NotSupported,
+    };
+    if ready {
+        RunnerReady::Ready
+    } else {
+        RunnerReady::NeedsLogin
+    }
 }
 
 /// Runs `claude setup-token` on this terminal and saves the token it prints, so nobody has to
@@ -162,6 +373,8 @@ pub fn claude_login(claude: &Path, home: &Path) -> Result<PathBuf> {
         .arg(&rec)
         .args(["/bin/sh", "-c", r#"stty cols 1000 2>/dev/null; exec "$0" setup-token"#])
         .arg(claude)
+        // `script` needs a terminal or nothing on stdin (a socket or pipe makes it fail).
+        .stdin(if std::io::IsTerminal::is_terminal(&std::io::stdin()) { Stdio::inherit() } else { Stdio::null() })
         .status()
         .context("claude setup-token 을 실행하지 못했습니다");
     let text = std::fs::read(&rec).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
@@ -196,16 +409,17 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Opens a new Terminal window that runs `agent-room claude-login --here` (for callers without a
-/// terminal of their own, such as Claude Code or the desktop app). Uses a one-shot `.command`
-/// file that deletes itself, so no Automation permission is needed.
-pub fn open_login_terminal(cli: &Path, home: &Path) -> Result<()> {
+/// Opens a new Terminal window that runs `agent-room login --agent <agent> --here` (for callers
+/// without a terminal of their own, such as Claude Code, Codex, Gemini or the desktop app). Uses
+/// a one-shot `.command` file that deletes itself, so no Automation permission is needed.
+pub fn open_login_terminal(cli: &Path, home: &Path, agent: Agent) -> Result<()> {
     std::fs::create_dir_all(home)?;
-    let file = home.join("claude-login.command");
+    let file = home.join(format!("{}-login.command", agent.id()));
     let script = format!(
-        "#!/bin/sh\nrm -f \"$0\"\nclear\n{} --home {} claude-login --here\necho\necho '이 창은 닫아도 됩니다.'\n",
+        "#!/bin/sh\nrm -f \"$0\"\nclear\n{} --home {} login --agent {} --here\necho\necho '이 창은 닫아도 됩니다.'\n",
         sh_quote(&cli.display().to_string()),
-        sh_quote(&home.display().to_string())
+        sh_quote(&home.display().to_string()),
+        agent.id()
     );
     let _ = std::fs::remove_file(&file);
     let mut opts = std::fs::OpenOptions::new();
@@ -221,42 +435,73 @@ pub fn open_login_terminal(cli: &Path, home: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Runs `codex login` on this terminal (browser sign-in; Codex saves its own `auth.json`).
+pub fn codex_login(codex: &Path) -> Result<()> {
+    let st = Command::new(codex).arg("login").status().context("codex login 을 실행하지 못했습니다")?;
+    if !st.success() {
+        bail!("codex login 이 끝나지 않았습니다 (로그인을 취소했거나 실패했습니다). 다시 실행해 주세요.");
+    }
+    Ok(())
+}
+
+/// One tool's state on this PC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentState {
+    pub agent: Agent,
+    /// Where its command resolves; none when it is not installed.
+    pub path: Option<PathBuf>,
+    pub mcp: McpRegistration,
+    pub runner: RunnerReady,
+}
+
 /// What is set up on this PC (shown by `agent-room status` and the desktop app).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetupState {
-    /// A Claude run token is saved.
-    pub token_saved: bool,
-    /// The MCP entry in Claude Code.
-    pub mcp: McpRegistration,
-    /// Where `claude` resolves, if anywhere.
-    pub claude: Option<PathBuf>,
+    /// Claude Code, Codex, Gemini CLI, in that order.
+    pub agents: Vec<AgentState>,
 }
 
-/// Checks the token file, Claude Code's settings and the `claude` command.
+impl SetupState {
+    pub fn get(&self, agent: Agent) -> &AgentState {
+        self.agents.iter().find(|a| a.agent == agent).expect("every agent is listed")
+    }
+}
+
+/// Checks every tool (runs `sh` to find the commands: call off async threads).
 pub fn setup_state(home: &Path, user_home: &Path, port: u16) -> Result<SetupState> {
     let token = mcp::load_or_create_mcp_token(home).context("로컬 MCP 토큰을 만들지 못했습니다")?;
-    Ok(SetupState {
-        token_saved: crate::claude_token_saved(home),
-        mcp: claude_mcp_registration(&claude_config_path(user_home), &mcp_url(port), &token),
-        claude: runner::resolve_ai_command("claude"),
-    })
+    let url = mcp_url(port);
+    let agents = Agent::ALL
+        .iter()
+        .map(|&agent| AgentState { agent, path: runner::resolve_ai_command(agent.id()), mcp: mcp_registration(agent, user_home, &url, &token), runner: runner_ready(agent, home, user_home) })
+        .collect();
+    Ok(SetupState { agents })
 }
 
-/// The Korean lines `agent-room status` prints.
-pub fn setup_state_text(s: &SetupState) -> String {
-    let mcp = match s.mcp {
-        McpRegistration::Registered => "등록됨",
-        McpRegistration::Outdated => "다시 등록 필요 (주소나 토큰이 바뀌었거나 한 폴더에만 등록됨)",
-        McpRegistration::Missing => "등록되지 않음",
-    };
-    let claude = match &s.claude {
-        Some(p) => format!("찾음 ({})", p.display()),
-        None => "찾지 못함 (Claude Code 를 먼저 설치해 주세요)".into(),
-    };
-    format!(
-        "Claude 실행 토큰: {}\nClaude Code MCP 등록: {mcp}\nclaude 명령: {claude}\n",
-        if s.token_saved { "저장됨" } else { "저장되지 않음" }
-    )
+/// The Korean lines `agent-room status` prints for `agents`.
+pub fn setup_state_text(s: &SetupState, agents: &[Agent]) -> String {
+    let mut out = String::new();
+    for a in s.agents.iter().filter(|a| agents.contains(&a.agent)) {
+        let label = a.agent.label();
+        let Some(path) = &a.path else {
+            out.push_str(&format!("{label}: 설치되어 있지 않음\n"));
+            continue;
+        };
+        let mcp = match a.mcp {
+            McpRegistration::Registered => "등록됨",
+            McpRegistration::Outdated => "다시 등록 필요 (주소나 토큰이 바뀌었거나 한 폴더에만 등록됨)",
+            McpRegistration::Missing => "등록되지 않음",
+        };
+        let runner = match (a.agent, a.runner) {
+            (Agent::Claude, RunnerReady::Ready) => "준비됨 (Claude 실행 토큰: 저장됨)",
+            (Agent::Claude, _) => "로그인 필요 (Claude 실행 토큰: 저장되지 않음)",
+            (_, RunnerReady::Ready) => "준비됨 (로그인됨)",
+            (_, RunnerReady::NeedsLogin) => "로그인 필요",
+            (_, RunnerReady::NotSupported) => "지원하지 않음 (방에 요청을 보낼 수만 있습니다. 일을 받으려면 Claude Code 나 Codex 가 필요합니다)",
+        };
+        out.push_str(&format!("{label} ({})\n  MCP 등록: {mcp}\n  일 받기: {runner}\n", path.display()));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -303,6 +548,45 @@ mod tests {
         assert_eq!(claude_mcp_registration(&f, url, "t1"), McpRegistration::Outdated);
         std::fs::write(&f, "not json").unwrap();
         assert_eq!(claude_mcp_registration(&f, url, "t1"), McpRegistration::Missing);
+    }
+
+    #[test]
+    fn codex_upsert_replaces_only_agent_room_and_keeps_comments() {
+        let old = "# my settings\nmodel = \"o3\"\n\n[mcp_servers.agent-room]\nurl = \"http://old\"\n\n[mcp_servers.agent-room.http_headers]\nAuthorization = \"Bearer old\"\n\n[mcp_servers.other]\ncommand = \"x\"\n";
+        let new = upsert_codex_mcp(old, "http://127.0.0.1:7421/mcp", "t1").unwrap();
+        assert!(new.starts_with("# my settings\nmodel = \"o3\"\n"), "{new}");
+        assert!(new.contains("[mcp_servers.other]\ncommand = \"x\""), "{new}");
+        assert!(!new.contains("old"), "{new}");
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("config.toml");
+        std::fs::write(&f, &new).unwrap();
+        assert_eq!(codex_mcp_registration(&f, "http://127.0.0.1:7421/mcp", "t1"), McpRegistration::Registered);
+        assert_eq!(codex_mcp_registration(&f, "http://127.0.0.1:7421/mcp", "t2"), McpRegistration::Outdated);
+        // Running it again changes nothing.
+        assert_eq!(upsert_codex_mcp(&new, "http://127.0.0.1:7421/mcp", "t1").unwrap(), new);
+        assert!(upsert_codex_mcp("", "u", "t").unwrap().starts_with("[mcp_servers.agent-room]"));
+    }
+
+    #[test]
+    fn codex_upsert_refuses_to_break_the_file() {
+        assert!(upsert_codex_mcp("mcp_servers = { other = { command = \"x\" } }\n", "u", "t").is_err());
+        assert!(upsert_codex_mcp("not = [valid\n", "u", "t").is_err());
+    }
+
+    #[test]
+    fn gemini_settings_accept_http_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("settings.json");
+        std::fs::write(&f, r#"{"theme":"x","mcpServers":{"agent-room":{"httpUrl":"http://127.0.0.1:7421/mcp","headers":{"Authorization":"Bearer t1"}}}}"#).unwrap();
+        assert_eq!(json_mcp_registration(&f, "http://127.0.0.1:7421/mcp", "t1"), McpRegistration::Registered);
+    }
+
+    #[test]
+    fn agent_names_parse() {
+        assert_eq!(Agent::parse("Claude").unwrap(), Agent::Claude);
+        assert_eq!(Agent::parse("gemini-cli").unwrap(), Agent::Gemini);
+        assert_eq!(Agent::parse("codex").unwrap(), Agent::Codex);
+        assert!(Agent::parse("cursor").is_err());
     }
 
     #[test]

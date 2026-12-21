@@ -7,6 +7,7 @@ use cli::{
     absolute_home, connect_saved, host_bind_ip, join_room, mcp_config_text, parse_autonomy, parse_rule, reopen_notice, rule_text, serve, start_room, task_log_text,
     tasks_text, token_store, watch_join_requests, ServeOptions, DEFAULT_HOST_PORT, DEFAULT_MCP_PORT,
 };
+use cli::setup::Agent;
 use host::HostHandle;
 use member::{agent_room_home, local_ifaces, network_notice, NetHint};
 use proto::{MemberId, TaskId};
@@ -74,22 +75,36 @@ enum Cmd {
         #[arg(long)]
         from_clipboard: bool,
     },
-    /// `claude setup-token` 을 실행해 브라우저로 로그인하고, 나온 토큰을 바로 저장합니다.
-    ClaudeLogin {
-        /// 터미널이 없어도(Claude Code 안에서도) 새 터미널 창을 열지 않고 여기서 실행합니다.
+    /// 러너가 쓸 로그인을 만듭니다. claude: `claude setup-token` 으로 로그인하고 나온 토큰을 바로 저장합니다. codex: `codex login` 을 실행합니다.
+    Login {
+        /// claude 또는 codex
+        #[arg(long, default_value = "claude")]
+        agent: String,
+        /// 터미널이 없어도(AI 도구 안에서도) 새 터미널 창을 열지 않고 여기서 실행합니다.
         #[arg(long)]
         here: bool,
     },
-    /// 처음 설정: Claude Code 에 로컬 MCP 를 등록하고, Claude 실행 토큰이 없으면 로그인 창을 엽니다.
+    /// `login --agent claude` 와 같습니다.
+    ClaudeLogin {
+        #[arg(long)]
+        here: bool,
+    },
+    /// 처음 설정: AI 도구(Claude Code, Codex, Gemini CLI)에 로컬 MCP 를 등록하고, 일을 받는 데 필요한 로그인이 없으면 로그인 창을 엽니다.
     Setup {
+        /// claude, codex, gemini 중 하나 (없으면 설치된 도구 모두)
+        #[arg(long)]
+        agent: Option<String>,
         #[arg(long, default_value_t = DEFAULT_MCP_PORT)]
         mcp_port: u16,
         /// MCP 만 등록하고 로그인은 건너뜁니다.
         #[arg(long)]
         no_login: bool,
     },
-    /// 설정 상태(Claude 실행 토큰, Claude Code MCP 등록)를 보여 줍니다.
+    /// 설정 상태(도구별 MCP 등록, 일 받기 준비)를 보여 줍니다.
     Status {
+        /// claude, codex, gemini 중 하나 (없으면 모두)
+        #[arg(long)]
+        agent: Option<String>,
         #[arg(long, default_value_t = DEFAULT_MCP_PORT)]
         mcp_port: u16,
     },
@@ -117,9 +132,10 @@ async fn main() {
         Cmd::Log { task_id, room } => run_log(&home, &task_id, room.as_deref()).await,
         Cmd::Tasks { room } => run_tasks(&home, room.as_deref()).await,
         Cmd::ClaudeToken { from_clipboard } => read_claude_token(&home, from_clipboard),
-        Cmd::ClaudeLogin { here } => run_claude_login(&home, here),
-        Cmd::Setup { mcp_port, no_login } => run_setup(&home, mcp_port, no_login),
-        Cmd::Status { mcp_port } => cli::setup::setup_state(&home, &cli::user_home(), mcp_port).map(|s| print!("{}", cli::setup::setup_state_text(&s))),
+        Cmd::Login { agent, here } => Agent::parse(&agent).and_then(|a| run_login(&home, a, here)),
+        Cmd::ClaudeLogin { here } => run_login(&home, Agent::Claude, here),
+        Cmd::Setup { agent, mcp_port, no_login } => run_setup(&home, agent.as_deref(), mcp_port, no_login),
+        Cmd::Status { agent, mcp_port } => run_status(&home, agent.as_deref(), mcp_port),
         Cmd::McpConfig { mcp_port } => mcp::load_or_create_mcp_token(&home).map(|t| print!("{}", mcp_config_text(mcp_port, &t))).map_err(Into::into),
     };
     if let Err(e) = res {
@@ -153,47 +169,86 @@ fn read_claude_token(home: &Path, from_clipboard: bool) -> Result<()> {
     Ok(())
 }
 
-/// The `claude` command, or a Korean error.
-fn find_claude() -> Result<PathBuf> {
-    runner::resolve_ai_command("claude").context("claude 명령을 찾지 못했습니다. Claude Code 를 먼저 설치해 주세요 (https://claude.com/claude-code)")
+/// `agent`'s command, or a Korean error.
+fn find_agent(agent: Agent) -> Result<PathBuf> {
+    runner::resolve_ai_command(agent.id()).with_context(|| format!("{} 명령({})을 찾지 못했습니다. {} 를 먼저 설치해 주세요.", agent.label(), agent.id(), agent.label()))
 }
 
-/// `claude-login`: here when this is a terminal (or `--here`), else in a new Terminal window.
-fn run_claude_login(home: &Path, here: bool) -> Result<()> {
+/// `login`: here when this is a terminal (or `--here`), else in a new Terminal window.
+fn run_login(home: &Path, agent: Agent, here: bool) -> Result<()> {
     use std::io::IsTerminal;
+    if agent == Agent::Gemini {
+        anyhow::bail!("Gemini CLI 는 러너가 실행하지 않으므로 로그인이 필요 없습니다. 방에 요청을 보내는 데는 MCP 등록만 있으면 됩니다.");
+    }
     if !here && !std::io::stdin().is_terminal() {
         let me = std::env::current_exe().context("agent-room 의 위치를 찾지 못했습니다")?;
-        cli::setup::open_login_terminal(&me, home)?;
-        println!("새 터미널 창을 열었습니다. 그 창과 브라우저에서 Claude 로그인을 끝내면 토큰이 자동으로 저장됩니다. 확인은 `agent-room status` 로 할 수 있습니다.");
+        cli::setup::open_login_terminal(&me, home, agent)?;
+        println!("새 터미널 창을 열었습니다. 그 창과 브라우저에서 {} 로그인을 끝내면 자동으로 저장됩니다. 확인은 `agent-room status` 로 할 수 있습니다.", agent.label());
         return Ok(());
     }
-    let claude = find_claude()?;
-    println!("브라우저에서 Claude 로그인을 진행합니다. 로그인이 끝나면 토큰을 자동으로 저장합니다.");
-    let path = cli::setup::claude_login(&claude, home)?;
-    println!("Claude 실행 토큰을 저장했습니다: {} (토큰 값은 보여 주지 않습니다)", path.display());
+    let cmd = find_agent(agent)?;
+    println!("브라우저에서 {} 로그인을 진행합니다.", agent.label());
+    match agent {
+        Agent::Claude => {
+            let path = cli::setup::claude_login(&cmd, home)?;
+            println!("Claude 실행 토큰을 저장했습니다: {} (토큰 값은 보여 주지 않습니다)", path.display());
+        }
+        _ => {
+            cli::setup::codex_login(&cmd)?;
+            println!("Codex 로그인을 마쳤습니다.");
+        }
+    }
     Ok(())
 }
 
-/// `setup`: registers the MCP in Claude Code, then logs in for the run token when it is missing.
-fn run_setup(home: &Path, mcp_port: u16, no_login: bool) -> Result<()> {
-    use cli::setup::{claude_config_path, claude_mcp_registration, mcp_url, register_claude_mcp, McpRegistration};
-    let claude = find_claude()?;
+fn agents_arg(agent: Option<&str>) -> Result<Vec<Agent>> {
+    match agent {
+        Some(a) => Ok(vec![Agent::parse(a)?]),
+        None => Ok(Agent::ALL.to_vec()),
+    }
+}
+
+/// `setup`: registers the MCP in each tool, then logs in where the runner needs it.
+fn run_setup(home: &Path, agent: Option<&str>, mcp_port: u16, no_login: bool) -> Result<()> {
+    use cli::setup::{mcp_registration, mcp_url, register_mcp, McpRegistration, RunnerReady};
+    let explicit = agent.is_some();
+    let user_home = cli::user_home();
     let token = mcp::load_or_create_mcp_token(home).context("로컬 MCP 토큰을 만들지 못했습니다")?;
     let url = mcp_url(mcp_port);
-    if claude_mcp_registration(&claude_config_path(&cli::user_home()), &url, &token) == McpRegistration::Registered {
-        println!("1. Claude Code MCP: 이미 등록되어 있습니다 ({url}).");
-    } else {
-        register_claude_mcp(&claude, &url, &token)?;
-        println!("1. Claude Code MCP: 등록했습니다 ({url}, 모든 폴더). 열려 있는 Claude Code 는 다시 시작해야 agent-room 도구가 보입니다.");
+    let mut done_any = false;
+    for a in agents_arg(agent)? {
+        let cmd = match find_agent(a) {
+            Ok(c) => c,
+            Err(e) if explicit => return Err(e),
+            Err(_) => continue,
+        };
+        done_any = true;
+        println!("[{}]", a.label());
+        if mcp_registration(a, &user_home, &url, &token) == McpRegistration::Registered {
+            println!("  MCP 등록: 이미 되어 있습니다 ({url}).");
+        } else {
+            register_mcp(a, &cmd, &user_home, &url, &token)?;
+            println!("  MCP 등록: 했습니다 ({url}, 모든 폴더). 열려 있는 {} 는 다시 시작해야 agent-room 도구가 보입니다.", a.label());
+        }
+        match cli::setup::runner_ready(a, home, &user_home) {
+            RunnerReady::Ready => println!("  일 받기: 준비되어 있습니다."),
+            RunnerReady::NotSupported => println!("  일 받기: {} 는 방에 요청을 보낼 수만 있습니다. 동료의 요청을 받아 일하려면 Claude Code 나 Codex 가 필요합니다.", a.label()),
+            RunnerReady::NeedsLogin if no_login => println!("  일 받기: 로그인이 필요합니다. `agent-room login --agent {}` 로 할 수 있습니다.", a.id()),
+            RunnerReady::NeedsLogin => {
+                print!("  일 받기: ");
+                run_login(home, a, false)?;
+            }
+        }
     }
-    if cli::claude_token_saved(home) {
-        println!("2. Claude 실행 토큰: 이미 저장되어 있습니다.");
-    } else if no_login {
-        println!("2. Claude 실행 토큰: 아직 없습니다. `agent-room claude-login` 으로 만들 수 있습니다.");
-    } else {
-        print!("2. ");
-        run_claude_login(home, false)?;
+    if !done_any {
+        anyhow::bail!("Claude Code, Codex, Gemini CLI 중 설치된 것이 없습니다. 하나를 먼저 설치해 주세요.");
     }
+    Ok(())
+}
+
+fn run_status(home: &Path, agent: Option<&str>, mcp_port: u16) -> Result<()> {
+    let state = cli::setup::setup_state(home, &cli::user_home(), mcp_port)?;
+    print!("{}", cli::setup::setup_state_text(&state, &agents_arg(agent)?));
     Ok(())
 }
 

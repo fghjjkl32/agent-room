@@ -22,6 +22,7 @@ member = { version = "0.1.0", path = "../member" }
 proto = { version = "0.1.0", path = "../proto" }
 runner = { version = "0.1.0", path = "../runner" }
 serde_json.workspace = true
+toml = "1.2.3"
 tokio = { version = "1.54.2", features = ["full"] }
 
 [dev-dependencies]

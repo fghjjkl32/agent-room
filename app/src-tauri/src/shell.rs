@@ -22,6 +22,9 @@ pub struct Shell {
     shutting_down: AtomicBool,
 }
 
+/// How often the Claude run token file is checked.
+const TOKEN_POLL: Duration = Duration::from_secs(2);
+
 /// How long the graceful shutdown may take before the app exits anyway.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
@@ -89,7 +92,28 @@ impl Shell {
             note(&format!("러너를 시작하지 못했습니다: {}", e.message));
         }
         self.respawn_bridge(&handle).await;
+        tauri::async_runtime::spawn(self.clone().watch_claude_token(handle.clone()));
         self.rooms_changed(handle);
+    }
+
+    /// The Claude run token can be saved from outside the app (`agent-room claude-login`, or
+    /// Claude Code following the copied setup prompt). `serve` decides at start whether Claude
+    /// capabilities are registered, so a change restarts it, and the screens are told
+    /// (`setup-changed`) so 처음 설정 shows 저장됨 without a restart of the app.
+    async fn watch_claude_token(self: Arc<Self>, handle: AppHandle) {
+        let mut saved = appcore::settings::claude_token_saved(&self.app.home);
+        loop {
+            tokio::time::sleep(TOKEN_POLL).await;
+            if self.is_shutting_down() {
+                return;
+            }
+            let now = appcore::settings::claude_token_saved(&self.app.home);
+            if now != saved {
+                saved = now;
+                let _ = handle.emit("setup-changed", ());
+                self.clone().memberships_changed(handle.clone());
+            }
+        }
     }
 
     async fn respawn_bridge(self: &Arc<Self>, handle: &AppHandle) {
