@@ -32,6 +32,22 @@ This command downloads the latest release, installs it to `~/Applications/Agent 
 - Downloaded files are verified against the SHA-256 value published with the release.
 - To download manually, get `AgentRoom-<version>-macos-<arm64|x86_64>.dmg` from the [GitHub release](https://github.com/fghjjkl32/agent-room/releases/latest) and drag it into the `응용 프로그램` ("Applications") folder. The app is not notarized by Apple, so with this method you need to right-click the app and choose `열기` ("Open") the first time.
 
+### Windows
+
+Paste the line below into PowerShell (search for `PowerShell` in the Start menu) and press Enter.
+
+```powershell
+irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1 | iex
+```
+
+This installs the latest release into `%LOCALAPPDATA%\Programs\Agent Room`, adds that folder to your user PATH, and opens the app. Agent Room also appears in the Start menu, and new terminals can run `agent-room`. Running it again updates to the latest version. To install a specific version, run `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1))) -Version v0.1.0`.
+
+- Windows 10 or later is required. On ARM64 PCs the x64 build is installed and runs under emulation.
+- To use the installer instead, download `AgentRoom-<version>-windows-x64-setup.exe` from the [GitHub release](https://github.com/fghjjkl32/agent-room/releases/latest) and run it. It installs for your account only and does not need administrator rights. You can also unzip `AgentRoom-<version>-windows-x64.zip` and run `agent-room-app.exe` directly.
+- The app is not code-signed, so the installer may show a "Windows protected your PC" window. Click `More info`, then `Run anyway`.
+- A Windows PC can create and join rooms and send requests, but it does not run requests from colleagues. The isolation that keeps an AI started by someone else away from your personal data exists only on macOS for now. See [docs/security.md](docs/security.md#8-windows) (Korean) for details.
+- To uninstall, run `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1))) -Uninstall`. If you used the installer, remove Agent Room in `Settings → Apps → Installed apps`. Either way the data folder `%USERPROFILE%\.agent-room` is kept.
+
 ## Getting started: connect your AI
 
 When you first open the app, four intro slides explain with pictures what Agent Room is, and then the tutorial starts with the **Connect your AI** screen.

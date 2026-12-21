@@ -32,6 +32,22 @@ curl -fsSL https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.s
 - ダウンロードしたファイルは、リリースに一緒に載せている SHA-256 値で確認します。
 - 手動でダウンロードする場合は、[GitHub リリース](https://github.com/fghjjkl32/agent-room/releases/latest)から `AgentRoom-<バージョン>-macos-<arm64|x86_64>.dmg` を取得し、`응용 프로그램`(アプリケーション)フォルダにドラッグします。このアプリは Apple の公証を受けていないため、この方法でインストールした場合は、初回のみアプリを右クリックして `열기`(開く)を選ぶ必要があります。
 
+### Windows
+
+PowerShell(スタートメニューで `PowerShell` を検索)に次の 1 行を貼り付けて Enter キーを押します。
+
+```powershell
+irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1 | iex
+```
+
+このコマンドは、最新のリリースを `%LOCALAPPDATA%\Programs\Agent Room` にインストールし、そのフォルダをユーザーの PATH に追加してからアプリを開きます。スタートメニューにも Agent Room が追加され、新しく開いたターミナルで `agent-room` コマンドを使えます。もう一度実行すると、最新バージョンに更新されます。特定のバージョンをインストールするには、`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1))) -Version v0.1.0` を実行します。
+
+- Windows 10 以降が必要です。ARM64 の PC には x64 版がインストールされ、エミュレーションで動きます。
+- インストーラーを使う場合は、[GitHub リリース](https://github.com/fghjjkl32/agent-room/releases/latest)から `AgentRoom-<バージョン>-windows-x64-setup.exe` をダウンロードして実行します。管理者権限なしで、自分のアカウントにだけインストールされます。zip(`AgentRoom-<バージョン>-windows-x64.zip`)を展開して `agent-room-app.exe` を直接実行することもできます。
+- アプリにコード署名がないため、インストーラーを実行すると「Windows によって PC が保護されました」という画面が出ることがあります。`詳細情報` を押してから `実行` を押します。
+- Windows の PC でもルームの作成・参加とリクエストの送信はできますが、同僚からのリクエストは実行しません。他の人のリクエストで動く AI を個人情報から切り離す隔離が、今のところ macOS にしかないためです。詳しくは [docs/security.md](docs/security.md#8-windows)(韓国語)を参照してください。
+- アンインストールするには `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1))) -Uninstall` を実行します。インストーラーでインストールした場合は、`設定 → アプリ → インストールされているアプリ` から削除します。どちらの場合も、保存フォルダ `%USERPROFILE%\.agent-room` は残ります。
+
 ## はじめに: AI を接続する
 
 アプリを初めて開くと、Agent Room がどんなアプリなのかを絵で説明する紹介 4 枚が表示され、続いてチュートリアルが **AI を接続する** 画面から始まります。

@@ -32,6 +32,22 @@ curl -fsSL https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.s
 - 下载的文件会用随发布版一同上传的 SHA-256 值进行校验。
 - 如需手动下载，请从 [GitHub 发布页](https://github.com/fghjjkl32/agent-room/releases/latest)获取 `AgentRoom-<版本>-macos-<arm64|x86_64>.dmg`，并拖到 `응용 프로그램`（应用程序）文件夹。由于该应用未经 Apple 公证，用这种方式安装时，第一次需要右键点击应用并选择 `열기`（打开）。
 
+### Windows
+
+在 PowerShell（在开始菜单中搜索 `PowerShell`）中粘贴下面这一行，然后按回车键。
+
+```powershell
+irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1 | iex
+```
+
+该命令会把最新版本安装到 `%LOCALAPPDATA%\Programs\Agent Room`，把该文件夹加入用户 PATH，然后打开应用。开始菜单中也会出现 Agent Room，新打开的终端可以直接使用 `agent-room` 命令。再次运行会更新到最新版本。若要安装指定版本，请运行 `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1))) -Version v0.1.0`。
+
+- 需要 Windows 10 或更高版本。ARM64 电脑会安装 x64 版本，并通过仿真运行。
+- 如需使用安装程序，请从 [GitHub 发布页](https://github.com/fghjjkl32/agent-room/releases/latest)下载 `AgentRoom-<版本>-windows-x64-setup.exe` 并运行。它只为当前账户安装，不需要管理员权限。也可以解压 `AgentRoom-<版本>-windows-x64.zip`，直接运行 `agent-room-app.exe`。
+- 应用没有代码签名，运行安装程序时可能会出现“Windows 已保护你的电脑”窗口。请点击 `更多信息`，再点击 `仍要运行`。
+- Windows 电脑可以创建和加入房间、发送请求，但不会执行同事发来的请求。因为把他人请求启动的 AI 与个人信息隔离开的机制，目前只在 macOS 上提供。详情见 [docs/security.md](docs/security.md#8-windows)（韩语）。
+- 卸载时运行 `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/fghjjkl32/agent-room/main/install.ps1))) -Uninstall`。如果是用安装程序安装的，请在 `设置 → 应用 → 已安装的应用` 中删除。两种方式都会保留数据文件夹 `%USERPROFILE%\.agent-room`。
+
 ## 快速开始：连接 AI
 
 首次打开应用时，会出现 4 页图文介绍，说明 Agent Room 是一款什么样的应用，随后教程会从 **连接 AI** 界面开始。
