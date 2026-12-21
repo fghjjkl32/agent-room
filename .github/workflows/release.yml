@@ -1,5 +1,6 @@
-# Builds the macOS app (arm64 and x86_64, CLI inside) on a version tag and publishes a GitHub
-# release with the zip, dmg and sha256 files that install.sh downloads.
+# Builds the macOS app (arm64 and x86_64, CLI inside) and the Windows app (x64, CLI next to the
+# app) on a version tag, then publishes one GitHub release with the zip, dmg, setup.exe and sha256
+# files that install.sh and install.ps1 download.
 #   git tag v0.1.0 && git push origin v0.1.0
 name: release
 
@@ -15,11 +16,12 @@ on:
 permissions:
   contents: write
 
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
 jobs:
-  build:
+  macos:
     runs-on: macos-14
-    env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,11 +41,53 @@ jobs:
         env:
           RELEASE_TAG: ${{ env.TAG }}
         run: scripts/release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dist
+          path: dist/AgentRoom-*
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Test
+        shell: bash
+        run: |
+          cargo test --workspace --locked
+          cd app && npm ci && npm test && npm run check
+      - name: Build release files
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ env.TAG }}
+        run: ./scripts/release.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: dist/AgentRoom-*
+          if-no-files-found: error
+
+  publish:
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          files=$(ls dist/AgentRoom-* )
+          files=$(ls dist/AgentRoom-*)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" $files --clobber
           else

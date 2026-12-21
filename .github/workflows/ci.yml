@@ -1,0 +1,153 @@
+# Tests and lints on macOS and Windows for every push and pull request, and builds the Windows
+# installer and zip (artifact windows-dist) so each push has a build to try on a Windows PC.
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            app/src-tauri -> target
+      - name: Rust tests
+        run: cargo test --workspace --locked
+      - name: Rust lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: App tests
+        working-directory: app
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run check
+          npm run build
+      # tauri-build checks that the sidecar named in tauri.windows.conf.json exists.
+      - name: CLI sidecar for the app (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked -p cli
+          mkdir -p app/src-tauri/target/sidecar
+          cp target/debug/agent-room.exe app/src-tauri/target/sidecar/agent-room-x86_64-pc-windows-msvc.exe
+      - name: App shell lint
+        run: cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+      - name: PowerShell scripts parse
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $failed = $false
+          foreach ($f in 'install.ps1', 'scripts/release.ps1') {
+            $errors = $null
+            $text = [IO.File]::ReadAllText((Resolve-Path $f), [Text.Encoding]::UTF8)
+            [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { Write-Host "${f}: $($e.Extent.StartLineNumber): $($e.Message)"; $failed = $true }
+          }
+          if ($failed) { exit 1 }
+      - name: PSScriptAnalyzer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
+            Set-PSRepository PSGallery -InstallationPolicy Trusted
+            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          }
+          $found = Invoke-ScriptAnalyzer -Path install.ps1, scripts/release.ps1 -Severity Error
+          $found | Format-Table -AutoSize | Out-String | Write-Host
+          if ($found) { exit 1 }
+
+  windows-bundle:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            app/src-tauri -> target
+      - name: Build installer and zip
+        shell: pwsh
+        env:
+          RELEASE_TAG: ""
+        run: ./scripts/release.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: dist/*
+          if-no-files-found: error
+      # The same text `irm | iex` gets, in Windows PowerShell 5.1, then -Uninstall.
+      - name: install.ps1 in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:AGENT_ROOM_ZIP_URL = (Get-ChildItem dist -Filter 'AgentRoom-*-windows-x64.zip' | Select-Object -First 1).FullName
+          $env:AGENT_ROOM_APP_DIR = Join-Path $env:RUNNER_TEMP 'agent-room-ps51'
+          $env:AGENT_ROOM_NO_OPEN = '1'
+          $dir = $env:AGENT_ROOM_APP_DIR
+          $installer = [IO.File]::ReadAllText((Resolve-Path install.ps1), [Text.Encoding]::UTF8)
+          Invoke-Expression $installer
+          if (-not (Test-Path (Join-Path $dir 'agent-room-app.exe'))) { throw 'agent-room-app.exe was not installed' }
+          & (Join-Path $dir 'agent-room.exe') --help
+          if ($LASTEXITCODE -ne 0) { throw "agent-room --help failed: $LASTEXITCODE" }
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (-not (($userPath -split ';') -contains $dir)) { throw "user PATH misses $dir" }
+          Invoke-Expression $installer   # again: the update path (swap with an existing install)
+          & ([scriptblock]::Create($installer)) -Uninstall
+          if (Test-Path $dir) { throw "$dir is still there after -Uninstall" }
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($userPath -split ';') -contains $dir) { throw "user PATH still has $dir" }
+      - name: install.ps1 as a file in PowerShell 7
+        shell: pwsh
+        run: |
+          $env:AGENT_ROOM_ZIP_URL = (Get-ChildItem dist -Filter 'AgentRoom-*-windows-x64.zip' | Select-Object -First 1).FullName
+          $env:AGENT_ROOM_APP_DIR = Join-Path $env:RUNNER_TEMP 'agent-room-pwsh'
+          $env:AGENT_ROOM_NO_OPEN = '1'
+          pwsh -NoProfile -File ./install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed: $LASTEXITCODE" }
+          & (Join-Path $env:AGENT_ROOM_APP_DIR 'agent-room.exe') --help
+          if ($LASTEXITCODE -ne 0) { throw "agent-room --help failed: $LASTEXITCODE" }
+          pwsh -NoProfile -File ./install.ps1 -Uninstall
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Uninstall failed: $LASTEXITCODE" }
+          if (Test-Path $env:AGENT_ROOM_APP_DIR) { throw 'still installed after -Uninstall' }
+      - name: setup.exe silent install puts agent-room.exe next to the app
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist -Filter 'AgentRoom-*-windows-x64-setup.exe' | Select-Object -First 1).FullName
+          Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+          $dir = Join-Path $env:LOCALAPPDATA 'Agent Room'
+          Get-ChildItem $dir | Format-Table Name, Length | Out-String | Write-Host
+          foreach ($f in 'agent-room-app.exe', 'agent-room.exe', 'uninstall.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "$f is missing in $dir" }
+          }
+          & (Join-Path $dir 'agent-room.exe') --help
+          if ($LASTEXITCODE -ne 0) { throw "agent-room --help failed: $LASTEXITCODE" }
+          Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
