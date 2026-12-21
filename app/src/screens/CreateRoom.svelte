@@ -6,6 +6,7 @@
   import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import { ipc, toAppError } from "../lib/ipc";
+  import { folderExample, folderForms } from "../lib/osText";
   import { navigate } from "../lib/router";
   import type { Autonomy, CreatedRoom } from "../lib/types";
 
@@ -114,14 +115,14 @@
         <ul class="rules">
           {#each rules as _, i (i)}
             <li>
-              <input type="text" bind:value={rules[i]} placeholder="~/work/web 또는 github.com/team/*" aria-label="규칙 {i + 1}" autocomplete="off" />
+              <input type="text" bind:value={rules[i]} placeholder="{folderExample('workWeb')} 또는 github.com/team/*" aria-label="규칙 {i + 1}" autocomplete="off" />
               <Button variant="plain" icon="x" label="규칙 {i + 1} 지우기" disabled={rules.length === 1 && !rules[0]} onclick={() => (rules = rules.length === 1 ? [""] : rules.filter((__, j) => j !== i))} />
             </li>
           {/each}
         </ul>
         <div><Button variant="plain" icon="plus" onclick={() => (rules = [...rules, ""])}>규칙 추가</Button></div>
         <RuleHelper {rules} onadd={(r) => (rules = [...rules.filter((x) => x.trim().length > 0), r])} onremove={(r) => (rules = rules.filter((x) => x.trim() !== r).length > 0 ? rules.filter((x) => x.trim() !== r) : [""])} />
-        <p class="hint">에이전트가 일할 수 있는 폴더(~/… 또는 /…)나 저장소(github.com/owner/repo, * 는 한 단계)를 적습니다. 방 화면에서 나중에 바꿀 수 있습니다.</p>
+        <p class="hint">에이전트가 일할 수 있는 폴더({folderForms()})나 저장소(github.com/owner/repo, * 는 한 단계)를 적습니다. 방 화면에서 나중에 바꿀 수 있습니다.</p>
       </fieldset>
     </div>
 

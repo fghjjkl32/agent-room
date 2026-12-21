@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { get } from "svelte/store";
 import {
+  slidesFor,
+  stepsFor,
   cardOrigin,
   DONE_KEY,
   finishOnboarding,
@@ -44,6 +46,23 @@ describe("slides and steps", () => {
     }
     // A step on a screen that may not exist yet explains itself without the target.
     expect(STEPS.filter((s) => s.screen === "firstRoom").every((s) => s.bodyNoTarget)).toBe(true);
+  });
+});
+
+describe("slides and steps per OS", () => {
+  it("macOS keeps the sandbox slide; Windows says this PC only sends requests", () => {
+    expect(slidesFor("macos")).toBe(SLIDES);
+    expect(stepsFor("macos")).toBe(STEPS);
+    const win = slidesFor("windows");
+    expect(win.map((x) => x.art)).toEqual(SLIDES.map((x) => x.art));
+    const sandbox = win.find((x) => x.art === "sandbox")!;
+    expect(sandbox.title).toBe("Windows PC 는 요청을 보내고 결과를 받습니다");
+    expect(sandbox.body).toContain("동료의 요청을 실행하지 않습니다");
+    expect(sandbox.body).not.toContain("키체인");
+    const steps = stepsFor("windows");
+    expect(steps.map((x) => x.title)).toEqual(STEPS.map((x) => x.title));
+    expect(steps[0].body).not.toContain("로그인");
+    expect(steps[1].body).toContain("동료의 요청을 실행하지 않으므로");
   });
 });
 

@@ -3,12 +3,13 @@
   import { onMount, tick } from "svelte";
   import Button from "./Button.svelte";
   import IntroArt from "./IntroArt.svelte";
-  import { isFirst, isLast, label, next, prev, progress, SLIDES, type Progress } from "../lib/onboarding";
+  import { isFirst, isLast, label, next, prev, progress, slidesFor, type Progress } from "../lib/onboarding";
   import { trapTab } from "../lib/focusTrap";
 
   let { slide = 0, onstarttour, onclose }: { slide?: number; onstarttour: () => void; onclose: () => void } = $props();
 
   // svelte-ignore state_referenced_locally
+  const SLIDES = slidesFor();
   let p: Progress = $state(progress(SLIDES.length, slide)!);
   const current = $derived(SLIDES[p.index]);
   let dialog: HTMLDivElement | undefined = $state();

@@ -199,7 +199,12 @@ export interface AgentSetup {
   label: string;
   path: string | null;
   mcp: "registered" | "outdated" | "missing";
-  runner: "ready" | "needs_login" | "not_supported";
+  runner: "ready" | "needs_login" | "not_supported" | "os_unsupported";
+}
+
+/** The OS the app runs on (`platform` command). */
+export interface PlatformInfo {
+  os: "macos" | "windows" | "linux";
 }
 
 /** 연결하기 status. Never carries a token. */

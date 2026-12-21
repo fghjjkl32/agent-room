@@ -25,6 +25,17 @@ describe("rule matching (proto::scope_allows)", () => {
     expect(ruleAllows("~/../me/development", repo, scan.home)).toBe(false);
   });
 
+  it("Windows folders: drive paths with either slash, ~/ from the Windows home", () => {
+    const home = "C:\\Users\\me";
+    const repo = { path: "C:\\Users\\me\\dev\\team-web", remote: null };
+    expect(ruleAllows("C:\\Users\\me\\dev", repo, home)).toBe(true);
+    expect(ruleAllows("C:/Users/me/dev", repo, home)).toBe(true);
+    expect(ruleAllows("~/dev", repo, home)).toBe(true);
+    expect(ruleAllows("C:\\Users\\me\\de", repo, home)).toBe(false);
+    expect(ruleAllows("D:\\dev", repo, home)).toBe(false);
+    expect(ruleAllows("C:\\Users\\me\\..\\me\\dev", repo, home)).toBe(false);
+  });
+
   it("repository patterns match the remote, * is one name, case does not matter", () => {
     expect(ruleAllows("github.com/team/*", scan.repos[1], scan.home)).toBe(true);
     expect(ruleAllows("github.com/Team/WEB", scan.repos[0], scan.home)).toBe(true);

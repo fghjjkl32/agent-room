@@ -24,6 +24,7 @@ import type {
   WorkspaceView,
   WorkspaceViewer,
 } from "./types";
+import type { Os } from "./platform";
 import { WS_PATCH_ARTIFACT, WS_PATCH_TEXT, WS_ROOM, derivePhase, pickFromQuery, workspaceFixture } from "./mockWorkspace";
 
 /** Copied from `crates/member/src/net.rs` (test `network_notice_copy_is_exact`). */
@@ -56,6 +57,8 @@ interface State {
   autostart: boolean;
   serveLines: string[];
   found: DiscoveredRoomDto[];
+  /** The OS the mock answers for (`?os=windows`, `VITE_MOCK_OS`): Windows paths and no runner. */
+  os: Os;
   /** Rooms the activity log reports as not answering (scenario `unreachable`). */
   unreachable: UnreachableRoom[];
   /** Shared workspaces of room `WS_ROOM`, and who is looking (`?ws=`, `?viewer=`). */
@@ -207,6 +210,7 @@ function fixture(): State {
     autostart: false,
     serveLines: ["러너를 시작했습니다.", "로컬 MCP: http://127.0.0.1:7421/mcp"],
     found: [{ name: "모바일팀", addr: "192.168.0.23", port: 7420 }],
+    os: import.meta.env.VITE_MOCK_OS === "windows" ? "windows" : "macos",
     unreachable: [],
     workspaces: [{ ...workspaceFixture(picked.phase), paused: picked.paused && picked.phase === "running" }],
     viewer: picked.viewer,
@@ -215,15 +219,31 @@ function fixture(): State {
 }
 
 const MOCK_BUNDLED_CLI = "/Users/me/Applications/Agent Room.app/Contents/MacOS/agent-room";
+const MOCK_WINDOWS_CLI = "C:\\Users\\me\\AppData\\Local\\Programs\\Agent Room\\agent-room.exe";
 
 function mockSetupStatus(): SetupStatus {
+  const win = state.os === "windows";
   const agent = (id: AgentSetup["id"], label: string, path: string | null, runner: AgentSetup["runner"]): AgentSetup => ({
     id,
     label,
     path,
     mcp: state.connected.includes(id) ? "registered" : "missing",
-    runner,
+    runner: win && path ? "os_unsupported" : runner,
   });
+  if (win)
+    return {
+      agents: [
+        agent("claude", "Claude Code", "C:\\Users\\me\\.local\\bin\\claude.exe", "os_unsupported"),
+        agent("codex", "Codex", "C:\\Users\\me\\AppData\\Roaming\\npm\\codex.cmd", "os_unsupported"),
+        agent("gemini", "Gemini CLI", null, "not_supported"),
+      ],
+      tokenSaved: false,
+      mcpUrl: "http://127.0.0.1:7421/mcp",
+      cliPath: MOCK_WINDOWS_CLI,
+      bundledCli: MOCK_WINDOWS_CLI,
+      cliLinked: state.cliLinked,
+      linkPath: MOCK_WINDOWS_CLI,
+    };
   return {
     agents: [
       agent("claude", "Claude Code", "/Users/me/.local/bin/claude", state.tokenSaved ? "ready" : "needs_login"),
@@ -237,6 +257,16 @@ function mockSetupStatus(): SetupStatus {
     cliLinked: state.cliLinked,
     linkPath: "/Users/me/.local/bin/agent-room",
   };
+}
+
+/** Mock only: answer as a Windows (or macOS) PC from now on. */
+export function setOs(o: Os): void {
+  state.os = o;
+}
+
+/** The OS the mock answers for. */
+export function currentOs(): Os {
+  return state.os;
 }
 
 /** Mock only: what pasting the prompt into Claude Code would do (MCP registered, token saved). */
@@ -583,7 +613,7 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
     }
     case "detect_ai_commands":
       return [
-        { name: "claude", path: "/Users/me/.local/bin/claude" },
+        { name: "claude", path: state.os === "windows" ? "C:\\Users\\me\\.local\\bin\\claude.exe" : "/Users/me/.local/bin/claude" },
         { name: "codex", path: null },
       ];
     case "claude_token_status":
@@ -610,9 +640,11 @@ function handle(cmd: string, args: Record<string, unknown>): unknown {
       } satisfies RepoScan;
     case "link_cli":
       state.cliLinked = true;
-      return "/Users/me/.local/bin/agent-room";
+      return state.os === "windows" ? MOCK_WINDOWS_CLI : "/Users/me/.local/bin/agent-room";
     case "mcp_config_text":
       return "Claude Code:\n  claude mcp add --transport http agent-room http://127.0.0.1:7421/mcp --header \"Authorization: Bearer (모의 토큰)\"";
+    case "platform":
+      return { os: state.os };
     case "app_status":
       return { hostedCount: state.rooms.filter((r) => r.isHost).length, serveRunning: true, serveLines: state.serveLines, autostart: state.autostart };
     case "set_autostart":

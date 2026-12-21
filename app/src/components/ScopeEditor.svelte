@@ -2,6 +2,7 @@
   import Button from "./Button.svelte";
   import RuleHelper from "./RuleHelper.svelte";
   import { toAppError } from "../lib/ipc";
+  import { folderExample, folderForms } from "../lib/osText";
 
   // The room's work-scope rules (design §12.5): repository or folder rules. The host edits and
   // saves them; everyone else sees the list. An unreadable rule comes back as an error, shown here.
@@ -55,14 +56,14 @@
     <ul class="rules" role="list">
       {#each draft as _, i (i)}
         <li>
-          <input type="text" bind:value={draft[i]} placeholder="~/work/web 또는 github.com/team/*" aria-label="규칙 {i + 1}" autocomplete="off" aria-invalid={!!error} />
+          <input type="text" bind:value={draft[i]} placeholder="{folderExample('workWeb')} 또는 github.com/team/*" aria-label="규칙 {i + 1}" autocomplete="off" aria-invalid={!!error} />
           <Button variant="plain" icon="x" label="규칙 {i + 1} 지우기" disabled={draft.length === 1 && !draft[0]} onclick={() => (draft = draft.length === 1 ? [""] : draft.filter((__, j) => j !== i))} />
         </li>
       {/each}
     </ul>
     <div><Button variant="plain" icon="plus" onclick={() => (draft = [...draft, ""])}>규칙 추가</Button></div>
     <RuleHelper rules={draft} onadd={(r) => (draft = [...draft.filter((x) => x.trim().length > 0), r])} onremove={(r) => (draft = draft.filter((x) => x.trim() !== r).length > 0 ? draft.filter((x) => x.trim() !== r) : [""])} />
-    <p class="hint">폴더(~/… 또는 /…)는 그 아래 모든 폴더를, 저장소(github.com/owner/repo)는 원격 주소가 맞는 저장소를 허용합니다. * 는 이름 하나를 대신합니다. 비워 두면 제한이 없습니다.</p>
+    <p class="hint">폴더({folderForms()})는 그 아래 모든 폴더를, 저장소(github.com/owner/repo)는 원격 주소가 맞는 저장소를 허용합니다. * 는 이름 하나를 대신합니다. 비워 두면 제한이 없습니다.</p>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
       <Button variant="primary" disabled={saving} onclick={() => void save()}>{saving ? "저장하는 중…" : "저장"}</Button>

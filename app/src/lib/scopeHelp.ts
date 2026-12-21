@@ -4,12 +4,20 @@
 // repository names, nothing is sent to an AI. Mirrors `proto::scope_allows` (crates/proto).
 import type { LocalRepo, RepoScan } from "./types";
 
-/** `~/x` or `/abs/x` as absolute path segments (`home` expands `~`). */
+/** A Windows absolute path: `C:\x` or `C:/x`. */
+const DRIVE = /^[A-Za-z]:[\\/]/;
+
+/** `~/x`, `/abs/x` or (Windows) `C:\abs\x` as absolute path segments (`home` expands `~`). */
 function segments(path: string, home: string): string[] | null {
   const abs = path === "~" ? home : path.startsWith("~/") ? `${home}/${path.slice(2)}` : path;
-  if (!abs.startsWith("/")) return null;
-  const parts = abs.split("/").filter((p) => p.length > 0 && p !== ".");
+  const win = DRIVE.test(abs);
+  if (!abs.startsWith("/") && !win) return null;
+  const parts = abs.split(win ? /[\\/]/ : "/").filter((p) => p.length > 0 && p !== ".");
   return parts.includes("..") ? null : parts;
+}
+
+function isFolderRule(r: string): boolean {
+  return r.startsWith("/") || r === "~" || r.startsWith("~/") || DRIVE.test(r);
 }
 
 function repoMatches(pattern: string, remote: string): boolean {
@@ -21,7 +29,7 @@ function repoMatches(pattern: string, remote: string): boolean {
 /** Whether `rule` lets an agent work in `repo` (folder prefix, or remote pattern). */
 export function ruleAllows(rule: string, repo: LocalRepo, home: string): boolean {
   const r = rule.trim();
-  if (r.startsWith("/") || r === "~" || r.startsWith("~/")) {
+  if (isFolderRule(r)) {
     const f = segments(r, home);
     const w = segments(repo.path, home);
     return !!f && !!w && w.length >= f.length && f.every((s, i) => s === w[i]);
@@ -105,7 +113,7 @@ function needles(word: string): string[] {
 
 /** Folder and remote name pieces, split on `-`, `_` and `.` too (`team-web` → team, web). */
 function nameParts(repo: LocalRepo): string[] {
-  const own = repo.path.split("/").filter((p) => p && p !== "~");
+  const own = repo.path.split(/[\\/]/).filter((p) => p && p !== "~" && !/^[A-Za-z]:$/.test(p));
   const remote = repo.remote ? repo.remote.split("/").slice(1) : [];
   return [...own, ...remote].flatMap((p) => [p, ...p.split(/[-_.]+/)]).map((p) => p.toLowerCase()).filter((p) => p.length > 0);
 }

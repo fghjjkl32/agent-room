@@ -11,6 +11,8 @@
   import Spinner from "../components/Spinner.svelte";
   import { ipc, onEvent, toAppError } from "../lib/ipc";
   import { startIntro, startTour } from "../lib/onboarding";
+  import { autostartHint, folderExample, folderForms, privacyNote, sendOnlyNotice } from "../lib/osText";
+  import { isWindows } from "../lib/platform";
   import type { AgentSettings, AppStatus, CapabilitySettings, DetectedCommand } from "../lib/types";
 
   // 내 에이전트 설정: runner.toml (AI, 할 줄 아는 일, 허용 범위), Claude 실행 토큰, MCP 연결,
@@ -28,6 +30,8 @@
   /** Where `claude` / `codex` resolve for runs; null until known (or if the lookup failed). */
   let detected: DetectedCommand[] | null = $state(null);
 
+  /** Windows: this PC only sends requests (null on macOS). */
+  const sendOnly = sendOnlyNotice();
   const MAX_LINES = 200;
   const runtimes = [
     { value: "claude", label: "Claude Code" },
@@ -156,6 +160,7 @@
 </script>
 
 <PageHeader title="내 에이전트 설정" subtitle="이 PC 의 AI 가 방에서 어떤 일을 받아 어디에서 일할지 정합니다. 저장하면 러너가 새 설정으로 다시 시작합니다." />
+{#if sendOnly}<div class="send-only"><Notice text={sendOnly} /></div>{/if}
 
 {#if loadError}
   <Notice tone="error" text={loadError}>
@@ -234,7 +239,7 @@
           <ul class="rules">
             {#each settings.allow as _, i (i)}
               <li>
-                <input type="text" bind:value={settings.allow[i]} placeholder="~/development 또는 github.com/team/*" aria-label="허용 규칙 {i + 1}" autocomplete="off" />
+                <input type="text" bind:value={settings.allow[i]} placeholder="{folderExample('dev')} 또는 github.com/team/*" aria-label="허용 규칙 {i + 1}" autocomplete="off" />
                 <Button variant="plain" icon="x" label="허용 규칙 {i + 1} 지우기" disabled={settings.allow.length === 1 && !settings.allow[0]} onclick={() => (settings!.allow = settings!.allow.length === 1 ? [""] : settings!.allow.filter((__, j) => j !== i))} />
               </li>
             {/each}
@@ -243,7 +248,7 @@
         </div>
         <RuleHelper rules={settings.allow} onadd={(r) => (settings!.allow = [...settings!.allow.filter((x) => x.trim().length > 0), r])} onremove={(r) => (settings!.allow = settings!.allow.filter((x) => x.trim() !== r).length > 0 ? settings!.allow.filter((x) => x.trim() !== r) : [""])} />
       </div>
-      <p class="foot">작업 폴더는 이 목록의 폴더(~/… 또는 /…) 아래에 있거나, 원격 저장소 주소가 목록의 저장소(github.com/owner/repo, * 는 한 단계)와 맞아야 합니다. 맞지 않는 할 줄 아는 일은 꺼지고 방에 등록되지 않습니다. 비워 두면 작업 폴더만 쓰고 추가 제한은 두지 않습니다.</p>
+      <p class="foot">작업 폴더는 이 목록의 폴더({folderForms()}) 아래에 있거나, 원격 저장소 주소가 목록의 저장소(github.com/owner/repo, * 는 한 단계)와 맞아야 합니다. 맞지 않는 할 줄 아는 일은 꺼지고 방에 등록되지 않습니다. 비워 두면 작업 폴더만 쓰고 추가 제한은 두지 않습니다.</p>
     </section>
 
     <div class="savebar">
@@ -275,10 +280,13 @@
 <section aria-labelledby="connect-title" data-tour="connect">
   <h2 class="section-title" id="connect-title">AI 연결</h2>
   <div class="group"><ConnectCard /></div>
-  <details class="manual-token">
-    <summary>Claude 실행 토큰을 직접 붙여 넣기</summary>
-    <div class="group"><ClaudeTokenBox /></div>
-  </details>
+  <!-- The Claude run token is for running colleagues' requests, which Windows never does. -->
+  {#if !isWindows()}
+    <details class="manual-token">
+      <summary>Claude 실행 토큰을 직접 붙여 넣기</summary>
+      <div class="group"><ClaudeTokenBox /></div>
+    </details>
+  {/if}
 </section>
 
 <section aria-labelledby="mcp-title" data-tour="mcp">
@@ -292,7 +300,7 @@
     <div class="row">
       <label class="toggle-label" for="autostart">
         <span>로그인 시 자동 실행</span>
-        <span class="hint">맥에 로그인하면 Agent Room 이 메뉴 막대에서 바로 시작합니다.</span>
+        <span class="hint">{autostartHint()}</span>
       </label>
       <input id="autostart" class="switch" type="checkbox" role="switch" checked={status?.autostart ?? false} disabled={status === null} onchange={(e) => void toggleAutostart(e.currentTarget.checked)} />
     </div>
@@ -327,7 +335,7 @@
   <div class="group">
     <div class="row note-row">
       <span class="note-key">개인 정보</span>
-      <p>메신저 대화, 메일, 브라우저 데이터, 키체인, 사진, 개인 문서, 연락처·캘린더 같은 PC 주인의 개인 정보는 어떤 요청으로도 이 PC 밖으로 나가지 않습니다. 러너가 실행하는 AI 는 운영체제 격리 안에서 돌아 이 위치를 읽을 수 없습니다.</p>
+      <p>{privacyNote()}</p>
     </div>
     <div class="row note-row">
       <span class="note-key">비밀 값</span>
@@ -366,6 +374,9 @@
 </section>
 
 <style>
+  .send-only {
+    margin-bottom: var(--space-4);
+  }
   .missing {
     color: var(--danger);
   }

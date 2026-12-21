@@ -7,12 +7,15 @@
   import { onMount } from "svelte";
   import Button from "./Button.svelte";
   import { ipc, onEvent, toAppError } from "../lib/ipc";
-  import { agentRows, cliNote, connectHeadline, connectPrompt, isConnected, terminalCommand } from "../lib/setupPrompt";
+  import { agentRows, cliNote, connectHeadline, connectPrompt, isConnected, linkLabel, terminalCommand, terminalHint } from "../lib/setupPrompt";
+  import { os } from "../lib/platform";
   import type { SetupStatus } from "../lib/types";
 
   let { onstatus, compact = false }: { onstatus?: (connected: boolean) => void; compact?: boolean } = $props();
 
   const POLL_MS = 2500;
+  // Read once at startup (main.ts): every copied line is for this PC's shell.
+  const pcOs = os();
 
   let status = $state<SetupStatus | null>(null);
   let error: string | null = $state(null);
@@ -24,8 +27,8 @@
   let checking = $state(false);
 
   const connected = $derived(status !== null && isConnected(status));
-  const prompt = $derived(status?.cliPath ? connectPrompt({ cliPath: status.cliPath, mcpUrl: status.mcpUrl }) : null);
-  const oneLiner = $derived(status?.cliPath ? terminalCommand(status.cliPath) : null);
+  const prompt = $derived(status?.cliPath ? connectPrompt({ cliPath: status.cliPath, mcpUrl: status.mcpUrl }, pcOs) : null);
+  const oneLiner = $derived(status?.cliPath ? terminalCommand(status.cliPath, pcOs) : null);
 
   async function refresh(): Promise<void> {
     checking = true;
@@ -108,10 +111,10 @@
       {/each}
     </ul>
     {#if !compact}
-      {@const note = cliNote(status)}
+      {@const note = cliNote(status, pcOs)}
       <div class="cli">
         <span>{note.text}</span>
-        {#if note.canLink}<Button disabled={linking} onclick={() => void link()}>{linking ? "연결하는 중…" : "터미널에 연결"}</Button>{/if}
+        {#if note.canLink}<Button disabled={linking} onclick={() => void link()}>{linkLabel(linking, pcOs)}</Button>{/if}
       </div>
       {#if linkError}<p class="err" role="alert">{linkError}</p>{/if}
     {/if}
@@ -124,7 +127,7 @@
   </div>
   {#if showTerminal && oneLiner}
     <div class="terminal">
-      <p>터미널(응용 프로그램 → 유틸리티 → 터미널)에 붙여 넣고 Enter 를 누릅니다. 설치된 AI 도구를 모두 연결하고, 필요한 로그인은 브라우저로 진행합니다.</p>
+      <p>{terminalHint(pcOs)}</p>
       <div class="line">
         <code>{oneLiner}</code>
         <Button icon={copied === "terminal" ? "check" : "copy"} onclick={() => void copy(oneLiner, "terminal")}>{copied === "terminal" ? "복사했습니다" : "복사"}</Button>

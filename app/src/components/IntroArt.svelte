@@ -2,6 +2,7 @@
   // Pictures for the welcome slides, drawn in the app's own line style. Colours come from the
   // design tokens through classes, so both themes follow.
   import type { SlideArt } from "../lib/onboarding";
+  import { credentialStore } from "../lib/osText";
 
   let { art }: { art: SlideArt } = $props();
 </script>
@@ -75,7 +76,7 @@
     <text class="label" x="121" y="200" text-anchor="middle">프로젝트 폴더</text>
     <path class="flow" d="M121 102v20" marker-end="url(#intro-arrow)" />
 
-    {#each [{ x: 250, y: 16, t: "메신저" }, { x: 362, y: 16, t: "브라우저" }, { x: 250, y: 116, t: "키체인" }, { x: 362, y: 116, t: "개인 파일" }] as tile, i (i)}
+    {#each [{ x: 250, y: 16, t: "메신저" }, { x: 362, y: 16, t: "브라우저" }, { x: 250, y: 116, t: credentialStore() }, { x: 362, y: 116, t: "개인 파일" }] as tile, i (i)}
       <g class="tile">
         <rect x={tile.x} y={tile.y} width="100" height="88" rx="12" />
         <g class="off" transform="translate({tile.x + 50} {tile.y + 36})">

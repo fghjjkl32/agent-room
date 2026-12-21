@@ -2,6 +2,7 @@
   import Button from "./Button.svelte";
   import { pickFolder } from "../lib/dialog";
   import { toAppError } from "../lib/ipc";
+  import { folderExample } from "../lib/osText";
   import type { Autonomy, CapabilitySettings } from "../lib/types";
 
   // One "할 줄 아는 일": its name, kind, 작업 폴더, 자동화 수준 and limits. `errors` is keyed by
@@ -68,7 +69,7 @@
     <label class="key" for="{id}-workdir">작업 폴더</label>
     <div class="val">
       <div class="inline">
-        <input id="{id}-workdir" class="mono" type="text" bind:value={cap.workdir} placeholder="~/development/web" autocomplete="off" aria-invalid={!!errors.workdir} />
+        <input id="{id}-workdir" class="mono" type="text" bind:value={cap.workdir} placeholder={folderExample("devWeb")} autocomplete="off" aria-invalid={!!errors.workdir} />
         <Button onclick={() => void choose()}>폴더 선택</Button>
       </div>
       {#if errors.workdir}<p class="err" role="alert">{errors.workdir}</p>{/if}

@@ -4,6 +4,7 @@
 // Run from app/: `npm run shots` (builds the mock app into dist-mock, then runs this).
 // Starts `vite preview` on port 4318 and a headless Chrome, captures each state at 1100x720
 // (device scale 2) into $APP_SHOTS_DIR, then stops both processes it started (by PID).
+// `SHOTS_OS=windows` shoots the Windows variant (`?os=windows`), files named `…-windows-light.png`.
 
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -31,7 +32,9 @@ const HELPERS = `
   };
   const submit = () => document.querySelector('button[type="submit"]').click();
   const clickText = (text) => {
-    const b = [...document.querySelectorAll("button, a")].find((e) => e.textContent.trim().startsWith(text));
+    // While the tour is on, the screen behind it is inert: click inside the tour card.
+    const scope = document.querySelector('[data-onboarding="tour"]') ?? document;
+    const b = [...scope.querySelectorAll("button, a")].find((e) => e.textContent.trim().startsWith(text));
     if (!b) throw new Error("no button " + text);
     b.click();
   };
@@ -101,6 +104,8 @@ const SHOTS = [
 
 /** `APP_SHOTS_ONLY=workspace-` keeps the shots whose name starts with it. */
 const ONLY = process.env.APP_SHOTS_ONLY ?? "";
+/** `SHOTS_OS=windows`: the mock answers as that OS; the name gets `-windows`. */
+const OS = process.env.SHOTS_OS ?? "";
 
 async function waitFor(url, tries = 100) {
   for (let i = 0; i < tries; i++) {
@@ -185,7 +190,8 @@ async function main() {
       await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
       for (const shot of SHOTS) {
         if (!shot.name.startsWith(ONLY) || !(shot.themes ?? ["light", "dark"]).includes(theme)) continue;
-        const query = shot.query ?? (shot.scenario ? `?scenario=${shot.scenario}` : "");
+        const base = shot.query ?? (shot.scenario ? `?scenario=${shot.scenario}` : "");
+        const query = OS ? `${base ? `${base}&` : "?"}os=${OS}` : base;
         // A fresh load per shot, so the mock starts from its fixture every time.
         await cdp.send("Page.navigate", { url: "about:blank" });
         cdp.exceptions = [];
@@ -200,7 +206,7 @@ async function main() {
         }
         if (cdp.exceptions.length > 0) throw new Error(`${shot.name}: page error: ${cdp.exceptions.join("; ")}`);
         const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
-        const file = join(OUT, `${shot.name}-${theme}.png`);
+        const file = join(OUT, `${shot.name}${OS ? `-${OS}` : ""}-${theme}.png`);
         writeFileSync(file, Buffer.from(data, "base64"));
         count++;
       }

@@ -4,14 +4,17 @@ import App from "./App.svelte";
 import { ipcMode, NO_SHELL } from "./lib/ipc";
 import * as mock from "./lib/mock";
 import { fromQuery, onboarding } from "./lib/onboarding";
+import { loadPlatform, mockOs, setOs } from "./lib/platform";
 import { navigate } from "./lib/router";
 
 const mode = ipcMode();
 const target = document.getElementById("app")!;
 
-// In the mock build (`vite --mode mock`) `?scenario=empty`, `?onboarding=…` and `#route` pick what
-// to show, for screenshots.
+// In the mock build (`vite --mode mock`) `?scenario=empty`, `?onboarding=…`, `?os=windows` and
+// `#route` pick what to show, for screenshots.
 if (mode === "mock") {
+  mock.setOs(mockOs(location.search));
+  setOs(mock.currentOs());
   const scenario = new URLSearchParams(location.search).get("scenario");
   if (scenario) mock.scenario(scenario);
   if (location.hash.length > 1) navigate(location.hash.slice(1));
@@ -32,6 +35,10 @@ if (mode === "missing") {
   target.replaceChildren(p);
 }
 
-const app = mode === "missing" ? undefined : mount(App, { target });
+// The screens read the OS synchronously: the mock knows it already, the shell is asked once before
+// the first screen is drawn.
+let app: ReturnType<typeof mount> | undefined;
+if (mode === "mock") app = mount(App, { target });
+if (mode === "tauri") void loadPlatform().then(() => (app = mount(App, { target })));
 
-export default app;
+export { app as default };

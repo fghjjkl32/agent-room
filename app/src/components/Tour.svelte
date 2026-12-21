@@ -7,7 +7,7 @@
   import ConnectCard from "./ConnectCard.svelte";
   import { ipc } from "../lib/ipc";
   import { navigate, type Route } from "../lib/router";
-  import { cardOrigin, isFirst, isLast, label, next, paddedWithin, prev, progress, STEPS, type Progress, type Rect, type StepScreen } from "../lib/onboarding";
+  import { cardOrigin, isFirst, isLast, label, next, paddedWithin, prev, progress, stepsFor, type Progress, type Rect, type StepScreen } from "../lib/onboarding";
   import { trapTab } from "../lib/focusTrap";
 
   let { step = 0, onclose }: { step?: number; onclose: () => void } = $props();
@@ -20,6 +20,7 @@
   const SCROLL_TOP = 24;
 
   // svelte-ignore state_referenced_locally
+  const STEPS = stepsFor();
   let p: Progress = $state(progress(STEPS.length, step)!);
   const current = $derived(STEPS[p.index]);
 
