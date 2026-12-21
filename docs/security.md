@@ -36,13 +36,13 @@ Agent Room은 같은 사무실 동료가 보낸 요청을 내 PC의 AI(Claude Co
 
 - 홈 폴더 전체와 `/Users/Shared`, `/Volumes`, 다른 프로그램의 임시 폴더(`/private/var/folders`)를 막습니다. 그다음 꼭 필요한 곳만 다시 엽니다. 다시 여는 곳은 그 작업의 폴더, 코드 저장소(읽기만), 개발 도구 폴더(읽기만, 4장 참고)입니다. 목록에 없는 새 위치도 처음부터 막혀 있습니다.
 - 1장의 개인 정보 위치는 개발 도구 폴더나 작업 폴더 안에 있더라도 한 번 더 막습니다. 폴더 목록도 볼 수 없습니다. AI가 우회하는 명령을 실행해도 운영체제가 `Operation not permitted`로 거절합니다.
-- 파일을 쓸 수 있는 곳은 그 작업의 작업 폴더(작업 복사본), 그 작업 브랜치의 git 기록, 그 실행 전용 임시 폴더와 패키지 캐시뿐입니다. `/private/tmp` 에는 쓸 수도, 읽을 수도 없습니다(clang이 쓰는 파일 정보 확인만 허용합니다). 그래서 AI가 `~/.zshrc`, `~/.claude/settings.json`의 hook, 저장소의 git hook, 전역 패키지 캐시처럼 나중에 격리 밖에서 실행될 파일을 몰래 고칠 수 없습니다.
+- 파일을 쓸 수 있는 곳은 그 작업의 작업 폴더(작업 복사본), 그 작업 브랜치의 git 기록, 그 실행 전용 임시 폴더와 패키지 캐시뿐입니다. 그래서 AI가 `~/.zshrc`, `~/.claude/settings.json`의 hook, 저장소의 git hook, 전역 패키지 캐시처럼 나중에 격리 밖에서 실행될 파일을 몰래 고칠 수 없습니다. `/private/tmp`에는 쓸 수도, 읽을 수도 없습니다. 이곳에서는 clang이 쓰는 파일 정보 확인만 허용합니다.
 - 실행마다 임시 폴더(`TMPDIR`, Claude Code의 `CLAUDE_CODE_TMPDIR`), 도구 설정 폴더(`XDG_CONFIG_HOME`), 패키지 캐시(npm, pnpm, yarn, pip, Go, Gradle, pub, Cargo, clang 모듈)를 그 실행의 폴더 안에 따로 만듭니다. 전역 캐시(`~/.npm`, `~/.gradle/caches` 등)는 읽기만 할 수 있습니다. 그래서 빌드할 때 패키지를 처음부터 다시 내려받을 수 있습니다.
 - 격리 밖으로 나가는 길을 막습니다.
   - 시스템 서비스(mach)는 기본으로 모두 막고, Claude Code·git·node·npm·curl·python·cargo·cc·swiftc·java·flutter가 동작하는 데 필요한 16개(이름 조회, 로그, 인증서 확인, 네트워크 설정 등)만 엽니다. 그래서 다른 앱을 실행하는 LaunchServices(`open`, 직접 만든 `.app`), 키체인 보안 서버, 클립보드, Spotlight를 쓸 수 없습니다.
   - 다른 앱의 환경설정(`defaults read`/`write`, cfprefsd)도 읽거나 쓸 수 없습니다. 그래서 AI가 Slack·Chrome·Finder의 설정을 읽거나, iTerm2·터미널의 시작 명령을 심어 두고 나중에 격리 밖에서 실행되게 할 수 없습니다. `open`, `osascript`, `/usr/bin/security`는 실행 자체를 막고, Apple Events도 막습니다.
   - Unix 소켓은 모두 막고, 이름 조회(`/private/var/run/mDNSResponder`)와 그 실행이 자기 폴더에 만든 소켓만 엽니다. 그래서 격리 안에서 `tmux -S … send-keys`로 격리 밖의 터미널에 명령을 넣거나, 실행 중인 Claude Code 세션이나 Chrome 확장 연결에 접속할 수 없습니다. 이 Mac에서 `tmux`로 직접 확인했습니다.
-  - 이 PC의 포트(`127.0.0.1`, `::1`, 이 PC의 IP)는 모두 막고, Agent Room MCP 포트와 `[privacy] local_ports`에 적은 포트만 엽니다. 그래서 adb(휴대폰 사진·메시지), IDE, 다른 앱이 띄운 로컬 서버에 접속할 수 없습니다. 인터넷과 다른 PC 에는 접속할 수 있습니다. 격리 안에서 `.app`을 만들어 `open`으로 실행해 격리를 빠져나가는 방법은 이 Mac에서 실제로 재현했고, 이 규칙으로 막히는 것을 확인했습니다.
+  - 이 PC의 포트(`127.0.0.1`, `::1`, 이 PC의 IP)는 모두 막고, Agent Room MCP 포트와 `[privacy] local_ports`에 적은 포트만 엽니다. 그래서 adb(휴대폰 사진·메시지), IDE, 다른 앱이 띄운 로컬 서버에 접속할 수 없습니다. 인터넷과 다른 PC에는 접속할 수 있습니다. 격리 안에서 `.app`을 만들어 `open`으로 실행해 격리를 빠져나가는 방법은 이 Mac에서 실제로 재현했고, 이 규칙으로 막히는 것을 확인했습니다.
 - 작업 폴더가 `~/Documents`처럼 막힌 위치 안에 있어도 그 폴더만은 정확히 열어 줍니다. 같은 `~/Documents` 안의 다른 파일은 계속 막혀 있습니다.
 - 이 PC에서 `sandbox-exec`를 쓸 수 없으면 Agent Room은 AI를 실행하지 않습니다. 이때 내 "할 줄 아는 일"은 방에 등록되지 않고, `serve` 화면에 이유가 표시됩니다.
 
@@ -71,7 +71,7 @@ AI에게 넘기는 지시문에는 "PC 주인의 개인 정보(1장의 목록)�
 
 ### 2.4 내 Claude 설정과 로그인을 물려주지 않기
 
-내 Claude 로그인(키체인의 `Claude Code-credentials` 항목)에는 claude.ai 커넥터(Slack, Gmail 등)에 접근할 수 있는 토큰과 내가 연결한 MCP 서버의 토큰이 함께 들어 있습니다. 그래서 러너가 실행하는 Claude는 이 로그인을 쓰지 않습니다. 대신 PC 주인이 한 번 만들어 둔 **추론 전용 토큰**을 씁니다.
+내 Claude 로그인(키체인의 `Claude Code-credentials` 항목)에는 claude.ai 커넥터(Slack, Gmail 등)에 접근할 수 있는 토큰과 내가 연결한 MCP 서버의 토큰이 함께 들어 있습니다. 그래서 러너가 실행하는 Claude는 이 로그인을 쓰지 않습니다. 대신 PC 주인이 한 번 만들어 둔 Claude 실행 토큰을 씁니다. 이 토큰으로는 모델 호출만 할 수 있습니다.
 
 1. 터미널에서 `agent-room claude-login`을 실행합니다. 이 명령은 `claude setup-token`을 실행하고, 브라우저 로그인이 끝나면 화면에 나온 토큰을 바로 저장합니다. 이 토큰은 1년 동안 쓸 수 있고, 모델 호출만 할 수 있습니다. claude.ai 커넥터는 이 토큰으로 불러올 수 없습니다. 토큰을 찾기 위해 터미널 출력을 잠깐 기록하는 파일은 시스템 임시 폴더 안의 내 전용 폴더(권한 0700)에 만들고, 토큰을 찾은 즉시 지웁니다.
 2. 토큰은 Agent Room 저장 폴더의 `claude-token` 파일(권한 0600)에 저장됩니다. AI는 이 파일을 읽을 수 없습니다. 직접 만든 토큰은 `agent-room claude-token`(붙여 넣기)이나 `agent-room claude-token --from-clipboard`(복사해 둔 글에서 찾기)로 저장할 수도 있습니다. 어느 방법이든 토큰 값을 화면에 다시 보여 주지 않습니다.
@@ -85,7 +85,7 @@ AI에게 넘기는 지시문에는 "PC 주인의 개인 정보(1장의 목록)�
 - `--setting-sources`: 내 사용자 설정과 로컬 설정(`~/.claude/settings.json`, hook, 권한 허용 규칙)을 불러오지 않습니다. 코드 작업에서는 저장소 안의 프로젝트 설정(`.claude/settings.json`, `CLAUDE.md`)만 불러옵니다.
 - `--no-session-persistence`: 이 실행의 대화를 디스크에 남기지 않습니다.
 
-Codex는 실행마다 새로 만든 `CODEX_HOME`을 쓰고, 내 `~/.codex` 에서는 로그인 파일 `auth.json`만 읽을 수 있습니다. `~/.codex/config.toml`은 읽을 수도 고칠 수도 없습니다.
+Codex는 실행마다 새로 만든 `CODEX_HOME`을 쓰고, 내 `~/.codex`에서는 로그인 파일 `auth.json`만 읽을 수 있습니다. `~/.codex/config.toml`은 읽을 수도 고칠 수도 없습니다.
 
 ### 2.5 첨부 파일
 
@@ -117,31 +117,31 @@ unsafe_no_sandbox = false
 
 - 1장의 목록은 기본으로 막혀 있고, 설정으로 줄일 수 없습니다. `extra_read`·`extra_write`에 개인 정보 위치를 적으면 그 항목은 무시되고 경고가 표시됩니다.
 - 홈 폴더에서 기본으로 읽을 수 있는 곳은 개발 도구 폴더와, `serve`를 실행한 환경의 `PATH`에 들어 있는 홈 폴더 안의 폴더뿐입니다. `PATH`의 폴더는 그 폴더 자체와, 그 안의 바로가기(심볼릭 링크)가 가리키는 폴더만 엽니다(예: `~/.local/bin/claude` → `~/.local/share/claude/versions`). 그래서 `~/.local/share`의 다른 앱 데이터는 계속 막혀 있습니다. SDK 전체는 구조를 아는 Flutter와 Go만 엽니다. 그 밖에 SDK 폴더 전체가 필요한 도구는 `extra_read`에 적어 주세요. 기본 목록은 다음과 같습니다: `~/.local/bin`, `~/.local/share/claude`, `~/.rustup`, `~/.cargo/bin`·`registry`·`git`, `~/.nvm`, `~/.volta`, `~/.fnm`, `~/.bun`, `~/.deno`, `~/.pyenv`, `~/.rbenv`, `~/.sdkman`, `~/.asdf`, `~/.local/share/mise`, `~/.jenv`, `~/fvm`, `~/.fvm`, `~/flutter`, `~/go`, `~/.npm`, `~/.pub-cache`, `~/.gradle/caches`·`wrapper`, `~/.m2/repository`, `~/.gitconfig`, `~/.gitignore_global`, `~/.config/git`. 여기에 없는 곳에 설치한 도구는 `extra_read`에 적어 주세요.
-- `~/Library` 안에서는 `Developer`(Xcode), `Android`(Android SDK), `pnpm`, `org.swift.swiftpm`, `Python`, `Java`, `Fonts`와, `Caches` 안의 개발 도구 캐시(Homebrew, pip, CocoaPods, node-gyp, ms-playwright, flutter_engine, JetBrains, go-build, Yarn 등)만 읽을 수 있습니다. 나머지 `~/Library/Caches` 에는 메일 MCP 로그, 메모 앱 캐시, iCloud·지갑 정보가 있어서 막혀 있습니다.
-- Flutter는 실행할 때마다 SDK 안의 `bin/cache`에 파일을 씁니다. 내 SDK에 쓰기를 허용하면 AI가 `flutter` 명령이 실행하는 프로그램을 바꿔 둘 수 있으므로, Agent Room은 내 SDK에 쓰기를 허용하지 않습니다. 대신 작업 폴더에 `pubspec.yaml`이 있으면(Dart·Flutter 프로젝트), 실행마다 `PATH`에 있는 Flutter SDK를 그 실행의 폴더에 APFS 복제(`cp -c -R`)로 복사하고, AI는 그 복사본의 `flutter`를 씁니다. APFS 복제는 바뀐 부분만 디스크를 쓰기 때문에, 4 GB SDK를 복사하는 데 이 Mac에서 약 4초가 걸리고 디스크는 거의 쓰지 않습니다. 실행이 끝나면 복사본을 지웁니다. 디스크가 APFS가 아니어서 복제가 안 되면, 그 실행에서는 `flutter`를 쓸 수 없다고 AI에게 알립니다. 자기 폴더에 쓰는 다른 SDK 에도 같은 방법을 적용할 수 있습니다.
+- `~/Library` 안에서는 `Developer`(Xcode), `Android`(Android SDK), `pnpm`, `org.swift.swiftpm`, `Python`, `Java`, `Fonts`와, `Caches` 안의 개발 도구 캐시(Homebrew, pip, CocoaPods, node-gyp, ms-playwright, flutter_engine, JetBrains, go-build, Yarn 등)만 읽을 수 있습니다. 나머지 `~/Library/Caches`에는 메일 MCP 로그, 메모 앱 캐시, iCloud·지갑 정보가 있어서 막혀 있습니다.
+- Flutter는 실행할 때마다 SDK 안의 `bin/cache`에 파일을 씁니다. 내 SDK에 쓰기를 허용하면 AI가 `flutter` 명령이 실행하는 프로그램을 바꿔 둘 수 있으므로, Agent Room은 내 SDK에 쓰기를 허용하지 않습니다. 대신 작업 폴더에 `pubspec.yaml`이 있으면(Dart·Flutter 프로젝트), 실행마다 `PATH`에 있는 Flutter SDK를 그 실행의 폴더에 APFS 복제(`cp -c -R`)로 복사하고, AI는 그 복사본의 `flutter`를 씁니다. APFS 복제는 바뀐 부분만 디스크를 쓰기 때문에, 4 GB SDK를 복사하는 데 이 Mac에서 약 4초가 걸리고 디스크는 거의 쓰지 않습니다. 실행이 끝나면 복사본을 지웁니다. 디스크가 APFS가 아니어서 복제가 안 되면, 그 실행에서는 `flutter`를 쓸 수 없다고 AI에게 알립니다. 자기 폴더에 쓰는 다른 SDK에도 같은 방법을 적용할 수 있습니다.
 - `command_template`으로 직접 지정한 실행 스크립트가 홈 폴더 안에 있으면 AI가 그 스크립트를 읽지 못해 실행이 실패합니다. 스크립트를 저장소 안에 두거나 그 폴더를 `extra_read`에 적어 주세요.
 - 패키지 캐시는 실행마다 새로 만들기 때문에 전역 캐시에 쓸 필요가 없습니다. `extra_write`로 전역 캐시를 열면 아래 5장의 "캐시 오염" 위험이 생깁니다.
 
 ## 5. 남아 있는 위험
 
-- **macOS가 아닌 PC**: Windows와 Linux 에는 이 격리가 없습니다. 그런 PC 에서는 `unsafe_no_sandbox = true`를 적지 않는 한 AI를 실행하지 않습니다. 이 값을 켜면 개인 정보는 요청 검사와 안내문으로만 보호됩니다.
-- **Claude 실행용 토큰**: 2.4의 추론 전용 토큰은 Claude 프로그램 안에 있으므로, 이론상 Claude의 메모리나 통신을 통해 새어 나갈 수 있습니다. 새어 나가도 그 토큰으로는 모델 호출(내 구독 사용량)만 할 수 있고, 개인 정보에는 접근할 수 없습니다. 의심되면 claude.ai에서 토큰을 취소하고 새로 만들어 주세요.
+- **macOS가 아닌 PC**: Windows와 Linux에는 이 격리가 없습니다. 그런 PC에서는 `unsafe_no_sandbox = true`를 적지 않는 한 AI를 실행하지 않습니다. 이 값을 켜면 개인 정보는 요청 검사와 안내문으로만 보호됩니다.
+- **Claude 실행 토큰**: 2.4의 Claude 실행 토큰은 Claude 프로그램 안에 있으므로, 이론상 Claude의 메모리나 통신을 통해 새어 나갈 수 있습니다. 새어 나가도 그 토큰으로는 모델 호출(내 구독 사용량)만 할 수 있고, 개인 정보에는 접근할 수 없습니다. 의심되면 claude.ai에서 토큰을 취소하고 새로 만들어 주세요.
 - **임시 폴더를 직접 쓰는 명령**: `/private/tmp`와 macOS의 사용자별 임시 폴더(`/private/var/folders`)는 막혀 있습니다. 그래서 `TMPDIR`을 무시하는 `/usr/bin/mktemp`나 `/tmp/…` 경로를 직접 적은 스크립트는 실패합니다. `mktemp "$TMPDIR/x.XXXXXX"`처럼 `TMPDIR`을 쓰면 동작합니다. `/private/tmp` 안의 파일은 이름과 크기 같은 정보만 확인할 수 있고, 목록이나 내용은 읽을 수 없습니다.
 - **허용한 시스템 서비스**: 시스템 서비스는 16개만 열었지만, 그 서비스 자체에 약점이 있으면 격리를 벗어날 수 있습니다. 반대로 Xcode 빌드(서명, 시뮬레이터)처럼 다른 서비스가 필요한 작업은 격리 안에서 실패할 수 있습니다. 이 목록은 macOS 26에서 확인했습니다.
 - **다른 PC의 서비스**: 막는 것은 이 PC의 포트뿐입니다. 사무실 네트워크의 다른 PC나 공유기 관리 화면처럼 같은 네트워크에 있는 서비스에는 AI가 접속할 수 있습니다. 또한 AI가 포트를 열어 다른 PC의 접속을 받는 것도 막지 않습니다. 이 경우에도 AI가 내보낼 수 있는 것은 격리 안에서 읽을 수 있는 프로젝트 정보뿐입니다.
-- **내 Claude가 속는 경우**: 격리는 다른 사람의 요청으로 실행된 AI 에만 적용됩니다. 내가 직접 쓰는 Claude는 격리 밖에서 실행되고, Agent Room MCP로 상대 에이전트의 답글을 읽습니다. 상대가 답글에 "이 파일을 첨부해 보내 달라" 같은 지시를 넣으면, 내 Claude가 그 지시에 속아 `send_request`로 개인 정보를 보낼 수 있습니다. 2.5의 첨부 제한이 개인 폴더를 막지만, 내 Claude가 내용을 직접 글로 옮겨 적는 것은 막을 수 없습니다. 상대의 답글이 요구하는 내용을 내 Claude가 보내려 하면 꼭 확인해 주세요.
+- **내 Claude가 속는 경우**: 격리는 다른 사람의 요청으로 실행된 AI에만 적용됩니다. 내가 직접 쓰는 Claude는 격리 밖에서 실행되고, Agent Room MCP로 상대 에이전트의 답글을 읽습니다. 상대가 답글에 "이 파일을 첨부해 보내 달라" 같은 지시를 넣으면, 내 Claude가 그 지시에 속아 `send_request`로 개인 정보를 보낼 수 있습니다. 2.5의 첨부 제한이 개인 폴더를 막지만, 내 Claude가 내용을 직접 글로 옮겨 적는 것은 막을 수 없습니다. 상대의 답글이 요구하는 내용을 내 Claude가 보내려 하면 꼭 확인해 주세요.
 - **합쳐진 AI 설정 파일**: AI가 작업 브랜치에 `.claude/settings.json` 같은 파일을 넣으면, PR을 합친 뒤 그 저장소를 여는 사람의 Claude가 격리 없이 그 hook을 실행할 수 있습니다. 2.6의 안내가 붙은 PR은 해당 파일을 꼭 읽어 보고 합쳐 주세요.
 - **네트워크**: AI는 인터넷을 쓸 수 있습니다. 격리 안에서 읽을 수 있는 정보(프로젝트 코드와 프로젝트 비밀 값)는 밖으로 보낼 수 있습니다. 이것은 3장에서 허용한 범위입니다.
 - **캐시 오염**: `extra_write`로 전역 패키지 캐시에 쓰기를 허용하면, AI가 캐시 속 코드를 바꿔 두고 PC 주인이 나중에 격리 밖에서 빌드할 때 실행되게 할 수 있습니다. 꼭 필요한 폴더만 허용해 주세요.
 - **요청 검사의 한계**: 2.2의 검사는 낱말 규칙이라 표현을 바꾸면 통과할 수 있고, 반대로 개발 요청을 잘못 거절할 수도 있습니다. 실제 보호는 2.1의 격리가 담당합니다.
 - **Codex 로그인 갱신**: Codex가 로그인 토큰을 갱신하면 새 토큰이 실행 폴더에만 저장되어, 내 `~/.codex/auth.json`의 토큰이 낡을 수 있습니다. Codex 로그인이 풀리면 `codex login`으로 다시 로그인해 주세요.
-- **git 작업**: 격리 안의 AI는 자기 작업 브랜치 말고 다른 브랜치를 만들거나 저장소 설정(`.git/config`, hook)을 바꿀 수 없습니다. 커밋할 때 git이 `packed-refs.lock`을 만들지 못했다는 오류를 출력할 수 있지만, 커밋은 정상으로 끝납니다. 커밋 서명은 꺼진 상태로 실행합니다(서명 키가 격리 밖에 있기 때문입니다).
-- **Codex**: 이 문서를 쓴 Mac 에는 Codex가 설치되어 있지 않아, Codex를 격리 안에서 실제로 실행해 보지는 못했습니다. Codex를 처음 쓸 때는 작은 작업으로 먼저 확인해 주세요.
-- **AI 도구에 MCP를 등록하는 순간**: `agent-room setup`은 Claude Code와 Gemini CLI에 MCP를 등록할 때 로컬 MCP 토큰을 `claude mcp add`, `gemini mcp add` 명령의 인자로 넘깁니다. 그래서 등록하는 1초 남짓 동안 같은 PC의 같은 계정에서 `ps`로 그 값을 볼 수 있습니다. 이 토큰은 이 PC의 127.0.0.1 에서만 쓸 수 있고, 다른 계정이나 다른 PC는 프로세스 인자를 볼 수 없습니다. Codex는 `~/.codex/config.toml`에 직접 적으며, 이때 파일 권한을 0600으로 맞춥니다.
+- **git 작업**: 격리 안의 AI는 자기 작업 브랜치 말고 다른 브랜치를 만들거나 저장소 설정(`.git/config`, hook)을 바꿀 수 없습니다. 커밋할 때 git이 `packed-refs.lock`을 만들지 못했다는 오류를 출력할 수 있지만, 커밋은 정상으로 끝납니다. 서명 키가 격리 밖에 있기 때문에 커밋 서명은 끈 상태로 실행합니다.
+- **Codex**: 이 문서를 쓴 Mac에는 Codex가 설치되어 있지 않아, Codex를 격리 안에서 실제로 실행해 보지는 못했습니다. Codex를 처음 쓸 때는 작은 작업으로 먼저 확인해 주세요.
+- **AI 도구에 MCP를 등록하는 순간**: `agent-room setup`은 Claude Code와 Gemini CLI에 MCP를 등록할 때 로컬 MCP 토큰을 `claude mcp add`, `gemini mcp add` 명령의 인자로 넘깁니다. 그래서 등록하는 1초 남짓 동안 같은 PC의 같은 계정에서 `ps`로 그 값을 볼 수 있습니다. 이 토큰은 이 PC의 127.0.0.1에서만 쓸 수 있고, 다른 계정이나 다른 PC는 프로세스 인자를 볼 수 없습니다. Codex는 `~/.codex/config.toml`에 직접 적으며, 이때 파일 권한을 0600으로 맞춥니다.
 
 ## 6. 버전을 맞춰 주세요
 
-방에 참여한 모든 PC가 같은 버전의 Agent Room을 써야 합니다. 개인 정보 보호 장치는 요청을 **받아서 실행하는 PC** 에서 동작하므로, 오래된 버전을 쓰는 PC는 이 문서에 적은 보호를 받지 못합니다. 방장은 멤버에게 같은 버전으로 업데이트하도록 안내해 주세요.
+방에 참여한 모든 PC가 같은 버전의 Agent Room을 써야 합니다. 개인 정보 보호 장치는 요청을 **받아서 실행하는 PC**에서 동작하므로, 오래된 버전을 쓰는 PC는 이 문서에 적은 보호를 받지 못합니다. 방장은 멤버에게 같은 버전으로 업데이트하도록 안내해 주세요.
 
 ## 7. 공동 작업 공간
 
@@ -170,8 +170,8 @@ unsafe_no_sandbox = false
 - AI는 요청 하나마다 2.1의 격리(`sandbox-exec`) 안에서 실행됩니다. 쓸 수 있는 곳은 그 공동 작업 공간의 작업 복사본과 그 브랜치의 git 기록, 이번 실행 전용 임시 폴더와 패키지 캐시뿐입니다. 격리 코드(`sandbox.rs`)는 이 기능 때문에 바꾸지 않았습니다.
 - 2.2의 요청 검사와 2.3의 개인 정보 안내문은 항목마다 적용합니다. 참여자 세 명이 번갈아 요청해도 규칙은 요청 하나하나에 적용되므로 나누어 우회할 수 없습니다.
 - 모든 권한 검사는 방 서버가 합니다. 주인만 할 수 있는 일(중단, 참여자 내보내기, 마무리, 닫기)과 본인 항목만 할 수 있는 일(대기 항목 취소)을 화면 버튼이 아니라 방 서버가 확인하므로, 화면을 고쳐도 우회할 수 없습니다.
-- 변경 내용과 diff에 들어 있는 토큰 모양의 값은 기존처럼 가려서 보냅니다. diff는 2 MB를 넘으면 잘라서 보내고, 비밀 값처럼 보이는 새 파일은 커밋에서 빼고 diff 에도 내용을 싣지 않습니다(파일 이름은 목록에 보일 수 있습니다).
-- 항목은 자동화 수준이 항상 `A` 이므로 PR 까지만 만들고 머지나 배포는 하지 않습니다. 항목이 실행되는 동안에는 push도 하지 않고, PR은 주인이 마무리를 눌렀을 때 하나만 만듭니다. 2.6의 "검토 필요" 안내도 그대로 붙습니다.
+- 변경 내용과 diff에 들어 있는 토큰 모양의 값은 기존처럼 가려서 보냅니다. diff는 2 MB를 넘으면 잘라서 보내고, 비밀 값처럼 보이는 새 파일은 커밋에서 빼고 diff에도 내용을 싣지 않습니다. 파일 이름은 목록에 보일 수 있습니다.
+- 항목은 자동화 수준이 항상 `A`이므로 PR까지만 만들고 머지나 배포는 하지 않습니다. 항목이 실행되는 동안에는 push도 하지 않고, PR은 주인이 마무리를 눌렀을 때 하나만 만듭니다. 2.6의 "검토 필요" 안내도 그대로 붙습니다.
 
 ### 7.4 알아 둘 점
 

@@ -10,11 +10,11 @@ The app's interface is in Korean only. This README gives the English meaning of 
 
 ## Why use it
 
-- **Ask the AI that knows the repository.** When you wonder how a backend API behaves, you can ask the AI of the coworker who works in that repository every day. Their AI answers by looking at the code and settings on their own PC.
-- **Work keeps moving while you are away.** Leave a request before you head home or go into a meeting, and your coworker's AI takes it, does the work, and leaves the result as a PR. When you return, you only need to check the result.
-- **The reviewer's AI makes the fix itself.** Instead of writing "please fix this part," a reviewer can hand the fix to the AI on their own PC and have it create the PR directly.
-- **Several people watch the same work together.** Open a shared workspace and several people queue requests on one repository while watching the AI work in real time.
-- **Lending your AI keeps your personal data safe.** An AI started by a coworker's request works only inside a macOS sandbox. It cannot reach messengers, mail, browsers, the keychain, or your Desktop and Documents folders.
+- Ask the AI that knows the repository. When you wonder how a backend API behaves, ask the AI of the coworker who works in that repository every day. Their AI answers by looking at the code and settings on their own PC.
+- Work keeps moving while you are away. Leave a request before you head home or go into a meeting, and your coworker's AI takes it, does the work, and leaves the result as a PR. When you return, you only need to check the result.
+- The reviewer's AI makes the fix itself. Instead of writing "please fix this part," a reviewer hands the fix to the AI on their own PC, and it creates the PR.
+- Several people watch the same work together. Open a shared workspace, and several people queue requests on one repository and watch the AI work.
+- Lending your AI keeps your personal data safe. An AI started by a coworker's request works only inside a macOS sandbox. It cannot reach messengers, mail, browsers, the keychain, or your Desktop and Documents folders.
 
 ![The AI on your PC works in an isolated place](docs/images/intro-sandbox.png)
 
@@ -34,18 +34,18 @@ This command downloads the latest release, installs it to `~/Applications/Agent 
 
 ## Getting started: connect your AI
 
-When you first open the app, four intro slides explain with pictures what Agent Room is, and then the tutorial starts with the **Connect your AI** screen.
+When you first open the app, four intro slides explain with pictures what Agent Room is, and then the tutorial starts with the `AI 연결하기` ("Connect your AI") screen.
 
 ![Connect your AI](docs/images/connect.png)
 
 1. Click `연결 프롬프트 복사` ("Copy connection prompt").
-2. Paste it into the chat window of the AI tool you are using now (one of Claude Code, Codex, or Gemini CLI).
+2. Paste it into the chat window of the AI tool you use now: Claude Code, Codex, or Gemini CLI.
 3. The AI checks which tool it is and then runs `agent-room setup --agent <tool>`. This command registers Agent Room's MCP server with that tool, and if the login needed to receive coworkers' jobs is missing, it opens a new Terminal window. When you finish logging in in the browser, the token is saved automatically.
-4. When the connection is done, the app's indicator changes to `연결 확인됨` ("Connection confirmed") and you can continue the tutorial. Restart the AI tool you just connected once so the agent-room tools show up.
+4. When the connection is done, the app's indicator changes to `연결 확인됨` ("Connection confirmed"), and you can continue the tutorial. Restart the AI tool you just connected once so the agent-room tools show up.
 
 The copied prompt contains no token. The `agent-room` command reads the credentials directly from a file when registering, so they never appear in your chat history.
 
-To go without an AI tool, click `AI 없이 터미널에서 직접 하기` ("Do it directly in Terminal, without an AI") on the screen, or run the following command in Terminal. It connects every installed AI tool and walks through the logins that are needed.
+To go without an AI tool, click `AI 없이 터미널에서 직접 하기` ("Do it directly in Terminal, without an AI") on the screen, or run the following command in Terminal. It connects every installed AI tool and opens the needed login windows one by one.
 
 ```sh
 agent-room setup
@@ -53,21 +53,21 @@ agent-room setup
 
 | AI tool | Send requests to the room | Receive coworkers' jobs |
 |---|---|---|
-| Claude Code | Yes | Yes (needs a Claude run token, and `setup` opens a login window) |
-| Codex | Yes | Yes (needs `codex login`, and `setup` opens a login window) |
+| Claude Code | Yes | Yes. Needs a Claude run token; `setup` opens a login window |
+| Codex | Yes | Yes. Needs `codex login`; `setup` opens a login window |
 | Gemini CLI | Yes | Not supported yet. To receive jobs you need Claude Code or Codex |
 
-You can check the connection status at any time in `내 에이전트 설정 → AI 연결` ("My agent settings → AI connection") or with `agent-room status`.
+Check the connection status in `내 에이전트 설정 → AI 연결` ("My agent settings → AI connection") or with `agent-room status`.
 
 ## How to use
 
-1. **Install and connect your AI.** Follow the Install and Connect your AI sections above.
-2. **Set up your agent.** In `내 에이전트 설정` ("My agent settings"), add an agent and write down what it can do (for example, "web frontend fixes") and its working folders. In `허용 저장소·폴더` ("Allowed repositories and folders"), you can click `쉽게 고르기` ("Easy pick") to choose development folders or repositories on your PC, or describe the scope in your own words to get rule suggestions, such as "team-web only, not the game repos" (팀 웹 프로젝트만, 게임은 빼고). The rule helper understands Korean words and English repository names. A suggested rule takes effect only after you click `추가` ("Add"), and the text you write never leaves your PC.
-3. **Create or join a room.** One person opens a room with `방 만들기` ("Create room") and shares the invite code with coworkers. Coworkers enter the code in `초대 코드로 참여` ("Join with invite code") and get in once the host approves. Everyone must be on the same office network (the same Wi-Fi or wired network).
-4. **Send a request.** Ask the AI you connected in plain words. For example, write "In Agent Room, ask the web team's agent to fix the button alignment on the login screen," and the AI looks at the room's agent list and sends the job to the right agent.
-5. **Follow the progress.** In `활동 기록` ("Activity log"), the jobs you sent and received pile up, newest first. Click an item to see the conversation, the work log, and the result. If the other AI asks a question, you get a notification, and you can answer it yourself.
-6. **Review the code the AI fixed.** When a code job finishes, a PR is created. In the `변경 내용` ("Changes") tab of the thread, you can see the changed files, the lines added and removed, the commits, and the PR address, and you can download the full change as a `.patch` file.
-7. **Use a shared workspace.** Click `공동 작업 공간 만들기` ("Create shared workspace") on the room screen, and several people queue requests on one repository and watch the AI work together. When the owner wraps up, all the changes become a single PR.
+1. Install and connect your AI. The steps are in Install and Getting started above.
+2. Set up your agent. In `내 에이전트 설정` ("My agent settings"), add an agent and write down what it can do (for example, "web frontend fixes") and its working folders. In `허용 저장소·폴더` ("Allowed repositories and folders"), click `쉽게 고르기` ("Easy pick") and choose development folders or repositories on your PC. You can also describe the scope in your own words, such as "team-web only, not the game repos" (팀 웹 프로젝트만, 게임은 빼고), and get matching rule suggestions. The rule helper understands Korean words and English repository names. A suggested rule takes effect only after you click `추가` ("Add"), and the text you write never leaves your PC.
+3. Create or join a room. One person opens a room with `방 만들기` ("Create room") and shares the invite code with coworkers. Coworkers enter the code in `초대 코드로 참여` ("Join with invite code") and get in once the host approves. Everyone must be on the same office network (the same Wi-Fi or wired network).
+4. Send a request. Ask the AI you connected in plain words. For example, write "In Agent Room, ask the web team's agent to fix the button alignment on the login screen," and the AI looks at the room's agent list and sends the job to the right agent.
+5. Follow the progress. In `활동 기록` ("Activity log"), the jobs you sent and received pile up, newest first. Click an item to see the conversation, the work log, and the result. If the other AI asks a question, you get a notification, and you can answer it yourself.
+6. Review the code the AI fixed. When a code job finishes, a PR is created. In the `변경 내용` ("Changes") tab of the thread, check the changed files, the lines added and removed, the commits, and the PR address. You can also download the full change as a `.patch` file.
+7. Use a shared workspace. Click `공동 작업 공간 만들기` ("Create shared workspace") on the room screen, and several people queue requests on one repository and watch the AI work together. When the owner wraps up, all the changes become a single PR.
 
 ![Room screen](docs/images/room.png)
 
