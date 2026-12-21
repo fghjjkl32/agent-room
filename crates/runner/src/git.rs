@@ -93,8 +93,8 @@ async fn run_git(at: &At<'_>, args: &[&str], limit: Duration) -> Result<String> 
     }
     let out = tokio::time::timeout(limit, cmd.output())
         .await
-        .map_err(|_| anyhow!("git {} 가 {}초 안에 끝나지 않았습니다", args.first().copied().unwrap_or(""), limit.as_secs()))?
-        .context("git 을 실행하지 못했습니다")?;
+        .map_err(|_| anyhow!("git {}가 {}초 안에 끝나지 않았습니다", args.first().copied().unwrap_or(""), limit.as_secs()))?
+        .context("git을 실행하지 못했습니다")?;
     if !out.status.success() {
         // Remote URLs in git's messages may carry `user:token@`.
         bail!("{}", crate::worklog::redact(String::from_utf8_lossy(&out.stderr).trim()));
@@ -196,7 +196,7 @@ async fn origin_push_url(at: &At<'_>) -> Result<String> {
 }
 
 async fn origin_url_of(at: &At<'_>) -> Result<String> {
-    run_git(at, &["config", "--get", "remote.origin.url"], Duration::from_secs(10)).await.map_err(|_| anyhow!("이 저장소에는 origin 이 없습니다"))
+    run_git(at, &["config", "--get", "remote.origin.url"], Duration::from_secs(10)).await.map_err(|_| anyhow!("이 저장소에는 origin이 없습니다"))
 }
 
 /// Pushes `<branch>` from the worktree to origin's URL. Hooks never run: the AI could have

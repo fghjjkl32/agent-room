@@ -152,7 +152,7 @@ fn read_user_path() -> Option<String> {
 /// expandable string (REG_EXPAND_SZ), then tells running programs the environment changed. New
 /// terminals then find `agent-room`.
 fn add_to_user_path(dir: &Path) -> Result<(), AppError> {
-    let fail = || AppError::msg(format!("{} 를 사용자 PATH 에 넣지 못했습니다.", dir.display()));
+    let fail = || AppError::msg(format!("{}를 사용자 PATH에 넣지 못했습니다.", dir.display()));
     let current = read_user_path().ok_or_else(fail)?;
     let Some(new) = path_list_with(&current, dir) else { return Ok(()) };
     // The value goes in through the environment, never inside the script text.

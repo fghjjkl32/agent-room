@@ -399,8 +399,8 @@ async fn missing_credentials_fails_task_with_korean_message() {
     let none: Arc<dyn CredsSource> = Arc::new(StaticCreds { github: None, bitbucket: None });
     let (task, report) = e.run(none, "COMMIT something").await;
     assert_eq!(task.state, TaskState::Failed);
-    assert_eq!(task.result.as_deref(), Some("PR 을 만들 Git 계정이 설정되어 있지 않습니다."));
-    assert_eq!(MISSING_CREDS_MESSAGE, "PR 을 만들 Git 계정이 설정되어 있지 않습니다.");
+    assert_eq!(task.result.as_deref(), Some("PR을 만들 Git 계정이 설정되어 있지 않습니다."));
+    assert_eq!(MISSING_CREDS_MESSAGE, "PR을 만들 Git 계정이 설정되어 있지 않습니다.");
     // Nothing was pushed, and the worktree is kept for inspection.
     let branch = format!("agent-room/{}", task.id);
     assert!(git(&e.bare, &["branch", "--list", &branch]).is_empty());
@@ -494,7 +494,7 @@ async fn secret_file_committed_by_the_ai_blocks_the_push() {
     let (task, report) = e.run(github_creds(), "LEAK a token").await;
     assert_eq!(task.state, TaskState::Failed);
     let text = task.result.unwrap();
-    assert!(text.contains("push 와 PR 을 하지 않았습니다"), "{text}");
+    assert!(text.contains("push와 PR을 하지 않았습니다"), "{text}");
     assert!(text.contains("leak.txt: 내용에 GitHub 토큰"), "{text}");
     assert!(!text.contains("ghp_0123"), "{text}");
     let branch = format!("agent-room/{}", task.id);

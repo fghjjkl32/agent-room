@@ -33,7 +33,7 @@ function Install-AgentRoom {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   } catch {}
 
-  if ($env:OS -ne 'Windows_NT') { throw 'install.ps1 은 Windows 전용입니다. macOS 에서는 install.sh 를 써 주세요.' }
+  if ($env:OS -ne 'Windows_NT') { throw 'install.ps1은 Windows 전용입니다. macOS에서는 install.sh를 써 주세요.' }
 
   $Repo = 'fghjjkl32/agent-room'
   $Url = "https://raw.githubusercontent.com/$Repo/main/install.ps1"
@@ -43,7 +43,7 @@ function Install-AgentRoom {
   $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Agent Room.lnk'
   # AGENT_ROOM_APP_DIR may name a folder of the user's own: only a folder holding the app is replaced or removed.
   if ((Test-Path -LiteralPath $AppDir) -and -not (Test-Path -LiteralPath $AppExe)) {
-    throw "$AppDir 에 agent-room-app.exe 가 없어 Agent Room 설치 폴더가 아닌 것으로 보고 건드리지 않았습니다. AGENT_ROOM_APP_DIR 을 확인해 주세요."
+    throw "${AppDir}에 agent-room-app.exe가 없어 Agent Room 설치 폴더가 아닌 것으로 보고 건드리지 않았습니다. AGENT_ROOM_APP_DIR을 확인해 주세요."
   }
 
   # Only the app started from $AppDir (never another copy). An `agent-room serve` started from the
@@ -60,13 +60,13 @@ function Install-AgentRoom {
   function Stop-InstalledApp {
     $running = @(Get-InstalledApp)
     if ($running.Count -eq 0) { return }
-    Write-Host '실행 중인 Agent Room 을 종료합니다. (방장인 방이 있으면 앱이 종료를 확인합니다.)'
+    Write-Host '실행 중인 Agent Room을 종료합니다. (방장인 방이 있으면 앱이 종료를 확인합니다.)'
     foreach ($p in $running) { try { [void]$p.CloseMainWindow() } catch {} }
     for ($i = 0; $i -lt 30; $i++) {
       if (@(Get-InstalledApp).Count -eq 0) { return }
       Start-Sleep -Seconds 1
     }
-    throw "Agent Room 이 종료되지 않았습니다. 작업 표시줄 오른쪽 알림 영역의 Agent Room 아이콘에서 '완전히 종료' 를 누른 뒤 다시 실행해 주세요."
+    throw "Agent Room이 종료되지 않았습니다. 작업 표시줄 오른쪽 알림 영역의 Agent Room 아이콘에서 '완전히 종료'를 누른 뒤 다시 실행해 주세요."
   }
 
   # The user PATH is read and written in the registry as is, so entries like %USERPROFILE%\bin stay
@@ -110,18 +110,18 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
       try {
         Remove-Item -LiteralPath $AppDir -Recurse -Force
       } catch {
-        throw "$AppDir 를 지우지 못했습니다. 터미널에서 실행 중인 agent-room 명령(serve 등)을 닫은 뒤 다시 실행해 주세요."
+        throw "${AppDir}를 지우지 못했습니다. 터미널에서 실행 중인 agent-room 명령(serve 등)을 닫은 뒤 다시 실행해 주세요."
       }
     }
     $userPath = Get-UserPath
     $kept = @($userPath -split ';' | Where-Object { $_ -and -not (Test-SameDir $_ $AppDir) })
     if ($kept.Count -ne @($userPath -split ';' | Where-Object { $_ }).Count) { Set-UserPath ($kept -join ';') }
     Remove-Shortcut
-    Write-Host 'Agent Room 을 지웠습니다.'
+    Write-Host 'Agent Room을 지웠습니다.'
     Write-Host '남아 있는 것:'
     Write-Host '  - 저장 폴더 %USERPROFILE%\.agent-room (방, 설정, 토큰). 지우려면: Remove-Item -Recurse -Force "$env:USERPROFILE\.agent-room"'
     Write-Host '  - AI 도구의 MCP 등록. 지우려면: claude mcp remove agent-room -s user / gemini mcp remove -s user agent-room'
-    Write-Host '    Codex 는 %USERPROFILE%\.codex\config.toml 의 [mcp_servers.agent-room] 부분을 지웁니다.'
+    Write-Host '    Codex는 %USERPROFILE%\.codex\config.toml의 [mcp_servers.agent-room] 부분을 지웁니다.'
     return
   }
 
@@ -130,7 +130,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
   switch ($cpu) {
     'AMD64' { $Arch = 'x64' }
     'ARM64' { $Arch = 'arm64' }
-    default { throw "지원하지 않는 CPU 입니다: $cpu" }
+    default { throw "지원하지 않는 CPU입니다: $cpu" }
   }
 
   $Tmp = Join-Path ([IO.Path]::GetTempPath()) ('agent-room-install-' + [guid]::NewGuid().ToString('N'))
@@ -155,7 +155,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
         try {
           $Version = (Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing).tag_name
         } catch {
-          throw 'GitHub 에서 최신 릴리스를 찾지 못했습니다. 인터넷 연결을 확인하거나 -Version 으로 버전을 적어 주세요.'
+          throw 'GitHub에서 최신 릴리스를 찾지 못했습니다. 인터넷 연결을 확인하거나 -Version으로 버전을 적어 주세요.'
         }
         if (-not $Version) { throw '최신 릴리스의 버전을 읽지 못했습니다.' }
       }
@@ -165,14 +165,14 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
       if ($Arch -eq 'arm64') {
         # No arm64 build in this release: the x64 build runs under emulation.
         try { Invoke-WebRequest -Uri $ZipUrl -Method Head -UseBasicParsing | Out-Null } catch {
-          Write-Host '이 릴리스에는 ARM64 용 파일이 없어 x64 용을 설치합니다. (에뮬레이션으로 실행됩니다.)'
+          Write-Host '이 릴리스에는 ARM64용 파일이 없어 x64용을 설치합니다. (에뮬레이션으로 실행됩니다.)'
           $Arch = 'x64'
           $ZipUrl = "$base-x64.zip"
         }
       }
     }
 
-    Write-Host "Agent Room $Tag ($Arch) 을 내려받습니다…"
+    Write-Host "Agent Room $Tag ($Arch)을 내려받습니다…"
     $zip = Join-Path $Tmp 'app.zip'
     try { Get-Download $ZipUrl $zip } catch { throw "내려받지 못했습니다: $ZipUrl" }
 
@@ -191,7 +191,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
     $unpacked = Join-Path $Tmp 'unpacked'
     Expand-Archive -LiteralPath $zip -DestinationPath $unpacked -Force
     if (-not (Test-Path -LiteralPath (Join-Path $unpacked 'agent-room-app.exe'))) {
-      throw '내려받은 파일에 agent-room-app.exe 가 없습니다.'
+      throw '내려받은 파일에 agent-room-app.exe가 없습니다.'
     }
 
     # Copy next to the old folder first, so a failed copy never leaves the user without an app.
@@ -207,7 +207,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
       Get-ChildItem -LiteralPath $new -Recurse -File | Unblock-File
     } catch {
       Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue
-      throw "앱을 $parent 에 복사하지 못했습니다."
+      throw "앱을 ${parent}에 복사하지 못했습니다."
     }
 
     Stop-InstalledApp
@@ -217,7 +217,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
         Move-Item -LiteralPath $AppDir -Destination $old
       } catch {
         Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue
-        throw "$AppDir 의 파일을 쓰고 있는 프로그램이 있습니다. 터미널에서 실행 중인 agent-room 명령(serve 등)을 닫은 뒤 다시 실행해 주세요."
+        throw "${AppDir}의 파일을 쓰고 있는 프로그램이 있습니다. 터미널에서 실행 중인 agent-room 명령(serve 등)을 닫은 뒤 다시 실행해 주세요."
       }
     }
     Move-Item -LiteralPath $new -Destination $AppDir
@@ -228,7 +228,7 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
     $entries = @($userPath -split ';' | Where-Object { $_ })
     if (-not ($entries | Where-Object { Test-SameDir $_ $AppDir })) {
       Set-UserPath ((@($entries) + $AppDir) -join ';')
-      Write-Host "명령줄 도구 agent-room 을 사용자 PATH 에 더했습니다: $AppDir"
+      Write-Host "명령줄 도구 agent-room을 사용자 PATH에 더했습니다: $AppDir"
     }
     if (-not (@($env:Path -split ';') | Where-Object { $_ -and (Test-SameDir $_ $AppDir) })) {
       $env:Path = $env:Path.TrimEnd(';') + ';' + $AppDir
@@ -240,14 +240,14 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
       $lnk.WorkingDirectory = $AppDir
       $lnk.Save()
     } catch {
-      Write-Host "주의: 시작 메뉴 바로 가기를 만들지 못했습니다. 앱은 $AppExe 입니다."
+      Write-Host "주의: 시작 메뉴 바로 가기를 만들지 못했습니다. 앱은 ${AppExe}입니다."
     }
 
     $setupCopy = Join-Path $env:LOCALAPPDATA 'Agent Room\agent-room-app.exe'
     if ((Test-Path -LiteralPath $setupCopy) -and -not ($setupCopy -ieq $AppExe)) {
       Write-Host ''
-      Write-Host '주의: 설치 프로그램(setup.exe)으로 설치한 Agent Room 이 %LOCALAPPDATA%\Agent Room 에도 있습니다.'
-      Write-Host '  하나만 쓰려면 설정 → 앱 → 설치된 앱 에서 그쪽 Agent Room 을 제거해 주세요.'
+      Write-Host '주의: 설치 프로그램(setup.exe)으로 설치한 Agent Room이 %LOCALAPPDATA%\Agent Room에도 있습니다.'
+      Write-Host '  하나만 쓰려면 설정 → 앱 → 설치된 앱에서 그쪽 Agent Room을 제거해 주세요.'
     }
   } finally {
     Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue

@@ -229,9 +229,9 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
     } else if path.starts_with('/') || (cfg!(windows) && Path::new(path).is_absolute()) {
         PathBuf::from(path)
     } else if cfg!(windows) {
-        return Err(format!("첨부 파일 '{path}' 는 C:\\ 나 ~/ 로 시작하는 절대 경로여야 합니다."));
+        return Err(format!("첨부 파일 '{path}'는 C:\\ 또는 ~/로 시작하는 절대 경로여야 합니다."));
     } else {
-        return Err(format!("첨부 파일 '{path}'는 / 나 ~/ 로 시작하는 절대 경로여야 합니다."));
+        return Err(format!("첨부 파일 '{path}'는 / 또는 ~/로 시작하는 절대 경로여야 합니다."));
     };
     let not_file = || format!("첨부 파일 '{path}'을 찾을 수 없거나 일반 파일이 아닙니다.");
     let meta = std::fs::symlink_metadata(&given).map_err(|_| not_file())?;
@@ -271,7 +271,7 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
         .collect();
     #[cfg(windows)]
     if is_network_path(&canonical) && !folders.iter().map(|d| canonical_or_same(d)).any(|d| is_network_path(&d) && canonical.starts_with(&d)) {
-        return Err(format!("첨부 파일 '{path}' 은 네트워크 폴더에 있어 보낼 수 없습니다. 보내려면 runner.toml 의 [access] allow 에 그 네트워크 폴더를 적어 주세요."));
+        return Err(format!("첨부 파일 '{path}'은 네트워크 폴더에 있어 보낼 수 없습니다. 보내려면 runner.toml의 [access] allow에 그 네트워크 폴더를 적어 주세요."));
     }
     if !folders.is_empty() && !folders.iter().any(|dir| canonical.starts_with(canonical_or_same(dir))) {
         return Err(refused());

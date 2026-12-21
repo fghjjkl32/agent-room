@@ -24,7 +24,7 @@ export function terminalCommand(cliPath: string, os: Os = currentOs()): string {
 /** Where to paste {@link terminalCommand}. */
 export function terminalHint(os: Os = currentOs()): string {
   return os === "windows"
-    ? "PowerShell에 붙여 넣고 Enter를 누릅니다. PowerShell은 시작 메뉴에서 찾을 수 있습니다. 이 명령이 설치된 AI 도구를 모두 연결합니다."
+    ? "PowerShell에 붙여 넣고 Enter를 누릅니다. PowerShell은 시작 메뉴에서 검색해 열 수 있습니다. 이 명령이 설치된 AI 도구를 모두 연결합니다."
     : "터미널에 붙여 넣고 Enter를 누릅니다. 터미널은 응용 프로그램 → 유틸리티 폴더에 있습니다. 이 명령이 설치된 AI 도구를 모두 연결하고, 필요한 로그인 창을 차례로 엽니다.";
 }
 
@@ -48,7 +48,7 @@ export function connectPrompt(s: { cliPath: string; mcpUrl: string }, os: Os = c
     "5. 지금 쓰는 AI 도구를 다시 시작해야 agent-room 도구가 보인다고 알려 줍니다.",
     "",
     "지켜 주세요",
-    "- 토큰 값(sk-ant- 로 시작하는 값, Bearer 뒤의 값)을 출력하거나 대화에 적지 않습니다.",
+    "- 토큰 값(sk-ant-로 시작하는 값, Bearer 뒤의 값)을 출력하거나 대화에 적지 않습니다.",
     "- ~/.agent-room 폴더와 AI 도구 설정 파일은 직접 열거나 고치지 않습니다. 위 명령만 실행합니다.",
   ].join("\n");
 }
@@ -58,23 +58,23 @@ function windowsPrompt(s: { cliPath: string; mcpUrl: string }): string {
   const ps = `& ${psQuote(s.cliPath)}`;
   const sh = shQuote(s.cliPath.replace(/\\/g, "/"));
   return [
-    "Agent Room 연결을 도와주세요. 아래 순서대로 진행하고, 끝나면 결과를 한국어로 짧게 알려 주세요.",
+    "Agent Room 연결을 도와주세요. 아래 순서대로 하고, 끝나면 결과를 한국어로 짧게 알려 주세요.",
     "",
-    "이 PC 의 값 (Windows)",
+    "이 PC의 값 (Windows)",
     `- Agent Room 명령줄 도구: ${s.cliPath}`,
     `- 로컬 MCP 주소: ${s.mcpUrl}`,
     "",
-    "1. 지금 당신이 어떤 AI 도구인지 확인합니다. Claude Code 이면 claude, Codex 이면 codex, Gemini CLI 이면 gemini 입니다.",
+    "1. 지금 당신이 어떤 AI 도구인지 확인합니다. Claude Code이면 claude, Codex이면 codex, Gemini CLI이면 gemini입니다.",
     "2. 다음 명령을 실행합니다. <도구> 자리에 1번의 이름을 넣습니다. 샌드박스나 권한 때문에 막히면 저에게 허락을 받아 다시 실행합니다.",
     `   PowerShell: ${ps} setup --agent <도구>`,
     `   bash(Git Bash): ${sh} setup --agent <도구>`,
-    "   명령을 실행하는 셸이 PowerShell 이면 첫 줄을, bash 이면 둘째 줄을 씁니다. Codex 와 Gemini CLI 는 보통 PowerShell 이고, Claude Code 는 Git Bash 입니다.",
-    "   이 명령이 MCP 서버 agent-room 을 모든 폴더용으로 등록합니다. 인증 값은 명령이 파일에서 직접 읽으므로 따로 넣지 않습니다. Windows 에서는 로그인 창을 열지 않습니다.",
-    `3. 같은 셸에서 setup 대신 status --agent <도구> 를 실행해(PowerShell: ${ps} status --agent <도구>) "MCP 등록: 등록됨" 이 나오는지 확인합니다. 아니면 출력 내용을 저에게 보여 줍니다.`,
-    "4. 지금 쓰는 AI 도구를 다시 시작해야 agent-room 도구가 보인다고 알려 줍니다. 이 Windows PC 는 방에 요청을 보내고 결과를 받을 수 있지만, 동료의 요청은 실행하지 않는다는 것도 알려 줍니다.",
+    "   명령을 실행하는 셸이 PowerShell이면 첫 줄을, bash이면 둘째 줄을 씁니다. Codex와 Gemini CLI는 보통 PowerShell이고, Claude Code는 Git Bash입니다.",
+    "   이 명령이 MCP 서버 agent-room을 모든 폴더용으로 등록합니다. 인증 값은 명령이 파일에서 직접 읽으므로 따로 넣지 않습니다. Windows에서는 로그인 창을 열지 않습니다.",
+    `3. 2번과 같은 셸에서 setup 자리에 status를 넣어 실행합니다(PowerShell: ${ps} status --agent <도구>). "MCP 등록: 등록됨"이 나오는지 확인하고, 아니면 출력 내용을 저에게 보여 줍니다.`,
+    "4. 지금 쓰는 AI 도구를 다시 시작해야 agent-room 도구가 보인다고 알려 줍니다. 이 Windows PC는 방에 요청을 보내고 결과를 받을 수 있지만 동료의 요청은 실행하지 않는다는 것도 알려 줍니다.",
     "",
     "지켜 주세요",
-    "- 토큰 값(sk-ant- 로 시작하는 값, Bearer 뒤의 값)을 출력하거나 대화에 적지 않습니다.",
+    "- 토큰 값(sk-ant-로 시작하는 값, Bearer 뒤의 값)을 출력하거나 대화에 적지 않습니다.",
     "- %USERPROFILE%\\.agent-room 폴더와 AI 도구 설정 파일은 직접 열거나 고치지 않습니다. 위 명령만 실행합니다.",
   ].join("\n");
 }
@@ -112,7 +112,7 @@ export function agentRows(s: SetupStatus): AgentRow[] {
     const mcp = { registered: "연결됨.", outdated: "주소나 토큰이 바뀌어 다시 연결해야 합니다.", missing: "아직 연결되지 않았습니다." }[a.mcp];
     const work =
       a.runner === "os_unsupported"
-        ? "이 Windows PC는 방에 요청을 보낼 수 있고, 동료의 요청은 실행하지 않습니다."
+        ? "이 Windows PC는 방에 요청을 보낼 수 있지만 동료의 요청은 실행하지 않습니다."
         : a.runner === "not_supported"
         ? "방에 요청을 보낼 수 있습니다. 동료의 일을 받으려면 Claude Code나 Codex가 필요합니다."
         : a.runner === "ready"
@@ -139,6 +139,6 @@ export function cliNote(s: SetupStatus, os: Os = currentOs()): { text: string; c
 
 /** The button that links the CLI (macOS: `~/.local/bin`, Windows: the user PATH), idle and busy. */
 export function linkLabel(busy: boolean, os: Os = currentOs()): string {
-  if (os === "windows") return busy ? "PATH 에 추가하는 중…" : "PATH 에 추가";
+  if (os === "windows") return busy ? "PATH에 추가하는 중…" : "PATH에 추가";
   return busy ? "연결하는 중…" : "터미널에 연결";
 }

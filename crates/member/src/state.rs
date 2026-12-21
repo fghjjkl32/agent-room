@@ -63,7 +63,7 @@ pub fn secure_new_home(home: &Path) -> Option<String> {
         return None;
     }
     if let Err(e) = std::fs::create_dir_all(home) {
-        return Some(format!("[주의] 저장 폴더 {} 를 만들지 못했습니다: {e}", home.display()));
+        return Some(format!("[주의] 저장 폴더 {}를 만들지 못했습니다: {e}", home.display()));
     }
     let user = windows_user_sid().map(|sid| format!("*{sid}")).or_else(|| {
         let name = std::env::var("USERNAME").ok().filter(|v| !v.is_empty())?;
@@ -77,7 +77,7 @@ pub fn secure_new_home(home: &Path) -> Option<String> {
         c.args(icacls_args(home, &u)).stdout(std::process::Stdio::null());
         c.status().is_ok_and(|s| s.success())
     });
-    (!ok).then(|| format!("[주의] 저장 폴더 {} 의 접근 권한을 나만 쓰도록 바꾸지 못했습니다. 이 PC 의 다른 사용자가 이 폴더를 읽을 수 있는지 확인해 주세요.", home.display()))
+    (!ok).then(|| format!("[주의] 저장 폴더 {}의 접근 권한을 나만 쓰도록 바꾸지 못했습니다. 이 PC의 다른 사용자가 이 폴더를 읽을 수 있는지 확인해 주세요.", home.display()))
 }
 
 /// `icacls <home> /inheritance:r /grant:r <user>:(OI)(CI)F *S-1-5-18:(OI)(CI)F`: only `user`

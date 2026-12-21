@@ -32,7 +32,7 @@ fail() {
 usage() {
   say "사용법: install.sh [--version vX.Y.Z] [--uninstall]"
   say "  --version   설치할 버전 (기본: 최신 릴리스)"
-  say "  --uninstall 앱과 agent-room 명령을 지웁니다 (저장 폴더 ~/.agent-room 은 남깁니다)"
+  say "  --uninstall 앱과 agent-room 명령을 지웁니다 (저장 폴더 ~/.agent-room은 남깁니다)"
 }
 
 VERSION=""
@@ -63,7 +63,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ "$(uname -s)" = "Darwin" ] || fail "Agent Room 은 macOS 전용입니다."
+[ "$(uname -s)" = "Darwin" ] || fail "Agent Room은 macOS 전용입니다."
 
 # Quits the installed app if it is running from $APP (never another copy), and waits for it.
 APP_EXE="$APP/Contents/MacOS/agent-room-app"
@@ -73,13 +73,13 @@ quit_running_app() {
   if ! pgrep -f "$APP_EXE" >/dev/null 2>&1; then
     return 0
   fi
-  say "실행 중인 Agent Room 을 종료합니다. (방장인 방이 있으면 앱이 종료를 확인합니다.)"
+  say "실행 중인 Agent Room을 종료합니다. (방장인 방이 있으면 앱이 종료를 확인합니다.)"
   osascript -e "tell application id \"$APP_ID\" to quit" >/dev/null 2>&1 || true
   i=0
   while pgrep -f "$APP_EXE" >/dev/null 2>&1; do
     i=$((i + 1))
     if [ "$i" -ge 30 ]; then
-      fail "Agent Room 이 종료되지 않았습니다. 메뉴 막대의 Agent Room 아이콘에서 '완전히 종료' 를 누른 뒤 다시 실행해 주세요."
+      fail "Agent Room이 종료되지 않았습니다. 메뉴 막대의 Agent Room 아이콘에서 '완전히 종료'를 누른 뒤 다시 실행해 주세요."
     fi
     sleep 1
   done
@@ -93,11 +93,11 @@ if [ -n "$UNINSTALL" ]; then
   if [ -L "$link" ] && [ "$(readlink "$link")" = "$APP/Contents/MacOS/agent-room" ]; then
     rm -f "$link"
   fi
-  say "Agent Room 을 지웠습니다."
+  say "Agent Room을 지웠습니다."
   say "남아 있는 것:"
   say "  - 저장 폴더 ~/.agent-room (방, 설정, 토큰). 지우려면: rm -rf ~/.agent-room"
   say "  - AI 도구의 MCP 등록. 지우려면: claude mcp remove agent-room -s user / gemini mcp remove -s user agent-room"
-  say "    Codex 는 ~/.codex/config.toml 의 [mcp_servers.agent-room] 부분을 지웁니다."
+  say "    Codex는 ~/.codex/config.toml의 [mcp_servers.agent-room] 부분을 지웁니다."
   exit 0
 fi
 
@@ -107,7 +107,7 @@ case "$(uname -m)" in
     # An Intel shell on Apple silicon (Rosetta) still gets the native build.
     if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = "1" ]; then ARCH=arm64; else ARCH=x86_64; fi
     ;;
-  *) fail "지원하지 않는 CPU 입니다: $(uname -m)" ;;
+  *) fail "지원하지 않는 CPU입니다: $(uname -m)" ;;
 esac
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/agent-room-install.XXXXXX")
@@ -127,7 +127,7 @@ if [ -n "${AGENT_ROOM_ZIP_URL:-}" ]; then
 else
   if [ -z "$VERSION" ]; then
     say "최신 릴리스를 확인합니다…"
-    fetch "https://api.github.com/repos/$REPO/releases/latest" "$TMP/latest.json" || fail "GitHub 에서 최신 릴리스를 찾지 못했습니다. 인터넷 연결을 확인하거나 --version 으로 버전을 적어 주세요."
+    fetch "https://api.github.com/repos/$REPO/releases/latest" "$TMP/latest.json" || fail "GitHub에서 최신 릴리스를 찾지 못했습니다. 인터넷 연결을 확인하거나 --version으로 버전을 적어 주세요."
     VERSION=$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "$TMP/latest.json" | head -n 1)
     [ -n "$VERSION" ] || fail "최신 릴리스의 버전을 읽지 못했습니다."
   fi
@@ -135,7 +135,7 @@ else
   URL="https://github.com/$REPO/releases/download/$TAG/AgentRoom-${TAG#v}-macos-$ARCH.zip"
 fi
 
-say "Agent Room $TAG ($ARCH) 을 내려받습니다…"
+say "Agent Room $TAG ($ARCH)을 내려받습니다…"
 fetch "$URL" "$TMP/app.zip" || fail "내려받지 못했습니다: $URL"
 
 # Check the published checksum when there is one (releases always have it).
@@ -148,13 +148,13 @@ elif [ -z "${AGENT_ROOM_ZIP_URL:-}" ]; then
 fi
 
 ditto -x -k "$TMP/app.zip" "$TMP/unpacked"
-[ -d "$TMP/unpacked/$APP_NAME" ] || fail "내려받은 파일에 $APP_NAME 이 없습니다."
+[ -d "$TMP/unpacked/$APP_NAME" ] || fail "내려받은 파일에 ${APP_NAME}이 없습니다."
 
 mkdir -p "$APP_DIR"
 # Copy next to the old app first, so a failed copy never leaves the user without one.
 NEW="$APP_DIR/.$APP_NAME.new"
 rm -rf "$NEW"
-ditto "$TMP/unpacked/$APP_NAME" "$NEW" || { rm -rf "$NEW"; fail "앱을 $APP_DIR 에 복사하지 못했습니다."; }
+ditto "$TMP/unpacked/$APP_NAME" "$NEW" || { rm -rf "$NEW"; fail "앱을 ${APP_DIR}에 복사하지 못했습니다."; }
 quit_running_app
 rm -rf "$APP"
 mv "$NEW" "$APP"
@@ -167,7 +167,7 @@ if [ -x "$CLI" ]; then
   mkdir -p "$BIN_DIR"
   link="$BIN_DIR/agent-room"
   if [ -e "$link" ] && [ ! -L "$link" ]; then
-    say "주의: $link 에 다른 agent-room 파일이 있어 바꾸지 않았습니다. 앱의 명령줄 도구는 $CLI 입니다."
+    say "주의: ${link}에 다른 agent-room 파일이 있어 바꾸지 않았습니다. 앱의 명령줄 도구는 ${CLI}입니다."
   else
     ln -sfn "$CLI" "$link"
     say "명령줄 도구를 연결했습니다: $link"
@@ -176,7 +176,7 @@ if [ -x "$CLI" ]; then
     *":$BIN_DIR:"*) ;;
     *)
       say ""
-      say "$BIN_DIR 가 PATH 에 없습니다. 터미널에서 agent-room 을 바로 쓰려면 다음 줄을 ~/.zshrc 에 넣은 뒤 새 터미널을 열어 주세요:"
+      say "${BIN_DIR}가 PATH에 없습니다. 터미널에서 agent-room을 바로 쓰려면 다음 줄을 ~/.zshrc에 넣은 뒤 새 터미널을 열어 주세요:"
       say "  export PATH=\"$BIN_DIR:\$PATH\""
       ;;
   esac

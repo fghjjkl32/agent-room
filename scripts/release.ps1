@@ -41,7 +41,7 @@ $Tag = $env:RELEASE_TAG
 if (-not $Tag) { $Tag = $env:GITHUB_REF_NAME }
 if ($Tag -notlike 'v*') { $Tag = '' } # a branch name (manual run) is not a version tag
 if ($Tag -and $Tag.Substring(1) -ne $Version) {
-  throw "태그 $Tag 와 버전 $Version 이 다릅니다."
+  throw "태그 ${Tag}와 버전 ${Version}이 다릅니다."
 }
 
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null

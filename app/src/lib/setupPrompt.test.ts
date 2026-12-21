@@ -35,7 +35,7 @@ describe("connect prompt", () => {
   it("never carries a token and tells the AI not to show one", () => {
     expect(p).not.toMatch(/Bearer [A-Za-z0-9]/);
     expect(p).not.toMatch(/sk-ant-[A-Za-z0-9]/);
-    expect(p).toContain("토큰 값(sk-ant- 로 시작하는 값, Bearer 뒤의 값)을 출력하거나 대화에 적지 않습니다.");
+    expect(p).toContain("토큰 값(sk-ant-로 시작하는 값, Bearer 뒤의 값)을 출력하거나 대화에 적지 않습니다.");
   });
 
   it("is plain Korean without emoji", () => {
@@ -100,9 +100,9 @@ describe("Windows", () => {
   it("the terminal line is a PowerShell call", () => {
     expect(terminalCommand(WIN_CLI, "windows")).toBe(`& '${WIN_CLI}' setup`);
     expect(terminalCommand("C:\\Users\\O'Neil\\agent-room.exe", "windows")).toBe("& 'C:\\Users\\O''Neil\\agent-room.exe' setup");
-    expect(terminalHint("windows")).toContain("PowerShell(시작 메뉴에서 PowerShell 검색)");
+    expect(terminalHint("windows")).toContain("PowerShell은 시작 메뉴에서 검색해 열 수 있습니다.");
     expect(terminalHint("windows")).not.toContain("로그인");
-    expect(terminalHint("macos")).toContain("터미널(응용 프로그램 → 유틸리티 → 터미널)");
+    expect(terminalHint("macos")).toContain("터미널은 응용 프로그램 → 유틸리티 폴더에 있습니다.");
   });
 
   it("the prompt gives the PowerShell and Git Bash forms and no login window", () => {
@@ -115,7 +115,7 @@ describe("Windows", () => {
     expect(p).toContain("동료의 요청은 실행하지 않는다");
     expect(p).toContain("%USERPROFILE%\\.agent-room 폴더");
     expect(p).not.toContain("~/.agent-room");
-    for (const [name, id] of [["Claude Code", "claude"], ["Codex", "codex"], ["Gemini CLI", "gemini"]]) expect(p).toContain(`${name} 이면 ${id}`);
+    for (const [name, id] of [["Claude Code", "claude"], ["Codex", "codex"], ["Gemini CLI", "gemini"]]) expect(p).toContain(`${name}이면 ${id}`);
     expect(p).not.toMatch(/Bearer [A-Za-z0-9]/);
     expect(/\p{Extended_Pictographic}/u.test(p)).toBe(false);
   });
@@ -129,16 +129,16 @@ describe("Windows", () => {
 
   it("rows say this PC only sends requests", () => {
     const rows = agentRows(winStatus());
-    expect(rows[0]).toMatchObject({ id: "claude", connected: true, detail: "연결됨. 이 Windows PC 는 방에 요청을 보낼 수 있고, 동료의 요청은 실행하지 않습니다." });
-    expect(rows[1].detail).toBe("아직 연결되지 않았습니다. 이 Windows PC 는 방에 요청을 보낼 수 있고, 동료의 요청은 실행하지 않습니다.");
+    expect(rows[0]).toMatchObject({ id: "claude", connected: true, detail: "연결됨. 이 Windows PC는 방에 요청을 보낼 수 있지만 동료의 요청은 실행하지 않습니다." });
+    expect(rows[1].detail).toBe("아직 연결되지 않았습니다. 이 Windows PC는 방에 요청을 보낼 수 있지만 동료의 요청은 실행하지 않습니다.");
   });
 
   it("the CLI note talks about PATH and the button adds it", () => {
-    expect(cliNote(winStatus(), "windows")).toEqual({ text: `명령줄 도구: ${WIN_CLI}. PATH 에 추가하면 PowerShell 에서 agent-room 으로 바로 쓸 수 있습니다.`, canLink: true });
-    expect(cliNote(winStatus({ cliLinked: true }), "windows")).toEqual({ text: `명령줄 도구: ${WIN_CLI}. 이 폴더가 PATH 에 추가되어 있습니다.`, canLink: false });
+    expect(cliNote(winStatus(), "windows")).toEqual({ text: `명령줄 도구: ${WIN_CLI}. PATH에 추가하면 PowerShell에서 agent-room 명령을 쓸 수 있습니다.`, canLink: true });
+    expect(cliNote(winStatus({ cliLinked: true }), "windows")).toEqual({ text: `명령줄 도구: ${WIN_CLI}. 이 폴더가 PATH에 추가되어 있습니다.`, canLink: false });
     expect(cliNote(winStatus({ bundledCli: null, cliPath: null }), "windows").text).toContain("찾지 못했습니다");
-    expect(cliNote(status(), "macos").text).toContain("터미널에서 agent-room 으로");
-    expect([linkLabel(false, "windows"), linkLabel(true, "windows")]).toEqual(["PATH 에 추가", "PATH 에 추가하는 중…"]);
+    expect(cliNote(status(), "macos").text).toContain("터미널에서 agent-room 명령을");
+    expect([linkLabel(false, "windows"), linkLabel(true, "windows")]).toEqual(["PATH에 추가", "PATH에 추가하는 중…"]);
     expect([linkLabel(false, "macos"), linkLabel(true, "macos")]).toEqual(["터미널에 연결", "연결하는 중…"]);
   });
 });

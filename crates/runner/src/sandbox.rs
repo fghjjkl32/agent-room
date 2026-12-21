@@ -284,7 +284,7 @@ pub fn clone_sdks(run_files: &Path, path_var: &str) -> (Vec<(String, String)>, V
     let ok = std::process::Command::new("/bin/cp").arg("-c").arg("-R").arg(&src).arg(&dst).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
     if !ok {
         let _ = std::fs::remove_dir_all(&dst);
-        return (vec![], vec![], Some("참고: 이 PC 의 디스크에서는 Flutter SDK 복사본(APFS 복제)을 만들 수 없어서, 이번 실행에서는 `flutter` 명령을 쓸 수 없습니다. Flutter 가 필요한 단계는 하지 말고, 그 이유를 결과에 적어 주세요.".to_string()));
+        return (vec![], vec![], Some("참고: 이 PC의 디스크에서는 Flutter SDK 복사본(APFS 복제)을 만들 수 없어서, 이번 실행에서는 `flutter` 명령을 쓸 수 없습니다. Flutter가 필요한 단계는 하지 말고, 그 이유를 결과에 적어 주세요.".to_string()));
     }
     let path = std::env::join_paths(std::iter::once(dst.join("bin")).chain(std::env::split_paths(path_var))).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     (vec![("PATH".into(), path), ("FLUTTER_ROOT".into(), dst.display().to_string())], vec![dst], None)
@@ -414,11 +414,11 @@ pub fn check_privacy(p: &PrivacyCfg, user_home: &Path) -> Vec<String> {
         for e in list {
             let path = expand_tilde(Path::new(e), user_home);
             if !path.is_absolute() {
-                warnings.push(format!("[privacy] {key} 의 '{e}' 는 / 나 ~/ 로 시작하는 경로가 아니라 무시합니다."));
+                warnings.push(format!("[privacy] {key}의 '{e}'는 / 또는 ~/로 시작하는 경로가 아니어서 무시합니다."));
                 continue;
             }
             if key != "extra_deny" && personal.iter().any(|q| path.starts_with(q) || q.starts_with(&path)) {
-                warnings.push(format!("[privacy] {key} 의 '{e}' 는 개인 정보 위치와 겹쳐 무시합니다. 개인 정보 위치는 열 수 없습니다."));
+                warnings.push(format!("[privacy] {key}의 '{e}'는 개인 정보 위치와 겹쳐 무시합니다. 개인 정보 위치는 열 수 없습니다."));
             }
         }
     }

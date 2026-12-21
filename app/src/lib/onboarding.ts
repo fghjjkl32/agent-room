@@ -42,8 +42,8 @@ export const SLIDES: readonly Slide[] = [
 /** Windows never runs colleagues' requests (no OS isolation there yet): the sandbox slide says so. */
 const WINDOWS_SANDBOX: Slide = {
   art: "sandbox",
-  title: "Windows PC 는 요청을 보내고 결과를 받습니다",
-  body: "Windows 에서는 아직 운영체제 격리로 AI 를 가둘 수 없어서, 이 PC 는 동료의 요청을 실행하지 않습니다. 그래서 카카오톡, 슬랙 DM, 브라우저, 자격 증명, 개인 파일에 Agent Room 을 거쳐 닿을 수 없습니다. 방에 요청을 보내고 결과를 받는 일은 그대로 할 수 있습니다.",
+  title: "Windows PC는 요청을 보내고 결과를 받습니다",
+  body: "Windows에서는 아직 AI를 운영체제 격리 안에서 실행할 수 없어서 이 PC는 동료의 요청을 실행하지 않습니다. 그래서 카카오톡, 슬랙 DM, 브라우저, 자격 증명, 개인 파일에 Agent Room을 거쳐 닿을 수 없습니다. 방에 요청을 보내고 결과를 받는 일은 그대로 할 수 있습니다.",
 };
 
 /** The slides for this PC's OS (same count and order on every OS). */
@@ -131,8 +131,8 @@ export const STEPS: readonly Step[] = [
 
 /** Windows wording for steps that talk about logins or taking work (same count and order). */
 const WINDOWS_STEP_BODY: Record<string, string> = {
-  "AI 연결하기": "Agent Room 은 내가 쓰는 AI 도구로 일합니다. 연결 프롬프트를 복사해 지금 쓰는 AI 에게 붙여 넣으면, 그 AI 가 연결을 대신 진행합니다.",
-  "내 에이전트 설정": "이 PC 의 설정이 있는 곳입니다. Windows PC 는 동료의 요청을 실행하지 않으므로, 여기서 정한 할 줄 아는 일은 방에 등록되지 않습니다.",
+  "AI 연결하기": "Agent Room은 지금 쓰는 AI 도구를 통해 일합니다. 연결 프롬프트를 복사해 그 AI에게 붙여 넣으면 AI가 연결 명령을 실행합니다.",
+  "내 에이전트 설정": "이 PC의 설정이 있는 곳입니다. Windows PC는 동료의 요청을 실행하지 않으므로 여기서 정한 할 줄 아는 일은 방에 등록되지 않습니다.",
 };
 
 /** The tour steps for this PC's OS. */

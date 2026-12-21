@@ -100,13 +100,13 @@ pub async fn run_workspace_item(
     };
     if !proto::is_safe_id(ws.as_str()) {
         return skip(format!(
-            "공동 작업 공간 id {:?} 가 올바르지 않아 가져오지 않았습니다.",
+            "공동 작업 공간 id {:?}가 올바르지 않아 가져오지 않았습니다.",
             ws.as_str()
         ));
     }
     if cap.kind != CapabilityKind::Code {
         return skip(format!(
-            "'{}' 은 코드 작업이 아니어서 공동 작업 공간 항목을 실행할 수 없습니다.",
+            "'{}'은 코드 작업이 아니어서 공동 작업 공간 항목을 실행할 수 없습니다.",
             cap.name
         ));
     }
@@ -352,7 +352,7 @@ pub async fn finish_workspace(
 ) -> Result<()> {
     if !proto::is_safe_id(snap.id.as_str()) {
         bail!(
-            "공동 작업 공간 id {:?} 가 올바르지 않습니다",
+            "공동 작업 공간 id {:?}가 올바르지 않습니다",
             snap.id.as_str()
         );
     }
@@ -370,7 +370,7 @@ pub async fn finish_workspace(
             let _ = blocking(move || {
                 let p = path
                     .to_str()
-                    .context("작업 복사본 경로가 UTF-8 이 아닙니다")?;
+                    .context("작업 복사본 경로가 UTF-8이 아닙니다")?;
                 worktree::git(&wt.source, &["worktree", "remove", "--force", p])?;
                 Ok(())
             })
@@ -410,7 +410,7 @@ async fn open_pr(
     api: &ApiBases,
 ) -> Result<(String, Worktree)> {
     let Some(base) = snap.base_commit.clone() else {
-        bail!("아직 끝난 요청이 없어 PR 을 만들 변경이 없습니다.")
+        bail!("아직 끝난 요청이 없어 PR을 만들 변경이 없습니다.")
     };
     let head = snap
         .changes
@@ -441,14 +441,14 @@ async fn open_pr(
     .await
     .context("올릴 파일을 검사하지 못했습니다")?;
     if !has_commits {
-        bail!("커밋된 변경이 없어 PR 을 만들지 않았습니다.");
+        bail!("커밋된 변경이 없어 PR을 만들지 않았습니다.");
     }
     if !blocked.is_empty() {
-        bail!("비밀 값이 들어 있을 수 있는 파일이 커밋에 있어 push 와 PR 을 하지 않았습니다. 주인 PC 의 작업 복사본은 남겨 두었습니다.\n{}", crate::exec::held_list(&blocked));
+        bail!("비밀 값이 들어 있을 수 있는 파일이 커밋에 있어 push와 PR을 하지 않았습니다. 주인 PC의 작업 복사본은 남겨 두었습니다.\n{}", crate::exec::held_list(&blocked));
     }
     let remote = git::origin_url(&wt).await?;
     let host = git::detect_host(&remote).ok_or_else(|| {
-        anyhow!("origin 이 GitHub 또는 Bitbucket 저장소가 아니어서 PR 을 만들 수 없습니다.")
+        anyhow!("origin이 GitHub 또는 Bitbucket 저장소가 아니어서 PR을 만들 수 없습니다.")
     })?;
     let creds = creds
         .get(HostKind::of(&host))?
@@ -456,7 +456,7 @@ async fn open_pr(
     let base_branch = git::default_branch(&wt).await;
     git::push_branch(&wt, &wt.branch).await.map_err(|e| {
         anyhow!(
-            "브랜치 {} 를 푸시하지 못했습니다: {}",
+            "브랜치 {}를 푸시하지 못했습니다: {}",
             wt.branch,
             redact(&format!("{e:#}"))
         )
@@ -483,7 +483,7 @@ pub fn discard_workspace(
     delete_branch: bool,
 ) -> Result<()> {
     if !proto::is_safe_id(id.as_str()) {
-        bail!("공동 작업 공간 id {:?} 가 올바르지 않습니다", id.as_str());
+        bail!("공동 작업 공간 id {:?}가 올바르지 않습니다", id.as_str());
     }
     let dir = home.join("workspaces").join(id.as_str());
     let wt = dir.join("wt");
@@ -494,7 +494,7 @@ pub fn discard_workspace(
     }
     if std::fs::symlink_metadata(&dir).is_ok() {
         std::fs::remove_dir_all(&dir)
-            .with_context(|| format!("{} 를 지우지 못했습니다", dir.display()))?;
+            .with_context(|| format!("{}를 지우지 못했습니다", dir.display()))?;
     }
     let _ = worktree::git(source, &["worktree", "prune"]);
     if delete_branch {

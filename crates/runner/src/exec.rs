@@ -258,15 +258,15 @@ pub enum RunOutcome {
 /// Why this capability may not take a task right now (scope rules, spec §12.5).
 pub async fn scope_block(cap: &CapabilityCfg, client: &RoomClient, ctx: &RunContext) -> Option<String> {
     let Ok(workdir) = cap.workdir.canonicalize() else {
-        return Some(format!("작업 폴더 {} 를 찾을 수 없습니다.", cap.workdir.display()));
+        return Some(format!("작업 폴더 {}를 찾을 수 없습니다.", cap.workdir.display()));
     };
     let repo = repo_of(&workdir);
     if !scope_allows(&ctx.access, &workdir, repo.as_deref(), &ctx.user_home) {
-        return Some(format!("작업 폴더 {} 가 내 작업 범위 밖입니다.", workdir.display()));
+        return Some(format!("작업 폴더 {}가 내 작업 범위 밖입니다.", workdir.display()));
     }
     match client.room().await {
         Ok(room) if !scope_allows(&room.scope_rules, &workdir, repo.as_deref(), &ctx.user_home) => {
-            Some(format!("작업 폴더 {} 가 방 작업 범위 밖입니다.", workdir.display()))
+            Some(format!("작업 폴더 {}가 방 작업 범위 밖입니다.", workdir.display()))
         }
         Ok(_) => None,
         Err(e) => Some(format!("방 작업 범위를 확인하지 못했습니다: {e}")),
@@ -278,7 +278,7 @@ pub async fn scope_block(cap: &CapabilityCfg, client: &RoomClient, ctx: &RunCont
 pub async fn preflight(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient, ctx: &RunContext) -> Option<String> {
     // The id becomes a folder name, a branch name and a recursive-delete target.
     if !proto::is_safe_id(task.id.as_str()) {
-        return Some(format!("작업 id {:?} 가 올바르지 않아 가져오지 않았습니다.", task.id.as_str()));
+        return Some(format!("작업 id {:?}가 올바르지 않아 가져오지 않았습니다.", task.id.as_str()));
     }
     if let Some(reason) = scope_block(cap, client, ctx).await {
         return Some(reason);
@@ -317,13 +317,13 @@ pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient,
     let _slot = if lending {
         match LendingSlot::take(&cap.workdir) {
             Some(s) => Some(s),
-            None => return Ok(RunOutcome::Skipped { reason: format!("빌려주기 폴더 {} 에서 다른 작업이 실행 중이라 기다립니다.", cap.workdir.display()) }),
+            None => return Ok(RunOutcome::Skipped { reason: format!("빌려주기 폴더 {}에서 다른 작업이 실행 중이라 기다립니다.", cap.workdir.display()) }),
         }
     } else {
         None
     };
     if lending && !LendingUsage::try_take(&ctx.home, cap).context("빌려주기 사용량 파일을 쓰지 못했습니다")? {
-        return Ok(RunOutcome::Skipped { reason: format!("'{}' 은 오늘 빌려주기 한도({}건)를 다 썼습니다.", cap.name, cap.daily_limit) });
+        return Ok(RunOutcome::Skipped { reason: format!("'{}'은 오늘 빌려주기 한도({}건)를 다 썼습니다.", cap.name, cap.daily_limit) });
     }
     let lease = match client.claim(&task.id, &ctx.agent_id).await {
         Ok(c) => c.lease_id,
@@ -376,12 +376,12 @@ pub async fn run_task(cap: &CapabilityCfg, task: &TaskView, client: &RoomClient,
 }
 
 /// Why a Windows PC never runs a colleague's request (spec: fail closed on Windows).
-pub const WINDOWS_SEND_ONLY: &str = "이 Windows PC 는 동료의 요청을 실행하지 않습니다. Windows 에는 아직 AI 가 PC 주인의 개인 정보(메신저, 메일, 브라우저, 자격 증명 관리자, 개인 문서)를 읽지 못하게 막는 운영체제 격리가 없어서, 방에 요청을 보내고 결과를 받는 것만 할 수 있습니다. 동료의 일을 받으려면 macOS PC 를 쓰세요.";
+pub const WINDOWS_SEND_ONLY: &str = "이 Windows PC는 동료의 요청을 실행하지 않습니다. Windows에는 아직 AI가 PC 주인의 개인 정보(메신저, 메일, 브라우저, 자격 증명 관리자, 개인 문서)를 읽지 못하게 막는 운영체제 격리가 없기 때문입니다. 방에 요청을 보내고 결과를 받을 수는 있습니다. 동료의 일을 받으려면 macOS PC를 써 주세요.";
 
 /// [`WINDOWS_SEND_ONLY`], noting that `[privacy] unsafe_no_sandbox` was set and is ignored.
 pub fn windows_refusal(unsafe_no_sandbox: bool) -> String {
     if unsafe_no_sandbox {
-        format!("{WINDOWS_SEND_ONLY} runner.toml 의 [privacy] unsafe_no_sandbox = true 는 Windows 에서 적용하지 않습니다.")
+        format!("{WINDOWS_SEND_ONLY} runner.toml의 [privacy] unsafe_no_sandbox = true는 Windows에서 적용하지 않습니다.")
     } else {
         WINDOWS_SEND_ONLY.to_string()
     }
@@ -395,7 +395,7 @@ pub fn no_sandbox(sandbox_exec: Option<&Path>, privacy: &PrivacyCfg) -> Option<S
         return Some(windows_refusal(privacy.unsafe_no_sandbox));
     }
     (sandbox_exec.is_none() && !privacy.unsafe_no_sandbox).then(|| {
-        "이 PC 에서는 AI 를 운영체제 격리(macOS sandbox-exec) 안에서 실행할 수 없어 작업을 받지 않습니다. 개인 정보 보호 없이 실행하려면 runner.toml 의 [privacy] 에 unsafe_no_sandbox = true 를 적어야 합니다 (권장하지 않음).".to_string()
+        "이 PC에서는 AI를 운영체제 격리(macOS sandbox-exec) 안에서 실행할 수 없어 작업을 받지 않습니다. 개인 정보 보호 없이 실행하려면 runner.toml의 [privacy]에 unsafe_no_sandbox = true를 적어야 합니다 (권장하지 않음).".to_string()
     })
 }
 
@@ -472,7 +472,7 @@ pub fn find_command(name: &str, dirs: impl IntoIterator<Item = PathBuf>, pathext
 pub const CLAUDE_TOKEN_FILE: &str = "claude-token";
 
 /// Korean instructions shown when no Claude login is available for runs.
-pub const MISSING_CLAUDE_LOGIN: &str = "AI 실행용 Claude 로그인 토큰이 없어 Claude 작업을 받지 않습니다. 개인 정보 보호를 위해 러너가 실행하는 Claude 는 내 키체인 로그인을 쓰지 않습니다. 터미널에서 `agent-room claude-login` 을 실행해 브라우저로 로그인하면 토큰이 저장됩니다. 앱에서는 `내 에이전트 설정 → AI 연결` 에서 연결 프롬프트를 복사해 쓰던 AI 에게 맡길 수 있습니다.";
+pub const MISSING_CLAUDE_LOGIN: &str = "AI 실행용 Claude 로그인 토큰이 없어 Claude 작업을 받지 않습니다. 개인 정보 보호를 위해 러너가 실행하는 Claude는 내 키체인 로그인을 쓰지 않습니다. 터미널에서 `agent-room claude-login`을 실행해 브라우저로 로그인하면 토큰이 저장됩니다. 앱에서는 `내 에이전트 설정 → AI 연결`에서 연결 프롬프트를 복사해 쓰던 AI에게 맡길 수 있습니다.";
 
 /// The login environment for an agent's AI: `Ok(Some(..))` sets `CLAUDE_CODE_OAUTH_TOKEN` from
 /// `<home>/claude-token`; `Ok(None)` when nothing is needed (not Claude, a login already in the
@@ -600,17 +600,17 @@ struct LendingRunDir(PathBuf);
 
 impl LendingRunDir {
     fn create(folder: &Path, task: &TaskId) -> Result<LendingRunDir> {
-        std::fs::create_dir_all(folder).with_context(|| format!("{} 를 만들지 못했습니다", folder.display()))?;
+        std::fs::create_dir_all(folder).with_context(|| format!("{}를 만들지 못했습니다", folder.display()))?;
         let dir = folder.join(task.as_str());
         if std::fs::symlink_metadata(&dir).is_ok() {
             // Left by an earlier attempt at the same task: replace it only if Agent Room made it.
             if !dir.is_dir() || std::fs::symlink_metadata(&dir)?.file_type().is_symlink() || !dir.join(LENDING_MARKER).is_file() {
-                return Err(anyhow!("빌려주기 폴더에 이미 {} 가 있어 작업 폴더로 쓸 수 없습니다. 이 폴더를 옮기거나 지운 뒤 다시 시도해 주세요.", dir.display()));
+                return Err(anyhow!("빌려주기 폴더에 이미 {}가 있어 작업 폴더로 쓸 수 없습니다. 이 폴더를 옮기거나 지운 뒤 다시 시도해 주세요.", dir.display()));
             }
-            std::fs::remove_dir_all(&dir).with_context(|| format!("이전 작업 폴더 {} 를 지우지 못했습니다", dir.display()))?;
+            std::fs::remove_dir_all(&dir).with_context(|| format!("이전 작업 폴더 {}를 지우지 못했습니다", dir.display()))?;
         }
-        std::fs::create_dir(&dir).with_context(|| format!("{} 를 만들지 못했습니다", dir.display()))?;
-        std::fs::write(dir.join(LENDING_MARKER), format!("{task}\n{}\n", std::process::id())).with_context(|| format!("{} 를 쓰지 못했습니다", dir.display()))?;
+        std::fs::create_dir(&dir).with_context(|| format!("{}를 만들지 못했습니다", dir.display()))?;
+        std::fs::write(dir.join(LENDING_MARKER), format!("{task}\n{}\n", std::process::id())).with_context(|| format!("{}를 쓰지 못했습니다", dir.display()))?;
         Ok(LendingRunDir(dir))
     }
 }
@@ -704,7 +704,7 @@ pub(crate) async fn run_shell(mut cmd: tokio::process::Command, cwd: &Path, envs
     }
     #[cfg(unix)]
     cmd.process_group(0);
-    let mut child = cmd.spawn().context("AI 를 실행하지 못했습니다")?;
+    let mut child = cmd.spawn().context("AI를 실행하지 못했습니다")?;
     let mut group = GroupGuard(if cfg!(unix) { child.id() } else { None });
     let status = tokio::select! {
         s = child.wait() => Some(s.context("AI 프로세스를 기다리지 못했습니다")?),
@@ -713,7 +713,7 @@ pub(crate) async fn run_shell(mut cmd: tokio::process::Command, cwd: &Path, envs
             let _ = child.start_kill();
             match tokio::time::timeout(KILL_WAIT, child.wait()).await {
                 Ok(s) => drop(s.context("AI 프로세스를 기다리지 못했습니다")?),
-                Err(_) => return Err(anyhow!("AI 를 멈추려 했지만 프로세스가 {}초 안에 끝나지 않았습니다.", KILL_WAIT.as_secs())),
+                Err(_) => return Err(anyhow!("AI를 멈추려 했지만 프로세스가 {}초 안에 끝나지 않았습니다.", KILL_WAIT.as_secs())),
             }
             None
         }
@@ -722,10 +722,10 @@ pub(crate) async fn run_shell(mut cmd: tokio::process::Command, cwd: &Path, envs
     tokio::time::sleep(Duration::from_millis(50)).await;
     group.kill();
     match status {
-        None => Err(anyhow!("AI 가 제한 시간({}초) 안에 끝나지 않아 멈췄습니다.", max_run.as_secs())),
+        None => Err(anyhow!("AI가 제한 시간({}초) 안에 끝나지 않아 멈췄습니다.", max_run.as_secs())),
         Some(s) if !s.success() => {
             let code = s.code().map_or_else(|| "신호로 종료".to_string(), |c| format!("종료 코드 {c}"));
-            let hint = if s.code() == Some(127) { " 실행 명령을 찾지 못했을 수 있습니다 (AI 가 설치되어 있는지 확인해 주세요)." } else { "" };
+            let hint = if s.code() == Some(127) { " 실행 명령을 찾지 못했을 수 있습니다 (AI가 설치되어 있는지 확인해 주세요)." } else { "" };
             Err(anyhow!("AI 실행이 실패했습니다 ({code}).{hint}"))
         }
         Some(_) => Ok(()),
@@ -790,7 +790,7 @@ impl Drop for RunFiles {
 }
 
 pub(crate) fn write_private(path: &Path, text: &str) -> Result<()> {
-    std::fs::write(path, text).with_context(|| format!("{} 를 쓰지 못했습니다", path.display()))?;
+    std::fs::write(path, text).with_context(|| format!("{}를 쓰지 못했습니다", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -838,7 +838,7 @@ pub(crate) async fn execute(
     let lending = cap.kind == CapabilityKind::Lending && workspace.is_none();
     let runtime = ctx.agent.runtime.as_str();
     let files = RunFiles(ctx.home.join("runs").join(task.id.as_str()));
-    std::fs::create_dir_all(&files.0).with_context(|| format!("{} 를 만들지 못했습니다", files.0.display()))?;
+    std::fs::create_dir_all(&files.0).with_context(|| format!("{}를 만들지 못했습니다", files.0.display()))?;
 
     let mut _lending_dir = None;
     let run_dir = if let (true, Some(wt)) = (workspace.is_some(), worktree_out.as_ref()) {
@@ -861,9 +861,9 @@ pub(crate) async fn execute(
         // empty, so an item never uploads or reads what an earlier one left.
         for d in [&out_dir, &in_dir] {
             if std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) {
-                std::fs::remove_dir_all(d).with_context(|| format!("{} 를 비우지 못했습니다", d.display()))?;
+                std::fs::remove_dir_all(d).with_context(|| format!("{}를 비우지 못했습니다", d.display()))?;
             } else if std::fs::symlink_metadata(d).is_ok() {
-                std::fs::remove_file(d).with_context(|| format!("{} 를 지우지 못했습니다", d.display()))?;
+                std::fs::remove_file(d).with_context(|| format!("{}를 지우지 못했습니다", d.display()))?;
             }
         }
     }
@@ -895,7 +895,7 @@ pub(crate) async fn execute(
         .command_template
         .clone()
         .or_else(|| builtin_template(runtime, lending, &ctx.home))
-        .with_context(|| format!("runtime '{runtime}' 에 실행 명령(command_template)이 없습니다"))?;
+        .with_context(|| format!("runtime '{runtime}'에 실행 명령(command_template)이 없습니다"))?;
     let command = render_command(&template, &inv);
 
     let mut envs = sandbox::run_env(&files.0).context("실행용 임시 폴더를 만들지 못했습니다")?;
@@ -940,7 +940,7 @@ pub(crate) async fn execute(
     }
     #[cfg(unix)]
     cmd.process_group(0);
-    let mut child = cmd.spawn().context("AI 를 실행하지 못했습니다")?;
+    let mut child = cmd.spawn().context("AI를 실행하지 못했습니다")?;
     let mut group = GroupGuard(if cfg!(unix) { child.id() } else { None });
 
     // Live worklog: parse stdout, redact, flush every `worklog_interval`.
@@ -1016,7 +1016,7 @@ pub(crate) async fn execute(
             let _ = child.start_kill();
             match tokio::time::timeout(KILL_WAIT, child.wait()).await {
                 Ok(s) => s.context("AI 프로세스를 기다리지 못했습니다")?,
-                Err(_) => return Err(anyhow!("작업 시간이 지나 AI 를 멈추려 했지만 프로세스가 {}초 안에 끝나지 않았습니다.", KILL_WAIT.as_secs())),
+                Err(_) => return Err(anyhow!("작업 시간이 지나 AI를 멈추려 했지만 프로세스가 {}초 안에 끝나지 않았습니다.", KILL_WAIT.as_secs())),
             }
         }
     };
@@ -1054,7 +1054,7 @@ pub(crate) async fn execute(
         match committed {
             Ok(o) => {
                 if o.committed {
-                    pending.lock().unwrap().push(WorklogEntry { at: now_ms(), kind: WorklogKind::Note, text: "AI 가 남긴 변경을 앱이 이 작업 브랜치에 커밋했습니다.".into() });
+                    pending.lock().unwrap().push(WorklogEntry { at: now_ms(), kind: WorklogKind::Note, text: "AI가 남긴 변경을 앱이 이 작업 브랜치에 커밋했습니다.".into() });
                 }
                 if !o.held_back.is_empty() {
                     // Ruling: a shared worktree is cleaned before the next item, so there the
@@ -1066,7 +1066,7 @@ pub(crate) async fn execute(
                 }
             }
             Err(e) => {
-                commit_note = Some(redact(&format!("AI 가 남긴 변경을 커밋하지 못했습니다: {e:#}")));
+                commit_note = Some(redact(&format!("AI가 남긴 변경을 커밋하지 못했습니다: {e:#}")));
                 // In a shared workspace uncommitted work is undone before the next item, so an
                 // item whose changes could not be committed has not been done.
                 commit_failed = workspace.is_some();
@@ -1095,16 +1095,16 @@ pub(crate) async fn execute(
 
     let exit_code = status.code();
     let (state, mut body) = if commit_failed {
-        (TaskState::Failed, "AI 는 작업을 마쳤지만 바뀐 내용을 커밋하지 못해 되돌렸습니다.".to_string())
+        (TaskState::Failed, "AI는 작업을 마쳤지만 바뀐 내용을 커밋하지 못해 되돌렸습니다.".to_string())
     } else if timed_out {
         (TaskState::Failed, format!("작업 시간이 {}분을 넘어 중단했습니다.", cap.max_minutes))
     } else if status.success() && !reported_failure {
-        (TaskState::Done, final_msg.unwrap_or_else(|| "작업을 마쳤습니다. (AI 가 최종 답변을 남기지 않았습니다.)".into()))
+        (TaskState::Done, final_msg.unwrap_or_else(|| "작업을 마쳤습니다. (AI가 최종 답변을 남기지 않았습니다.)".into()))
     } else {
         let code = exit_code.map_or_else(|| "신호로 종료".to_string(), |c| format!("종료 코드 {c}"));
         let mut b = format!("AI 실행이 실패했습니다 ({code}).");
         if let Some(m) = final_msg.filter(|m| !m.trim().is_empty()) {
-            b.push_str(&format!("\n\nAI 의 마지막 답변:\n{m}"));
+            b.push_str(&format!("\n\nAI의 마지막 답변:\n{m}"));
         }
         if !stderr_tail.trim().is_empty() {
             b.push_str(&format!("\n\n오류 출력(마지막 부분):\n{stderr_tail}"));
@@ -1242,7 +1242,7 @@ mod tests {
     fn windows_refusal_mentions_an_ignored_unsafe_setting() {
         assert_eq!(windows_refusal(false), WINDOWS_SEND_ONLY);
         let why = windows_refusal(true);
-        assert!(why.starts_with(WINDOWS_SEND_ONLY) && why.contains("unsafe_no_sandbox = true") && why.contains("Windows 에서 적용하지 않습니다"), "{why}");
+        assert!(why.starts_with(WINDOWS_SEND_ONLY) && why.contains("unsafe_no_sandbox = true") && why.contains("Windows에서 적용하지 않습니다"), "{why}");
     }
 
     #[cfg(unix)]

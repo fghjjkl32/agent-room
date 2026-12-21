@@ -164,7 +164,7 @@ pub fn parse_rules(raw: &[String]) -> (Vec<ScopeRule>, Vec<String>) {
     for r in raw {
         match ScopeRule::parse(r) {
             Some(rule) => rules.push(rule),
-            None => warnings.push(format!("[access] 규칙 '{r}' 을 읽을 수 없어 무시합니다. 폴더(~/… 또는 /…)나 저장소(github.com/owner/repo) 형태로 적어 주세요.")),
+            None => warnings.push(format!("[access] 규칙 '{r}'을 읽을 수 없어 무시합니다. 폴더(~/… 또는 /…)나 저장소(github.com/owner/repo) 형태로 적어 주세요.")),
         }
     }
     (rules, warnings)
@@ -179,7 +179,7 @@ impl RunnerConfig {
     /// Reads and resolves a config file. Returns the config and Korean warnings (disabled
     /// capabilities, unreadable rules). `user_home` expands `~`.
     pub fn load(path: &Path, user_home: &Path) -> Result<(RunnerConfig, Vec<String>)> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("{} 을 읽지 못했습니다", path.display()))?;
+        let text = std::fs::read_to_string(path).with_context(|| format!("{}을 읽지 못했습니다", path.display()))?;
         Self::from_toml_str(&text, user_home)
     }
 
@@ -190,13 +190,13 @@ impl RunnerConfig {
         let mut disabled = BTreeSet::new();
         for agent in &mut cfg.agent {
             if agent.command_template.is_none() && !crate::exec::has_builtin_template(&agent.runtime) {
-                bail!("에이전트 '{}' 의 runtime '{}' 은 기본 실행 명령이 없습니다. command_template 을 적어 주세요.", agent.name, agent.runtime);
+                bail!("에이전트 '{}'의 runtime '{}'은 기본 실행 명령이 없습니다. command_template을 적어 주세요.", agent.name, agent.runtime);
             }
             for cap in &mut agent.capability {
                 if agent.runtime == "codex" && cap.kind == CapabilityKind::Lending {
                     // R23: lending must run without a shell, and codex cannot drop its shell.
                     warnings.push(format!(
-                        "'{}' 의 할 줄 아는 일 '{}' 을 껐습니다: Codex 는 셸 없이 실행할 수 없어 사용량 빌려주기에 쓸 수 없습니다. Claude Code 에이전트로 등록해 주세요.",
+                        "'{}'의 할 줄 아는 일 '{}'을 껐습니다: Codex는 셸 없이 실행할 수 없어 사용량 빌려주기에 쓸 수 없습니다. Claude Code 에이전트로 등록해 주세요.",
                         agent.name, cap.name
                     ));
                     disabled.insert((agent.name.clone(), cap.name.clone()));
@@ -212,7 +212,7 @@ impl RunnerConfig {
                     Err(_) => {
                         cap.workdir = dir;
                         warnings.push(format!(
-                            "'{}' 의 할 줄 아는 일 '{}' 을 껐습니다: 작업 폴더 {} 를 찾을 수 없습니다.",
+                            "'{}'의 할 줄 아는 일 '{}'을 껐습니다: 작업 폴더 {}를 찾을 수 없습니다.",
                             agent.name,
                             cap.name,
                             cap.workdir.display()
@@ -223,7 +223,7 @@ impl RunnerConfig {
                 }
                 if !scope_allows(&rules, &cap.workdir, repo_of(&cap.workdir).as_deref(), user_home) {
                     warnings.push(format!(
-                        "'{}' 의 할 줄 아는 일 '{}' 을 껐습니다: 작업 폴더 {} 가 내 작업 범위([access] allow)에 들어 있지 않습니다.",
+                        "'{}'의 할 줄 아는 일 '{}'을 껐습니다: 작업 폴더 {}가 내 작업 범위([access] allow)에 들어 있지 않습니다.",
                         agent.name,
                         cap.name,
                         cap.workdir.display()

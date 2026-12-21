@@ -272,7 +272,7 @@ fn claude_stream_json_maps_to_worklog() {
     assert!(entries[1].text.ends_with("src/user.ts"));
     assert_eq!(entries[2].text, "npm test -- user.test.ts");
     assert!(entries[3].text.contains("182"), "{}", entries[3].text);
-    assert_eq!(final_message("claude", &lines).as_deref(), Some("User 타입에 birthYear 를 추가하고 커밋했습니다."));
+    assert_eq!(final_message("claude", &lines).as_deref(), Some("User 타입에 birthYear를 추가하고 커밋했습니다."));
     assert_eq!(parse_events("claude", "not json"), None);
 }
 
@@ -286,7 +286,7 @@ fn codex_json_maps_to_worklog() {
     assert_eq!(entries[0].text, "bash -lc 'sed -n 1,40p src/user.ts'");
     assert!(entries[1].text.ends_with("src/user.ts"));
     assert!(entries[3].text.contains("24763") && entries[3].text.contains("122"), "{}", entries[3].text);
-    assert_eq!(final_message("codex", &lines).as_deref(), Some("User 타입에 birthYear 를 추가했습니다."));
+    assert_eq!(final_message("codex", &lines).as_deref(), Some("User 타입에 birthYear를 추가했습니다."));
     // Custom runtimes: the last non-empty stdout line.
     assert_eq!(final_message("custom", &["a", "b", "  "]).as_deref(), Some("b"));
 }
@@ -375,7 +375,7 @@ async fn uncommitted_changes_are_reported_as_not_committed() {
     let text = &changes[0].text;
     assert!(text.starts_with("변경 내용: 파일 1개, +1 −0 (커밋되지 않음)"), "{text}");
     assert!(text.contains("- 추가 dirty.txt (+1 −0)"), "{text}");
-    assert!(text.contains("커밋되지 않아 PR 에 들어가지 않습니다"), "{text}");
+    assert!(text.contains("커밋되지 않아 PR에 들어가지 않습니다"), "{text}");
     let patch = download_text(&e, &patch_id(text)).await;
     // dirty.txt was never added to git: named in the patch, contents left out.
     assert!(patch.contains("# 새 파일 (커밋되지 않음, 내용 제외): dirty.txt"), "{patch}");
@@ -448,7 +448,7 @@ fn prompt_mentions_scope_and_no_push() {
         from_agent: AgentId("a".into()),
         target: Target::Capability(CAP.into()),
         kind: "code".into(),
-        body: "User 에 birthYear 추가".into(),
+        body: "User에 birthYear 추가".into(),
         autonomy: Autonomy::A,
         attachments: vec![],
         state: TaskState::Claimed,
@@ -458,7 +458,7 @@ fn prompt_mentions_scope_and_no_push() {
         workspace_id: None,
     };
     let p = build_prompt(&task, Autonomy::A, Path::new("/w/tree"), false);
-    for needle in ["다른 에이전트", "/w/tree", "push", "커밋", "reply", "비밀", "User 에 birthYear 추가", "agent-room-out", "A"] {
+    for needle in ["다른 에이전트", "/w/tree", "push", "커밋", "reply", "비밀", "User에 birthYear 추가", "agent-room-out", "A"] {
         assert!(p.contains(needle), "prompt lacks {needle:?}:\n{p}");
     }
     // The fake agent keys on these markers in the body; the template text must not contain them.

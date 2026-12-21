@@ -175,7 +175,7 @@ fn read_claude_token(home: &Path, from_clipboard: bool) -> Result<()> {
     // The clipboard holds anything; only an `sk-ant-` value counts there.
     let found = if from_clipboard { cli::setup::extract_claude_token(&text) } else { cli::setup::parse_pasted_token(&text) };
     let Some(token) = found else {
-        anyhow::bail!(if from_clipboard { "클립보드에서 토큰을 찾지 못했습니다. `claude setup-token`이 보여 준 토큰(sk-ant- 로 시작)을 복사한 뒤 다시 실행해 주세요." } else { "토큰을 찾지 못했습니다. `claude setup-token`이 보여 준 토큰(sk-ant- 로 시작)을 붙여 넣어 주세요." });
+        anyhow::bail!(if from_clipboard { "클립보드에서 토큰을 찾지 못했습니다. `claude setup-token`이 보여 준 토큰(sk-ant-로 시작)을 복사한 뒤 다시 실행해 주세요." } else { "토큰을 찾지 못했습니다. `claude setup-token`이 보여 준 토큰(sk-ant-로 시작)을 붙여 넣어 주세요." });
     };
     let path = cli::save_claude_token(home, &token)?;
     println!("Claude 실행 토큰을 저장했습니다: {} (토큰 값은 보여 주지 않습니다)", path.display());

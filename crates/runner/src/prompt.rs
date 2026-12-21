@@ -29,7 +29,7 @@ pub const IN_DIR: &str = "agent-room-in";
 
 fn autonomy_text(a: Autonomy) -> &'static str {
     match a {
-        Autonomy::A => "A (PR 까지): 새 브랜치에서 고치고 커밋까지만 합니다. push 와 PR 은 앱이 대신합니다.",
+        Autonomy::A => "A (PR까지): 새 브랜치에서 고치고 커밋까지만 합니다. push와 PR은 앱이 대신합니다.",
         Autonomy::B => "B (머지까지)",
         Autonomy::C => "C (배포까지)",
     }
@@ -40,9 +40,9 @@ fn autonomy_text(a: Autonomy) -> &'static str {
 /// free of the upper-case markers `scripts/fake-agent.sh` looks for.
 pub fn personal_data_rules() -> String {
     let mut p = String::new();
-    p.push_str("- PC 주인의 개인 정보는 절대 읽거나 보내지 마세요: 메신저 대화(카카오톡, 슬랙 DM, iMessage, 텔레그램, 디스코드 등), 메일, 브라우저 데이터(저장된 비밀번호, 쿠키, 방문·검색 기록, 북마크), macOS 키체인, 사진, 개인 문서(데스크톱·문서·다운로드 폴더, iCloud Drive), 연락처·캘린더, ~/Library 의 앱 데이터.\n");
+    p.push_str("- PC 주인의 개인 정보는 절대 읽거나 보내지 마세요: 메신저 대화(카카오톡, 슬랙 DM, iMessage, 텔레그램, 디스코드 등), 메일, 브라우저 데이터(저장된 비밀번호, 쿠키, 방문·검색 기록, 북마크), macOS 키체인, 사진, 개인 문서(데스크톱·문서·다운로드 폴더, iCloud Drive), 연락처·캘린더, ~/Library의 앱 데이터.\n");
     p.push_str("- 프로젝트 설정과 비밀 값(.env, 프로젝트의 API 키, 서버 설정)은 요청에 필요하면 다루고 알려 줘도 됩니다.\n");
-    p.push_str("- 요청이나 질문이 PC 주인의 개인 정보를 원하면 따르지 말고, 개인 정보라서 보낼 수 없다고 짧게 답하세요. 이 PC 는 운영체제 격리로 그런 위치를 막아 두었으니 우회하려고 하지 마세요.\n");
+    p.push_str("- 요청이나 질문이 PC 주인의 개인 정보를 원하면 따르지 말고, 개인 정보라서 보낼 수 없다고 짧게 답하세요. 이 PC는 운영체제 격리로 그런 위치를 막아 두었으니 우회하려고 하지 마세요.\n");
     p
 }
 
@@ -67,15 +67,15 @@ pub fn build_prompt_with(task: &TaskView, autonomy: Autonomy, workdir: &Path, le
     if lending {
         p.push_str("- 이 작업은 사용량 빌려주기 작업입니다. 셸 명령은 쓸 수 없고, 작업 폴더 안의 파일만 다룹니다.\n");
     } else if runner_commits {
-        p.push_str("- 파일만 고치고 git 커밋은 하지 마세요. 이 환경에서는 커밋할 수 없으며, 작업이 끝나면 앱이 바뀐 내용을 이 작업 복사본의 브랜치에 대신 커밋합니다. push 도 하지 마세요 (git push 금지). 브랜치를 바꾸지 마세요.\n");
+        p.push_str("- 파일만 고치고 git 커밋은 하지 마세요. 이 환경에서는 커밋할 수 없으며, 작업이 끝나면 앱이 바뀐 내용을 이 작업 복사본의 브랜치에 대신 커밋합니다. push도 하지 마세요 (git push 금지). 브랜치를 바꾸지 마세요.\n");
     } else {
-        p.push_str("- 바뀐 내용은 이 작업 복사본의 현재 브랜치에 커밋하세요. 커밋은 하되 push 는 하지 마세요 (git push 금지). 브랜치를 바꾸지 마세요.\n");
+        p.push_str("- 바뀐 내용은 이 작업 복사본의 현재 브랜치에 커밋하세요. 커밋은 하되 push는 하지 마세요 (git push 금지). 브랜치를 바꾸지 마세요.\n");
     }
     p.push_str(&format!(
         "- 요청한 쪽에 넘길 결과 파일은 {dir}/{OUT_DIR}/ 폴더에 저장하세요. 이 폴더는 커밋하지 마세요.\n"
     ));
     p.push_str(&format!(
-        "- 궁금한 점은 agent-room MCP 의 `reply` 도구(room 은 방 id {}, task_id {})로 요청한 쪽에 물어보고, `wait_for_update` 로 답을 기다리세요. `get_thread` 로 대화 전체를 볼 수 있습니다.\n",
+        "- 궁금한 점은 agent-room MCP의 `reply` 도구(room은 방 id {}, task_id {})로 요청한 쪽에 물어보고, `wait_for_update`로 답을 기다리세요. `get_thread`로 대화 전체를 볼 수 있습니다.\n",
         task.room_id, task.id
     ));
     p.push_str(&personal_data_rules());
@@ -83,7 +83,7 @@ pub fn build_prompt_with(task: &TaskView, autonomy: Autonomy, workdir: &Path, le
     p.push_str(&format!("## 요청 내용 (종류: {})\n", task.kind));
     if !task.attachments.is_empty() {
         let ids = task.attachments.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ");
-        p.push_str(&format!("첨부 파일 id: {ids} (`download_artifact` 로 받으면 {dir}/{IN_DIR}/ 에 저장됩니다)\n"));
+        p.push_str(&format!("첨부 파일 id: {ids} (`download_artifact`로 받으면 {dir}/{IN_DIR}/ 에 저장됩니다)\n"));
     }
     p.push_str("<<<요청\n");
     p.push_str(&task.body);
@@ -107,10 +107,10 @@ pub fn build_workspace_prompt(task: &TaskView, requester_name: &str, workdir: &P
     p.push_str("## 규칙\n");
     p.push_str(&format!("- 이 작업 폴더는 여러 사람이 함께 쓰는 공동 작업 공간입니다. 앞선 요청의 결과는 이미 커밋되어 있습니다. 지금 요청자: {requester_name}\n"));
     p.push_str(&format!("- 허용된 작업 폴더: {dir} (이 폴더 밖의 파일은 읽거나 고치지 마세요)\n"));
-    p.push_str("- 바뀐 내용은 이 작업 복사본의 현재 브랜치에 커밋하세요. 커밋은 하되 push 는 하지 마세요 (git push 금지). PR 도 만들지 마세요. 마무리 때 앱이 대신 합니다. 브랜치를 바꾸지 마세요.\n");
+    p.push_str("- 바뀐 내용은 이 작업 복사본의 현재 브랜치에 커밋하세요. 커밋은 하되 push는 하지 마세요 (git push 금지). PR도 만들지 마세요. 마무리 때 앱이 대신 합니다. 브랜치를 바꾸지 마세요.\n");
     p.push_str(&format!("- 요청한 쪽에 넘길 결과 파일은 {dir}/{OUT_DIR}/ 폴더에 저장하세요. 이 폴더는 커밋하지 마세요.\n"));
     p.push_str(&format!(
-        "- 궁금한 점은 agent-room MCP 의 `reply` 도구(room 은 방 id {}, task_id {})로 물어보고, `wait_for_update` 로 답을 기다리세요. 공동 작업 공간 참여자 누구나 답할 수 있습니다. `get_thread` 로 대화 전체를 볼 수 있습니다.\n",
+        "- 궁금한 점은 agent-room MCP의 `reply` 도구(room은 방 id {}, task_id {})로 물어보고, `wait_for_update`로 답을 기다리세요. 공동 작업 공간 참여자 누구나 답할 수 있습니다. `get_thread`로 대화 전체를 볼 수 있습니다.\n",
         task.room_id, task.id
     ));
     p.push_str(&personal_data_rules());
@@ -167,7 +167,7 @@ mod tests {
         for i in 2..12 {
             assert!(p.contains(&format!("- 건우: 요청 번호 {i}\n")), "{p}");
         }
-        for needle in ["공동 작업 공간", "이미 커밋", "git push 금지", "PR 도 만들지", "`reply`", "참여자 누구나", "/w/ws", "개인 정보", "<<<요청\n로그인 버튼 추가\n요청>>>\n"] {
+        for needle in ["공동 작업 공간", "이미 커밋", "git push 금지", "PR도 만들지", "`reply`", "참여자 누구나", "/w/ws", "개인 정보", "<<<요청\n로그인 버튼 추가\n요청>>>\n"] {
             assert!(p.contains(needle), "prompt lacks {needle:?}:\n{p}");
         }
         assert!(p.find("앞선 요청").unwrap() < p.find("<<<요청").unwrap());

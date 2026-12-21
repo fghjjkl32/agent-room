@@ -546,7 +546,7 @@ pub fn setup_state_text(s: &SetupState, agents: &[Agent]) -> String {
             McpRegistration::Missing => "등록되지 않음",
         };
         let runner = match (a.agent, a.runner) {
-            (_, RunnerReady::OsUnsupported) => "이 Windows PC 는 동료의 요청을 실행하지 않습니다 (방에 요청을 보내고 결과를 받는 것만 할 수 있습니다)",
+            (_, RunnerReady::OsUnsupported) => "이 Windows PC는 동료의 요청을 실행하지 않습니다. 방에 요청을 보낼 수만 있습니다",
             (Agent::Claude, RunnerReady::Ready) => "준비됨 (Claude 실행 토큰: 저장됨)",
             (Agent::Claude, _) => "로그인 필요 (Claude 실행 토큰: 저장되지 않음)",
             (_, RunnerReady::Ready) => "준비됨 (로그인됨)",
@@ -670,7 +670,7 @@ mod tests {
     fn status_text_for_a_send_only_windows_pc() {
         let s = SetupState { agents: vec![AgentState { agent: Agent::Claude, path: Some(PathBuf::from("claude")), mcp: McpRegistration::Registered, runner: RunnerReady::OsUnsupported }] };
         let t = setup_state_text(&s, &[Agent::Claude]);
-        assert!(t.contains("일 받기: 이 Windows PC 는 동료의 요청을 실행하지 않습니다") && !t.contains("로그인"), "{t}");
+        assert!(t.contains("일 받기: 이 Windows PC는 동료의 요청을 실행하지 않습니다") && !t.contains("로그인"), "{t}");
         assert_eq!(RunnerReady::OsUnsupported.as_str(), "os_unsupported");
     }
 

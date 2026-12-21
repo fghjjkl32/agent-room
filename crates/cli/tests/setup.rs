@@ -274,5 +274,5 @@ fn windows_setup_registers_and_never_logs_in() {
     assert!(std::fs::read_to_string(dir.path().join(".codex").join("config.toml")).unwrap().contains("[mcp_servers.agent-room]"));
     assert!(!std::fs::read_to_string(&log).unwrap_or_default().contains("login"), "codex login ran");
     let status = String::from_utf8_lossy(&run(&["status", "--agent", "codex"]).stdout).into_owned();
-    assert!(status.contains("일 받기: 이 Windows PC 는 동료의 요청을 실행하지 않습니다"), "{status}");
+    assert!(status.contains("일 받기: 이 Windows PC는 동료의 요청을 실행하지 않습니다"), "{status}");
 }

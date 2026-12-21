@@ -156,7 +156,7 @@ impl TempIndex {
         let _ = std::fs::remove_file(&path);
         let real = abs(wt.git(&["rev-parse", "--git-path", "index"])?);
         if real.exists() {
-            std::fs::copy(&real, &path).with_context(|| format!("{} 를 복사하지 못했습니다", real.display()))?;
+            std::fs::copy(&real, &path).with_context(|| format!("{}를 복사하지 못했습니다", real.display()))?;
         }
         Ok(TempIndex(path))
     }
@@ -183,11 +183,11 @@ fn git_with(wt: &Worktree, args: &[&str], env: &[(&str, &std::ffi::OsStr)], stdi
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().context("git 을 실행하지 못했습니다")?;
+    let mut child = cmd.spawn().context("git을 실행하지 못했습니다")?;
     if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        pipe.write_all(input).context("git 에 입력을 넘기지 못했습니다")?;
+        pipe.write_all(input).context("git에 입력을 넘기지 못했습니다")?;
     }
-    let out = child.wait_with_output().context("git 을 실행하지 못했습니다")?;
+    let out = child.wait_with_output().context("git을 실행하지 못했습니다")?;
     if !out.status.success() {
         bail!("git {}: {}", args.join(" "), redact(String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -265,7 +265,7 @@ pub fn patch_bytes(patch: &str) -> (Vec<u8>, bool) {
         end -= 1;
     }
     let mut out = red[..end].to_string();
-    out.push_str(&format!("\n\n[Agent Room: 전체 diff 가 {}바이트를 넘어 여기서 잘랐습니다.]\n", PATCH_MAX_BYTES));
+    out.push_str(&format!("\n\n[Agent Room: 전체 diff가 {}바이트를 넘어 여기서 잘랐습니다.]\n", PATCH_MAX_BYTES));
     (out.into_bytes(), true)
 }
 
@@ -370,20 +370,20 @@ pub fn summary_text(c: &Changes, patch: &PatchRef) -> String {
             lines.push(format!("- 외 {}개", c.commits.len() - COMMIT_LINES_MAX));
         }
         if c.uncommitted_too {
-            lines.push("커밋되지 않은 변경도 남아 있습니다 (위 목록과 전체 diff 에는 포함되지 않음, PR 에도 들어가지 않습니다).".to_string());
+            lines.push("커밋되지 않은 변경도 남아 있습니다 (위 목록과 전체 diff에는 포함되지 않음, PR에도 들어가지 않습니다).".to_string());
         }
     } else {
-        lines.push("이 변경은 커밋되지 않아 PR 에 들어가지 않습니다. 받는 쪽 PC 의 작업 복사본에 남아 있습니다.".to_string());
+        lines.push("이 변경은 커밋되지 않아 PR에 들어가지 않습니다. 받는 쪽 PC의 작업 복사본에 남아 있습니다.".to_string());
         if !c.untracked.is_empty() {
-            lines.push(format!("새로 만든 파일 {}개는 커밋되지 않아 내용을 전체 diff 에서 뺐습니다.", c.untracked.len()));
+            lines.push(format!("새로 만든 파일 {}개는 커밋되지 않아 내용을 전체 diff에서 뺐습니다.", c.untracked.len()));
         }
     }
     lines.push(match patch {
         PatchRef::Uploaded { id, truncated } => {
             let cut = if *truncated { " (크기 제한으로 뒷부분을 잘랐습니다)" } else { "" };
-            format!("전체 diff: 결과물 {id}{cut}. MCP download_artifact 로 받을 수 있습니다.")
+            format!("전체 diff: 결과물 {id}{cut}. MCP download_artifact로 받을 수 있습니다.")
         }
-        PatchRef::Failed(e) => format!("전체 diff 를 올리지 못했습니다: {e}"),
+        PatchRef::Failed(e) => format!("전체 diff를 올리지 못했습니다: {e}"),
     });
     redact(&lines.join("\n"))
 }
@@ -477,9 +477,9 @@ mod tests {
 
         let text = summary_text(&c, &PatchRef::Failed("network".into()));
         assert!(text.starts_with("변경 내용: 파일 5개, +5 −3 (커밋되지 않음)"), "{text}");
-        assert!(text.contains("커밋되지 않아 PR 에 들어가지 않습니다"), "{text}");
-        assert!(text.contains("전체 diff 를 올리지 못했습니다: network"), "{text}");
-        assert!(text.contains("새로 만든 파일 3개는 커밋되지 않아 내용을 전체 diff 에서 뺐습니다"), "{text}");
+        assert!(text.contains("커밋되지 않아 PR에 들어가지 않습니다"), "{text}");
+        assert!(text.contains("전체 diff를 올리지 못했습니다: network"), "{text}");
+        assert!(text.contains("새로 만든 파일 3개는 커밋되지 않아 내용을 전체 diff에서 뺐습니다"), "{text}");
 
         // Untracked files are named in the patch, but their contents are left out.
         assert!(!d.path().join(".git/agent-room-changes-tracked.index").exists());
@@ -543,7 +543,7 @@ mod tests {
         assert!(c.committed && c.uncommitted_too);
         assert!(!c.patch.contains("changed again"), "{}", c.patch);
         let text = summary_text(&c, &PatchRef::Uploaded { id: ArtifactId("a".into()), truncated: false });
-        assert!(text.contains("diff 에는 포함되지 않음"), "{text}");
+        assert!(text.contains("diff에는 포함되지 않음"), "{text}");
     }
 
     #[test]

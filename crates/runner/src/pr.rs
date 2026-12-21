@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Exact failure text when no git account is configured for the host.
-pub const MISSING_CREDS_MESSAGE: &str = "PR 을 만들 Git 계정이 설정되어 있지 않습니다.";
+pub const MISSING_CREDS_MESSAGE: &str = "PR을 만들 Git 계정이 설정되어 있지 않습니다.";
 
 /// Keychain service holding the git host credentials.
 pub const KEYCHAIN_SERVICE: &str = "agent-room-git";
@@ -180,7 +180,7 @@ pub async fn open_pr(api: &ApiBases, host: &GitHost, creds: &HostCreds, branch: 
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         let shown: String = text.chars().take(ERROR_BODY_MAX).collect();
-        bail!("PR 을 만들지 못했습니다 (HTTP {}): {}", status.as_u16(), redact(&shown));
+        bail!("PR을 만들지 못했습니다 (HTTP {}): {}", status.as_u16(), redact(&shown));
     }
     let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| anyhow!("PR 응답을 읽지 못했습니다 (HTTP {})", status.as_u16()))?;
     url_of(&json).map(str::to_string).ok_or_else(|| anyhow!("PR 응답에 주소가 없습니다 (HTTP {})", status.as_u16()))
@@ -225,7 +225,7 @@ fn cut_title(line: &str) -> String {
 pub fn workspace_pr_body(snap: &WorkspaceSnapshot, items: &[WorkspaceItem], ai_setup: &[String]) -> String {
     let mut names: Vec<&str> = vec![snap.owner.name.as_str()];
     names.extend(snap.members.iter().filter(|m| m.member_id != snap.owner.member_id).map(|m| m.name.as_str()));
-    let mut body = format!("Agent Room 공동 작업 공간 \"{}\" 의 결과입니다.\n\n참여자: {}\n", snap.title.trim(), names.join(", "));
+    let mut body = format!("Agent Room 공동 작업 공간 \"{}\"의 결과입니다.\n\n참여자: {}\n", snap.title.trim(), names.join(", "));
     let done: Vec<&WorkspaceItem> = items.iter().filter(|i| i.state == ItemState::Done).collect();
     body.push_str("\n## 끝난 요청\n");
     if done.is_empty() {
@@ -243,7 +243,7 @@ pub fn workspace_pr_body(snap: &WorkspaceSnapshot, items: &[WorkspaceItem], ai_s
     }
     if !ai_setup.is_empty() {
         body.push_str(&format!(
-            "\n**검토 필요:** 이 PR 은 AI 도구 설정 파일을 바꿉니다. 합치면 저장소를 여는 사람의 PC 에서 격리 없이 실행될 수 있으니 내용을 꼭 확인해 주세요.\n{}\n",
+            "\n**검토 필요:** 이 PR은 AI 도구 설정 파일을 바꿉니다. 합치면 저장소를 여는 사람의 PC에서 격리 없이 실행될 수 있으니 내용을 꼭 확인해 주세요.\n{}\n",
             ai_setup.iter().map(|p| format!("- `{p}`")).collect::<Vec<_>>().join("\n")
         ));
     }
@@ -330,22 +330,22 @@ impl PrPostRun {
         let blocked = worktree::pushed_secrets(wt).context("올릴 파일을 검사하지 못했습니다")?;
         if !blocked.is_empty() {
             bail!(
-                "비밀 값이 들어 있을 수 있는 새 파일이 커밋에 있어 push 와 PR 을 하지 않았습니다. 작업 복사본은 남겨 두었습니다: {}\n{}",
+                "비밀 값이 들어 있을 수 있는 새 파일이 커밋에 있어 push와 PR을 하지 않았습니다. 작업 복사본은 남겨 두었습니다: {}\n{}",
                 wt.path.display(),
                 crate::exec::held_list(&blocked)
             );
         }
         // Everything that can say "no PR possible" comes before the push, so nothing is pushed in vain.
         let remote = git::origin_url(wt).await?;
-        let host = git::detect_host(&remote).ok_or_else(|| anyhow!("origin 이 GitHub 또는 Bitbucket 저장소가 아니어서 PR 을 만들 수 없습니다 ({}).", redact(&strip_userinfo(&remote))))?;
+        let host = git::detect_host(&remote).ok_or_else(|| anyhow!("origin이 GitHub 또는 Bitbucket 저장소가 아니어서 PR을 만들 수 없습니다 ({}).", redact(&strip_userinfo(&remote))))?;
         let creds = self.creds.get(HostKind::of(&host))?.ok_or_else(|| anyhow!(MISSING_CREDS_MESSAGE))?;
         let base = git::default_branch(wt).await;
-        git::push_branch(wt, &wt.branch).await.map_err(|e| anyhow!("브랜치 {} 를 푸시하지 못했습니다: {}", wt.branch, redact(&format!("{e:#}"))))?;
-        let mut pr_body = format!("{}\n\n---\nAgent Room 에서 {} 에이전트가 요청한 작업입니다 (작업 {}).", result.trim(), self.requester, task.id);
+        git::push_branch(wt, &wt.branch).await.map_err(|e| anyhow!("브랜치 {}를 푸시하지 못했습니다: {}", wt.branch, redact(&format!("{e:#}"))))?;
+        let mut pr_body = format!("{}\n\n---\nAgent Room에서 {} 에이전트가 요청한 작업입니다 (작업 {}).", result.trim(), self.requester, task.id);
         let setup = worktree::ai_setup_changes(wt).unwrap_or_default();
         if !setup.is_empty() {
             pr_body.push_str(&format!(
-                "\n\n**검토 필요:** 이 PR 은 AI 도구 설정 파일을 바꿉니다. 합치면 저장소를 여는 사람의 PC 에서 격리 없이 실행될 수 있으니 내용을 꼭 확인해 주세요.\n{}",
+                "\n\n**검토 필요:** 이 PR은 AI 도구 설정 파일을 바꿉니다. 합치면 저장소를 여는 사람의 PC에서 격리 없이 실행될 수 있으니 내용을 꼭 확인해 주세요.\n{}",
                 setup.iter().map(|p| format!("- `{p}`")).collect::<Vec<_>>().join("\n")
             ));
         }

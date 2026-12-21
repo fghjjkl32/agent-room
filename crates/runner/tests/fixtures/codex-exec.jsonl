@@ -6,5 +6,5 @@
 {"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"/Users/me/.agent-room/worktrees/01JTASK/src/user.ts","kind":"update"}],"status":"completed"}}
 {"type":"item.completed","item":{"id":"item_3","type":"command_execution","command":"bash -lc 'npm test'","aggregated_output":"3 passed\n","exit_code":0,"status":"completed"}}
 {"type":"item.completed","item":{"id":"item_4","type":"mcp_tool_call","server":"agent-room","tool":"get_thread","arguments":{"room":"개발팀","task_id":"01JTASK"},"result":{"content":[],"structured_content":null},"error":null,"status":"completed"}}
-{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"User 타입에 birthYear 를 추가했습니다."}}
+{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"User 타입에 birthYear를 추가했습니다."}}
 {"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122}}

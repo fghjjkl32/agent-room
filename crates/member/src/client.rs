@@ -727,7 +727,7 @@ fn is_windows_device_name(name: &str) -> bool {
 async fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, tokio::fs::File)> {
     let mut parts = Path::new(name).components();
     if !matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None)) {
-        return Err(MemberError::Io(format!("받은 파일 이름 '{name}' 은 쓸 수 없습니다")));
+        return Err(MemberError::Io(format!("받은 파일 이름 '{name}'은 쓸 수 없습니다")));
     }
     let p = Path::new(name);
     let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string());
@@ -735,7 +735,7 @@ async fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, tokio::fs::Fi
     for n in 0..1000 {
         let candidate = if n == 0 { dir.join(name) } else { dir.join(format!("{stem} ({n}){ext}")) };
         if candidate.parent() != Some(dir) {
-            return Err(MemberError::Io(format!("받은 파일 이름 '{name}' 은 쓸 수 없습니다")));
+            return Err(MemberError::Io(format!("받은 파일 이름 '{name}'은 쓸 수 없습니다")));
         }
         match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&candidate).await {
             Ok(f) => return Ok((candidate, f)),

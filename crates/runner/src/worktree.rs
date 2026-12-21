@@ -27,11 +27,11 @@ fn git_run(dir: &Path, pre: &[String], args: &[&str], stdin: Option<&[u8]>) -> R
     let mut cmd = Command::new("git");
     cmd.args(SAFE_GIT).arg("-C").arg(dir).args(pre).args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = cmd.spawn().context("git 을 실행하지 못했습니다")?;
+    let mut child = cmd.spawn().context("git을 실행하지 못했습니다")?;
     if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
-        pipe.write_all(input).context("git 에 입력을 넘기지 못했습니다")?;
+        pipe.write_all(input).context("git에 입력을 넘기지 못했습니다")?;
     }
-    let out = child.wait_with_output().context("git 을 실행하지 못했습니다")?;
+    let out = child.wait_with_output().context("git을 실행하지 못했습니다")?;
     if !out.status.success() {
         bail!("git {}: {}", args.join(" "), crate::worklog::redact(String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -64,14 +64,14 @@ pub fn branch_name(task: &TaskId) -> String {
 /// and keeps `agent-room-out/` and `agent-room-in/` out of git.
 pub fn create(source: &Path, home: &Path, task: &TaskId) -> Result<Worktree> {
     if !proto::is_safe_id(task.as_str()) {
-        bail!("작업 id '{task}' 가 올바르지 않습니다");
+        bail!("작업 id '{task}'가 올바르지 않습니다");
     }
     let base = git(source, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     let root = home.join("worktrees");
-    std::fs::create_dir_all(&root).with_context(|| format!("{} 를 만들지 못했습니다", root.display()))?;
+    std::fs::create_dir_all(&root).with_context(|| format!("{}를 만들지 못했습니다", root.display()))?;
     let path = root.join(task.as_str());
     let branch = branch_name(task);
-    let path_s = path.to_str().context("작업 복사본 경로가 UTF-8 이 아닙니다")?;
+    let path_s = path.to_str().context("작업 복사본 경로가 UTF-8이 아닙니다")?;
     // Left over from an earlier attempt at the same task (its lease ran out and the host handed
     // it back): start again from the owner's current HEAD.
     if path.exists() {
@@ -84,7 +84,7 @@ pub fn create(source: &Path, home: &Path, task: &TaskId) -> Result<Worktree> {
     git(source, &["worktree", "add", "--quiet", "-b", &branch, path_s, &base])?;
     exclude_run_dirs(&path)?;
     let workdir = if prefix.is_empty() { path.clone() } else { path.join(&prefix) };
-    std::fs::create_dir_all(&workdir).with_context(|| format!("{} 를 만들지 못했습니다", workdir.display()))?;
+    std::fs::create_dir_all(&workdir).with_context(|| format!("{}를 만들지 못했습니다", workdir.display()))?;
     let git_dir = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])?);
     let git_dir = git_dir.canonicalize().unwrap_or(git_dir);
     Ok(Worktree { path, branch, base, source: source.to_path_buf(), workdir, git_dir })
@@ -98,7 +98,7 @@ pub fn is_commit_hash(s: &str) -> bool {
 
 fn check_commit(s: &str) -> Result<()> {
     if !is_commit_hash(s) {
-        bail!("커밋 값 {s:?} 가 올바르지 않습니다");
+        bail!("커밋 값 {s:?}가 올바르지 않습니다");
     }
     Ok(())
 }
@@ -120,7 +120,7 @@ pub fn workspace_branch_exists(source: &Path, id: &WorkspaceId) -> bool {
 /// A reused worktree that is not on the workspace branch is put back on it.
 pub fn open_workspace(source: &Path, home: &Path, id: &WorkspaceId, base: Option<&str>) -> Result<Worktree> {
     if !proto::is_safe_id(id.as_str()) {
-        bail!("공동 작업 공간 id '{id}' 가 올바르지 않습니다");
+        bail!("공동 작업 공간 id '{id}'가 올바르지 않습니다");
     }
     if let Some(b) = base {
         check_commit(b)?;
@@ -129,10 +129,10 @@ pub fn open_workspace(source: &Path, home: &Path, id: &WorkspaceId, base: Option
     let path = dir.join("wt");
     let branch = workspace_branch(id);
     let prefix = git(source, &["rev-parse", "--show-prefix"])?;
-    let path_s = path.to_str().context("작업 복사본 경로가 UTF-8 이 아닙니다")?;
+    let path_s = path.to_str().context("작업 복사본 경로가 UTF-8이 아닙니다")?;
     let reuse = path.join(".git").is_file();
     if !reuse {
-        std::fs::create_dir_all(&dir).with_context(|| format!("{} 를 만들지 못했습니다", dir.display()))?;
+        std::fs::create_dir_all(&dir).with_context(|| format!("{}를 만들지 못했습니다", dir.display()))?;
         if path.exists() {
             let _ = git(source, &["worktree", "remove", "--force", path_s]);
             let _ = std::fs::remove_dir_all(&path);
@@ -159,7 +159,7 @@ pub fn open_workspace(source: &Path, home: &Path, id: &WorkspaceId, base: Option
     let head = git(&path, &["rev-parse", "HEAD"])?;
     let base = base.map(str::to_string).unwrap_or(head);
     let workdir = if prefix.is_empty() { path.clone() } else { path.join(&prefix) };
-    std::fs::create_dir_all(&workdir).with_context(|| format!("{} 를 만들지 못했습니다", workdir.display()))?;
+    std::fs::create_dir_all(&workdir).with_context(|| format!("{}를 만들지 못했습니다", workdir.display()))?;
     let git_dir = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"])?);
     let git_dir = git_dir.canonicalize().unwrap_or(git_dir);
     Ok(Worktree { path, branch, base, source: source.to_path_buf(), workdir, git_dir })
@@ -214,7 +214,7 @@ fn remove_stale_index_lock(wt: &Worktree) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         // Still held by a running git (access denied or ERROR_SHARING_VIOLATION): leave it.
         Err(e) if cfg!(windows) && (e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32)) => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("{} 를 지우지 못했습니다", lock.display())),
+        Err(e) => Err(e).with_context(|| format!("{}를 지우지 못했습니다", lock.display())),
     }
 }
 
@@ -244,7 +244,7 @@ fn exclude_run_dirs(worktree: &Path) -> Result<()> {
         text.push_str(&line);
         text.push('\n');
     }
-    std::fs::write(&file, text).with_context(|| format!("{} 를 쓰지 못했습니다", file.display()))
+    std::fs::write(&file, text).with_context(|| format!("{}를 쓰지 못했습니다", file.display()))
 }
 
 impl Worktree {
@@ -283,26 +283,26 @@ pub fn change_summary(wt: &Worktree) -> Result<Option<String>> {
 /// runner read a config of its choosing (fsmonitor, filters, credential helpers) outside the
 /// AI's sandbox.
 pub fn verify(wt: &Worktree) -> Result<()> {
-    let refuse = |why: &str| anyhow::anyhow!("작업 복사본 {} 의 git 연결이 바뀌어 더 진행하지 않았습니다 ({why}). 이 작업 복사본은 검사용으로 남겨 두었습니다.", wt.path.display());
+    let refuse = |why: &str| anyhow::anyhow!("작업 복사본 {}의 git 연결이 바뀌어 더 진행하지 않았습니다 ({why}). 이 작업 복사본은 검사용으로 남겨 두었습니다.", wt.path.display());
     let meta = std::fs::symlink_metadata(&wt.path).map_err(|_| refuse("작업 복사본 폴더가 없음"))?;
     if !meta.is_dir() {
         return Err(refuse("작업 복사본 폴더가 폴더가 아님"));
     }
     let gitfile = wt.path.join(".git");
-    let meta = std::fs::symlink_metadata(&gitfile).map_err(|_| refuse(".git 이 없음"))?;
+    let meta = std::fs::symlink_metadata(&gitfile).map_err(|_| refuse(".git이 없음"))?;
     if !meta.is_file() {
-        return Err(refuse(".git 이 파일이 아님"));
+        return Err(refuse(".git이 파일이 아님"));
     }
-    let text = std::fs::read_to_string(&gitfile).map_err(|_| refuse(".git 을 읽지 못함"))?;
+    let text = std::fs::read_to_string(&gitfile).map_err(|_| refuse(".git을 읽지 못함"))?;
     let target = text.trim().strip_prefix("gitdir:").map(str::trim).ok_or_else(|| refuse(".git 형식이 다름"))?;
     let target = if Path::new(target).is_absolute() { PathBuf::from(target) } else { wt.path.join(target) };
     let same = |p: &Path| p.canonicalize().is_ok_and(|c| c == wt.git_dir);
     if !same(&target) {
-        return Err(refuse(".git 이 다른 저장소를 가리킴"));
+        return Err(refuse(".git이 다른 저장소를 가리킴"));
     }
-    let reported = git(&wt.path, &["rev-parse", "--absolute-git-dir"]).map_err(|_| refuse("git 이 저장소를 찾지 못함"))?;
+    let reported = git(&wt.path, &["rev-parse", "--absolute-git-dir"]).map_err(|_| refuse("git이 저장소를 찾지 못함"))?;
     if !same(Path::new(&reported)) {
-        return Err(refuse("git 이 다른 저장소를 씀"));
+        return Err(refuse("git이 다른 저장소를 씀"));
     }
     Ok(())
 }
@@ -472,7 +472,7 @@ pub fn commit_all(wt: &Worktree, message: &str) -> Result<CommitOutcome> {
 
 /// Removes the worktree and its branch (Task 10 calls this after the PR step succeeded).
 pub fn remove(wt: &Worktree) -> Result<()> {
-    let path = wt.path.to_str().context("작업 복사본 경로가 UTF-8 이 아닙니다")?;
+    let path = wt.path.to_str().context("작업 복사본 경로가 UTF-8이 아닙니다")?;
     git(&wt.source, &["worktree", "remove", "--force", path])?;
     git(&wt.source, &["branch", "-D", &wt.branch])?;
     Ok(())

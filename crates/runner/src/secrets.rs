@@ -31,7 +31,7 @@ pub fn name_reason(path: &str) -> Option<&'static str> {
         return Some("인증 정보 파일(credentials)");
     }
     if name.contains("secret") {
-        return Some("이름에 secret 이 들어간 파일");
+        return Some("이름에 secret이 들어간 파일");
     }
     None
 }
@@ -53,7 +53,7 @@ pub fn content_reason(bytes: &[u8]) -> Option<String> {
             kinds.push(k);
         }
     }
-    (!kinds.is_empty()).then(|| format!("내용에 {} 로 보이는 값이 있음", kinds.join(", ")))
+    (!kinds.is_empty()).then(|| format!("내용에 {}처럼 보이는 값이 있음", kinds.join(", ")))
 }
 
 /// [`content_reason`] over all of `bytes`, not only the first [`SCAN_MAX_BYTES`]: scanned in

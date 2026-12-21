@@ -219,7 +219,7 @@ describe("Agents settings on Windows", () => {
     const ps = "& 'C:\\Users\\me\\AppData\\Local\\Programs\\Agent Room\\agent-room.exe' setup";
     await fireEvent.click(await screen.findByRole("button", { name: "AI 없이 터미널에서 직접 하기" }));
     const line = await screen.findByText(ps);
-    expect(screen.getByText(/PowerShell\(시작 메뉴에서 PowerShell 검색\)/)).toBeTruthy();
+    expect(screen.getByText(/PowerShell은 시작 메뉴에서 검색해 열 수 있습니다/)).toBeTruthy();
     expect(screen.queryByText(/응용 프로그램 → 유틸리티/)).toBeNull();
     const write = vi.fn(() => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
@@ -227,10 +227,10 @@ describe("Agents settings on Windows", () => {
     expect(write).toHaveBeenCalledWith(ps);
     await fireEvent.click(screen.getByRole("button", { name: "연결 프롬프트 복사" }));
     expect(write).toHaveBeenLastCalledWith(expect.stringContaining("PowerShell: & 'C:\\Users\\me\\AppData\\Local\\Programs\\Agent Room\\agent-room.exe' setup --agent <도구>"));
-    expect(screen.getByText(/이 Windows PC 는 동료의 요청을 실행하지 않습니다\. Windows 에서는 아직 운영체제 격리로/)).toBeTruthy();
-    expect(screen.getAllByText(/이 Windows PC 는 방에 요청을 보낼 수 있고, 동료의 요청은 실행하지 않습니다\./).length).toBe(2);
+    expect(screen.getByText(/이 Windows PC는 동료의 요청을 실행하지 않습니다\. Windows에서는 아직 AI를 운영체제 격리/)).toBeTruthy();
+    expect(screen.getAllByText(/이 Windows PC는 방에 요청을 보낼 수 있지만 동료의 요청은 실행하지 않습니다\./).length).toBe(2);
     expect(screen.getByText(/알림 영역\(작업 표시줄 오른쪽\)/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "PATH 에 추가" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "PATH에 추가" })).toBeTruthy();
     expect(screen.queryByText("Claude 실행 토큰을 직접 붙여 넣기")).toBeNull();
     expect(screen.queryByText(/키체인|메뉴 막대/)).toBeNull();
   });
