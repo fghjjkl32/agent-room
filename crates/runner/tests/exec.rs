@@ -1129,7 +1129,7 @@ fn built_in_claude_needs_a_run_token() {
     let dir = tempfile::tempdir().unwrap();
     let agent = |runtime: &str, template: Option<&str>| AgentCfg { name: "a".into(), runtime: runtime.into(), command_template: template.map(str::to_string), capability: vec![] };
     let err = claude_login_env(dir.path(), &agent("claude", None)).unwrap_err();
-    assert!(err.contains("claude setup-token") && err.contains("agent-room claude-token"), "{err}");
+    assert!(err.contains("agent-room claude-login") && err.contains("AI 연결"), "{err}");
     assert_eq!(claude_login_env(dir.path(), &agent("codex", None)), Ok(None));
     assert_eq!(claude_login_env(dir.path(), &agent("claude", Some("sh x.sh"))), Ok(None));
     std::fs::write(dir.path().join(CLAUDE_TOKEN_FILE), "sk-ant-oat01-abc\n").unwrap();
