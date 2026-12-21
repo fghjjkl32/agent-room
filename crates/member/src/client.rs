@@ -531,7 +531,9 @@ impl RoomClient {
         let io = |e: std::io::Error| MemberError::Io(format!("{}: {e}", dest.display()));
         let resp = check(self.req(reqwest::Method::GET, &format!("/v1/artifacts/{id}")).send().await.map_err(net_err)?).await?;
         let out = tokio::fs::File::create(dest).await.map_err(io)?;
-        write_body(resp, out, dest).await
+        let size = write_body(resp, out, dest).await?;
+        mark_downloaded(dest);
+        Ok(size)
     }
 
     /// Streams an artifact into `dir` under the name the uploader gave it (from
@@ -549,6 +551,7 @@ impl RoomClient {
         tokio::fs::create_dir_all(dir).await.map_err(|e| MemberError::Io(format!("{}: {e}", dir.display())))?;
         let (path, out) = create_unique(dir, &name).await?;
         write_body(resp, out, &path).await?;
+        mark_downloaded(&path);
         Ok(path)
     }
 
@@ -697,20 +700,43 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Keeps only a plain base name: no separators, no `.`/`..`, no control characters.
+/// A bare file name that is safe on every OS, or `None`: the last path segment with control
+/// characters dropped, the characters Windows refuses (`: < > " | ? *`) turned into `_`, and
+/// surrounding blanks and trailing dots removed. `.`, `..` and Windows device names (`CON`,
+/// `nul.txt`, ...) are refused. Without this, `C:x.exe` would be drive-relative on Windows and
+/// land in the process's current folder.
 fn safe_file_name(name: &str) -> Option<String> {
-    let base = name.rsplit(['/', '\\']).next()?.trim();
-    let clean: String = base.chars().filter(|c| !c.is_control()).collect();
-    (!clean.is_empty() && clean != "." && clean != "..").then_some(clean)
+    let base = name.rsplit(['/', '\\']).next()?;
+    let clean: String = base.chars().filter(|c| !c.is_control()).map(|c| if matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*') { '_' } else { c }).collect();
+    let clean = clean.trim().trim_end_matches(['.', ' ']);
+    (!clean.is_empty() && !is_windows_device_name(clean)).then(|| clean.to_string())
 }
 
-/// Creates `dir/name`, or `dir/stem (n).ext` if taken, atomically (`create_new`).
+/// `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`-`COM9`, `LPT1`-`LPT9`, in any case and
+/// with any extension: Windows opens the device instead of a file.
+fn is_windows_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
+    match stem.as_str() {
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" => true,
+        s => (s.starts_with("com") || s.starts_with("lpt")) && matches!(&s[3..], "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"),
+    }
+}
+
+/// Creates `dir/name`, or `dir/stem (n).ext` if taken, atomically (`create_new`). `name` must be a
+/// single plain file name, and every candidate must land directly in `dir`.
 async fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, tokio::fs::File)> {
+    let mut parts = Path::new(name).components();
+    if !matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None)) {
+        return Err(MemberError::Io(format!("받은 파일 이름 '{name}' 은 쓸 수 없습니다")));
+    }
     let p = Path::new(name);
     let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string());
     let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     for n in 0..1000 {
         let candidate = if n == 0 { dir.join(name) } else { dir.join(format!("{stem} ({n}){ext}")) };
+        if candidate.parent() != Some(dir) {
+            return Err(MemberError::Io(format!("받은 파일 이름 '{name}' 은 쓸 수 없습니다")));
+        }
         match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&candidate).await {
             Ok(f) => return Ok((candidate, f)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -718,6 +744,19 @@ async fn create_unique(dir: &Path, name: &str) -> Result<(PathBuf, tokio::fs::Fi
         }
     }
     Err(MemberError::Io(format!("{}: 같은 이름의 파일이 너무 많습니다", dir.join(name).display())))
+}
+
+/// Marks a downloaded file as coming from another computer (Mark-of-the-Web, zone 3), so Windows
+/// warns before running it. Best effort; elsewhere nothing is done.
+fn mark_downloaded(path: &Path) {
+    #[cfg(windows)]
+    {
+        let mut ads = path.as_os_str().to_owned();
+        ads.push(":Zone.Identifier");
+        let _ = std::fs::write(ads, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 async fn ws_connect(inner: &Inner) -> std::result::Result<WsStream, tokio_tungstenite::tungstenite::Error> {
@@ -921,5 +960,34 @@ mod tests {
         assert_eq!(safe_file_name("..\\x.txt").as_deref(), Some("x.txt"));
         assert_eq!(safe_file_name(".."), None);
         assert_eq!(safe_file_name(""), None);
+    }
+
+    #[test]
+    fn file_names_windows_would_misread_are_cleaned_or_refused() {
+        assert_eq!(safe_file_name("C:powershell.exe").as_deref(), Some("C_powershell.exe"));
+        assert_eq!(safe_file_name("a<b>.txt").as_deref(), Some("a_b_.txt"));
+        assert_eq!(safe_file_name("x:Zone.Identifier").as_deref(), Some("x_Zone.Identifier"));
+        assert_eq!(safe_file_name("report. . ").as_deref(), Some("report"));
+        assert_eq!(safe_file_name("보고서 (최종).hwp").as_deref(), Some("보고서 (최종).hwp"));
+        assert_eq!(safe_file_name("notes.txt").as_deref(), Some("notes.txt"));
+        assert_eq!(safe_file_name("console.log").as_deref(), Some("console.log"));
+        assert_eq!(safe_file_name("COM10.txt").as_deref(), Some("COM10.txt"));
+        for bad in ["CON", "con", "nul.txt", "NUL .tar.gz", "Aux", "PRN.md", "COM1", "lpt9.log", "CONOUT$", "conin$.txt", ".", "...", "  "] {
+            assert_eq!(safe_file_name(bad), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn create_unique_refuses_anything_but_a_plain_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in ["..", "a/b.txt", "/etc/x", "", "."] {
+            assert!(create_unique(dir.path(), bad).await.is_err(), "{bad}");
+        }
+        #[cfg(windows)]
+        assert!(create_unique(dir.path(), "C:x.exe").await.is_err());
+        let (p, _) = create_unique(dir.path(), "명세.txt").await.unwrap();
+        assert_eq!(p.parent(), Some(dir.path()));
+        let (p2, _) = create_unique(dir.path(), "명세.txt").await.unwrap();
+        assert_eq!(p2.file_name().unwrap(), "명세 (1).txt");
     }
 }

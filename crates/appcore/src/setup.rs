@@ -134,7 +134,7 @@ pub fn path_list_with(path_list: &str, dir: &Path) -> Option<String> {
 
 /// PowerShell, without the user's profile scripts and with UTF-8 output (Korean folder names).
 fn powershell(script: &str) -> std::process::Command {
-    let mut c = std::process::Command::new("powershell");
+    let mut c = std::process::Command::new(member::windows_system_tool(r"WindowsPowerShell\v1.0\powershell.exe"));
     c.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(format!("[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; {script}"));
     c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]

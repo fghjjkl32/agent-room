@@ -12,5 +12,5 @@ pub use error::{MemberError, Result};
 pub use net::{local_ifaces, network_notice, same_subnet, IfaceAddr, NetHint};
 pub use state::{
     agent_room_home, forget_room, secure_new_home, load_saved_rooms, save_room, FileTokenStore, KeychainTokenStore, MemoryTokenStore, SavedRoom,
-    TokenStore, KEYCHAIN_SERVICE,
+    TokenStore, KEYCHAIN_SERVICE, windows_system_tool,
 };

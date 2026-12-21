@@ -72,7 +72,9 @@ impl Fixture {
         b.register_agents(&[reg("web", vec![]), reg("b-agent", vec![cap("web"), cap("proj")])]).await.unwrap();
 
         let downloads = dl.path().join("받은 파일");
-        let a_reg = Arc::new(RoomRegistry::new(USER_TOKEN).with_download_dir(&downloads));
+        // A home of its own: on Windows the temp folders are inside the real home's AppData,
+        // where attachments are refused.
+        let a_reg = Arc::new(RoomRegistry::new(USER_TOKEN).with_download_dir(&downloads).with_user_home(home.path()));
         a_reg.add_room("테스트방", a.clone());
         let b_reg = Arc::new(RoomRegistry::new(USER_TOKEN).with_download_dir(&downloads));
         b_reg.add_room("테스트방", b.clone());

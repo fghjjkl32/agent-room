@@ -153,7 +153,7 @@ fn read_claude_token(home: &Path, from_clipboard: bool) -> Result<()> {
     use std::io::{IsTerminal, Read};
     let text = if from_clipboard {
         let mut cmd = if cfg!(windows) {
-            let mut c = std::process::Command::new("powershell");
+            let mut c = std::process::Command::new(member::windows_system_tool(r"WindowsPowerShell\v1.0\powershell.exe"));
             // UTF-8 out, so a Korean clipboard does not come back in the console code page.
             c.args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; Get-Clipboard -Raw"]);
             c

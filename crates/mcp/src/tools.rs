@@ -62,7 +62,8 @@ pub struct SendRequestArgs {
     body: String,
     /// "A" (open a PR, default), "B" (merge) or "C" (deploy). v1 runs only A.
     autonomy: Option<String>,
-    /// Artifact ids, or absolute paths (`/...` or `~/...`) of local files to upload and attach.
+    /// Artifact ids, or absolute paths (`/...`, `~/...`, on Windows also `C:\...`) of local files to
+    /// upload and attach.
     /// Files in hidden folders of the home, in the Agent Room folder, symlinks, or outside the
     /// member's `[access]` folders are refused.
     attachments: Option<Vec<String>>,
@@ -304,9 +305,9 @@ impl McpServer {
         };
         let mut attachments = Vec::new();
         for item in a.attachments.unwrap_or_default() {
-            // Anything path-like is a local file and must pass the checks; it never falls back to
-            // being an artifact id.
-            if item.starts_with('/') || item.starts_with('~') {
+            // Anything that is not an id (`/`, `\`, `:`, `~`, `.`) is a local file and must pass the
+            // checks; it never falls back to being an artifact id (`C:\x` on Windows).
+            if !proto::is_safe_id(&item) {
                 let path = match self.reg.check_attachment(&item) {
                     Ok(p) => p,
                     Err(m) => return fail(m),

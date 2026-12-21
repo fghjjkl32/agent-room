@@ -20,14 +20,19 @@ const MAX_NAME_BYTES: usize = 200;
 /// Longest `task_id` form field accepted.
 const MAX_FIELD_BYTES: usize = 256;
 
-/// Basename only: path separators, `..`, control characters and surrounding blanks are dropped;
-/// `file` if nothing usable is left.
+/// Basename only: path separators, control characters, surrounding blanks and trailing dots are
+/// dropped, and the characters Windows refuses (`: < > " | ? *`) become `_`; `file` if nothing
+/// usable is left. A Windows device name (`CON`, `nul.txt`, ...) gets a leading `_`. Members save
+/// files under this name, so it must not be drive-relative (`C:x.exe`) or a device on Windows.
 pub(crate) fn sanitize_filename(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = base.chars().filter(|c| !c.is_control()).collect();
-    let mut name = cleaned.trim().to_string();
-    if name.is_empty() || name == "." || name == ".." {
+    let cleaned: String = base.chars().filter(|c| !c.is_control()).map(|c| if matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*') { '_' } else { c }).collect();
+    let mut name = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
+    if name.is_empty() {
         return "file".into();
+    }
+    if is_windows_device_name(&name) {
+        name.insert(0, '_');
     }
     if name.len() > MAX_NAME_BYTES {
         let mut cut = MAX_NAME_BYTES;
@@ -37,6 +42,16 @@ pub(crate) fn sanitize_filename(raw: &str) -> String {
         name.truncate(cut);
     }
     name
+}
+
+/// `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`-`COM9`, `LPT1`-`LPT9`, in any case and
+/// with any extension.
+fn is_windows_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
+    match stem.as_str() {
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" => true,
+        s => (s.starts_with("com") || s.starts_with("lpt")) && matches!(&s[3..], "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"),
+    }
 }
 
 /// `attachment; filename="<ascii fallback>"` plus RFC 5987 `filename*` when the name needs it.
@@ -242,5 +257,14 @@ mod tests {
         assert_eq!(sanitize_filename(""), "file");
         assert_eq!(sanitize_filename("a\nb.txt"), "ab.txt");
         assert!(sanitize_filename(&"가".repeat(300)).len() <= MAX_NAME_BYTES);
+        assert_eq!(sanitize_filename("C:powershell.exe"), "C_powershell.exe");
+        assert_eq!(sanitize_filename("a<b>|?*\"c\".txt"), "a_b_____c_.txt");
+        assert_eq!(sanitize_filename("x. . "), "x");
+        assert_eq!(sanitize_filename("..."), "file");
+        assert_eq!(sanitize_filename("CON"), "_CON");
+        assert_eq!(sanitize_filename("nul.txt"), "_nul.txt");
+        assert_eq!(sanitize_filename("lpt3.log"), "_lpt3.log");
+        assert_eq!(sanitize_filename("console.log"), "console.log");
+        assert_eq!(sanitize_filename("보고서 (최종).hwp"), "보고서 (최종).hwp");
     }
 }

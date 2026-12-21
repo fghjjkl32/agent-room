@@ -190,6 +190,8 @@ Windows PC 는 방을 만들고(방장), 방에 참여하고, 내 AI 도구로 �
 - `runner.toml` 에 `[privacy] unsafe_no_sandbox = true` 를 적어도 Windows 에서는 무시하고 경고를 표시합니다.
 - `agent-room setup` 은 Windows 에서 러너용 로그인(`claude setup-token` 창)을 열지 않고, `agent-room claude-login` 은 이유를 알리고 끝납니다. 실행하지 않을 AI 를 위한 토큰을 만들 필요가 없기 때문입니다.
 - Agent Room 저장 폴더(`%USERPROFILE%\.agent-room`)는 처음 만들 때 `icacls` 로 상속 권한을 끊고, 내 계정과 SYSTEM 만 접근할 수 있게 합니다. 이 폴더에는 로컬 MCP 토큰, 방 토큰, 방장 PC 의 인증서 키가 들어 있습니다. 권한을 바꾸지 못하면 경고 한 줄을 표시하고, 사용자 프로필 폴더가 원래 가진 권한(내 계정만 접근)에 맡깁니다.
+- 내 AI 도구가 요청에 파일을 첨부할 때 네트워크 폴더(`\\서버\공유`)의 파일은 `runner.toml` 의 `[access]` 에 그 폴더를 적어야만 보냅니다. `[access]` 에 폴더를 적지 않았다면 다른 드라이브, `C:\Users\Public`, OneDrive·Dropbox 같은 동기화 폴더의 파일도 보내지 않습니다.
+- 받은 파일은 Windows 가 경로나 장치로 읽는 이름(`C:` 가 붙은 이름, `CON`, `nul.txt` 등)을 고치거나 거부한 뒤 받은 파일 폴더에만 저장하고, 다른 PC 에서 온 파일이라는 표시(Mark-of-the-Web)를 붙입니다.
 - 방에 들어오는 절차와 통신은 macOS 와 같습니다. 방장 승인, 초대 코드, TLS 인증서 확인, 로컬 MCP 토큰이 그대로 적용됩니다.
 
 ### 8.2 Windows 에서 지키지 않는 것

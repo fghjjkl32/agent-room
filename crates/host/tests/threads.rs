@@ -257,11 +257,12 @@ async fn artifact_name_is_sanitized() {
     assert!(cd.starts_with("attachment; filename=\"passwd\""), "{cd}");
     assert_eq!(r.bytes().await.unwrap().as_ref(), b"secret");
 
+    // `"` is one of the characters Windows refuses in file names, so it is stored as `_`.
     let r = upload(&f, &f.t_work, "보고서 \"v2\".txt", b"x".to_vec(), None).await;
     let id = r.json::<serde_json::Value>().await.unwrap()["artifact_id"].as_str().unwrap().to_string();
     let r = f.c.get(url(&f.h, &format!("/v1/artifacts/{id}"))).bearer_auth(&f.t_req).send().await.unwrap();
     let cd = r.headers()["content-disposition"].to_str().unwrap().to_string();
-    assert!(cd.is_ascii() && cd.contains("filename*=UTF-8''%EB%B3%B4%EA%B3%A0%EC%84%9C%20%22v2%22.txt"), "{cd}");
+    assert!(cd.is_ascii() && cd.contains("filename*=UTF-8''%EB%B3%B4%EA%B3%A0%EC%84%9C%20_v2_.txt"), "{cd}");
     assert!(!cd.contains("\"v2\""), "{cd}");
     // Unknown id and missing token.
     assert_eq!(f.c.get(url(&f.h, "/v1/artifacts/nope")).bearer_auth(&f.t_req).send().await.unwrap().status(), 404);

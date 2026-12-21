@@ -51,8 +51,7 @@ pub fn agent_room_home(explicit: Option<&Path>) -> PathBuf {
     if let Some(p) = std::env::var_os("AGENT_ROOM_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(p);
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    home.join(".agent-room")
+    proto::user_home().join(".agent-room")
 }
 
 /// Makes a missing Agent Room home. On Windows it is then limited to its owner and SYSTEM
@@ -74,7 +73,7 @@ pub fn secure_new_home(home: &Path) -> Option<String> {
         })
     });
     let ok = user.is_some_and(|u| {
-        let mut c = hidden("icacls");
+        let mut c = hidden(windows_system_tool("icacls.exe"));
         c.args(icacls_args(home, &u)).stdout(std::process::Stdio::null());
         c.status().is_ok_and(|s| s.success())
     });
@@ -89,17 +88,25 @@ pub fn icacls_args(home: &Path, user: &str) -> Vec<std::ffi::OsString> {
 
 /// The current user's SID from `whoami /user /fo csv /nh` (`"pc\\kim","S-1-5-21-…"`).
 fn windows_user_sid() -> Option<String> {
-    let out = hidden("whoami").args(["/user", "/fo", "csv", "/nh"]).output().ok()?;
+    let out = hidden(windows_system_tool("whoami.exe")).args(["/user", "/fo", "csv", "/nh"]).output().ok()?;
     out.status.success().then(|| parse_whoami_sid(&String::from_utf8_lossy(&out.stdout))).flatten()
 }
 
 /// A command with no stdin or stderr and, on Windows, no console window (the desktop app has none).
-fn hidden(program: &str) -> std::process::Command {
+fn hidden(program: PathBuf) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
     c
+}
+
+/// `%SystemRoot%\System32\<rel>` (`C:\Windows` when `SystemRoot` is unset or not absolute).
+/// Windows tools are run by full path because a bare name is looked up in the app's own folder
+/// (and the current folder) before `PATH`.
+pub fn windows_system_tool(rel: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join(rel)
 }
 
 /// The SID in one line of `whoami /user /fo csv /nh` output.

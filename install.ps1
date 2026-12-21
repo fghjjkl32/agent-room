@@ -41,6 +41,10 @@ function Install-AgentRoom {
   $AppDir = [IO.Path]::GetFullPath($AppDir).TrimEnd('\')
   $AppExe = Join-Path $AppDir 'agent-room-app.exe'
   $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Agent Room.lnk'
+  # AGENT_ROOM_APP_DIR may name a folder of the user's own: only a folder holding the app is replaced or removed.
+  if ((Test-Path -LiteralPath $AppDir) -and -not (Test-Path -LiteralPath $AppExe)) {
+    throw "$AppDir 에 agent-room-app.exe 가 없어 Agent Room 설치 폴더가 아닌 것으로 보고 건드리지 않았습니다. AGENT_ROOM_APP_DIR 을 확인해 주세요."
+  }
 
   # Only the app started from $AppDir (never another copy). An `agent-room serve` started from the
   # command line is the user's own process; it keeps the old agent-room.exe open (see Move-Item below).

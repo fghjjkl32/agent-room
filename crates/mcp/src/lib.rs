@@ -203,7 +203,7 @@ pub fn default_download_dir() -> PathBuf {
 }
 
 fn user_home_dir() -> PathBuf {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default()
+    proto::user_home()
 }
 
 fn canonical_or_same(p: &Path) -> PathBuf {
@@ -211,20 +211,25 @@ fn canonical_or_same(p: &Path) -> PathBuf {
 }
 
 /// Validates a local file a user session wants to upload with `send_request` and returns its
-/// canonical path. `path` must start with `/` or `~/`. Refused (Korean error):
+/// canonical path. `path` must start with `/` or `~/` (on Windows also `C:\`, `\\server` or `~\`).
+/// Refused (Korean error):
 /// - a symlink (checked on the given path), or anything that is not a regular file;
 /// - anything inside the Agent Room home (`agent_room_home`, canonicalized);
 /// - anything below `user_home` with a hidden component (`.ssh`, `.aws`, `.config`, ...);
 /// - when `folders` holds folder rules (repo rules are ignored): anything outside all of them;
 /// - when it holds none: personal folders, files directly in the home folder, `/Users/Shared` and
-///   `/Volumes`.
+///   `/Volumes`; on Windows also cloud sync folders (`OneDrive - …`, Dropbox, ...), other drives
+///   than the profile's and `C:\Users\Public`;
+/// - on Windows, a network path (`\\server\share`) unless a folder rule names that network folder.
 pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, folders: &[proto::ScopeRule]) -> Result<PathBuf, String> {
     let given = if path == "~" {
         user_home.to_path_buf()
-    } else if let Some(rest) = path.strip_prefix("~/") {
+    } else if let Some(rest) = path.strip_prefix("~/").or(if cfg!(windows) { path.strip_prefix("~\\") } else { None }) {
         user_home.join(rest)
-    } else if path.starts_with('/') {
+    } else if path.starts_with('/') || (cfg!(windows) && Path::new(path).is_absolute()) {
         PathBuf::from(path)
+    } else if cfg!(windows) {
+        return Err(format!("첨부 파일 '{path}' 는 C:\\ 나 ~/ 로 시작하는 절대 경로여야 합니다."));
     } else {
         return Err(format!("첨부 파일 '{path}' 는 / 나 ~/ 로 시작하는 절대 경로여야 합니다."));
     };
@@ -242,9 +247,15 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
         return Err(refused());
     }
     let home = canonical_or_same(user_home);
-    if let Ok(rest) = canonical.strip_prefix(&home) {
+    // The first folder below the home, if the file is in the home.
+    let top = canonical.strip_prefix(&home).ok().map(|rest| {
         // Windows keeps app data (browsers, messengers, mail) in `~/AppData`, not in dot folders.
-        if rest.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) || (cfg!(windows) && rest.starts_with("AppData")) {
+        let hidden = rest.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+        let top = rest.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned());
+        (hidden, top)
+    });
+    if let Some((hidden, top)) = &top {
+        if *hidden || (cfg!(windows) && top.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("AppData"))) {
             return Err(refused());
         }
     }
@@ -258,6 +269,10 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
             proto::ScopeRule::Repo(_) => None,
         })
         .collect();
+    #[cfg(windows)]
+    if is_network_path(&canonical) && !folders.iter().map(|d| canonical_or_same(d)).any(|d| is_network_path(&d) && canonical.starts_with(&d)) {
+        return Err(format!("첨부 파일 '{path}' 은 네트워크 폴더에 있어 보낼 수 없습니다. 보내려면 runner.toml 의 [access] allow 에 그 네트워크 폴더를 적어 주세요."));
+    }
     if !folders.is_empty() && !folders.iter().any(|dir| canonical.starts_with(canonical_or_same(dir))) {
         return Err(refused());
     }
@@ -265,13 +280,60 @@ pub fn check_attachment(path: &str, agent_room_home: &Path, user_home: &Path, fo
     // home folder itself (keys, screenshots), shared folders and external disks stay on the PC.
     let loose_in_home = canonical.parent() == Some(home.as_path());
     let shared = ["/Users/Shared", "/Volumes"].iter().any(|d| canonical.starts_with(d));
-    let windows_personal = cfg!(windows) && ["Videos", "OneDrive"].iter().any(|f| canonical.starts_with(home.join(f)));
-    if folders.is_empty() && (loose_in_home || shared || windows_personal || proto::PERSONAL_FOLDERS.iter().any(|f| canonical.starts_with(home.join(f)))) {
+    let personal = top.as_ref().and_then(|(_, t)| t.as_deref()).is_some_and(|t| {
+        if cfg!(windows) {
+            is_windows_personal_folder(t)
+        } else {
+            proto::PERSONAL_FOLDERS.contains(&t)
+        }
+    });
+    if folders.is_empty() && (loose_in_home || shared || personal || windows_off_profile(&canonical, &home)) {
         return Err(format!(
-            "첨부 파일 '{path}' 은 개인 폴더(데스크톱, 문서, 다운로드, 사진, 동영상, 음악, Library, 홈 폴더 바로 아래, 공유 폴더, 외장 디스크)에 있어 보낼 수 없습니다. 프로젝트 폴더로 옮기거나 runner.toml 의 [access] allow 에 그 폴더를 적어 주세요."
+            "첨부 파일 '{path}' 은 개인 폴더(데스크톱, 문서, 다운로드, 사진, 동영상, 음악, Library, OneDrive 같은 동기화 폴더, 홈 폴더 바로 아래, 공유 폴더, 외장 디스크, 다른 드라이브)에 있어 보낼 수 없습니다. 프로젝트 폴더로 옮기거나 runner.toml 의 [access] allow 에 그 폴더를 적어 주세요."
         ));
     }
     Ok(canonical)
+}
+
+/// Whether a folder directly in a Windows profile holds personal or synced files: the library
+/// folders and the cloud sync folders (`OneDrive`, `OneDrive - Contoso`, Dropbox, ...). Any case.
+fn is_windows_personal_folder(name: &str) -> bool {
+    const NAMES: [&str; 16] = [
+        "desktop", "documents", "downloads", "pictures", "music", "videos", "favorites", "contacts", "links", "saved games", "searches", "3d objects", "dropbox",
+        "google drive", "icloud drive", "iclouddrive",
+    ];
+    let n = name.to_lowercase();
+    n.starts_with("onedrive") || NAMES.contains(&n.as_str())
+}
+
+/// Windows only: a path with no drive letter (`\\server\share`, `\\?\UNC\…`, `\\.\device`).
+#[cfg(windows)]
+fn is_network_path(p: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    !matches!(p.components().next(), Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+}
+
+/// Windows only: not on the profile's drive (USB sticks, mapped and network drives), or in the
+/// shared `C:\Users\Public`. `home` is canonical.
+fn windows_off_profile(canonical: &Path, home: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let drive = |p: &Path| match p.components().next() {
+            Some(Component::Prefix(x)) => match x.kind() {
+                Prefix::Disk(d) | Prefix::VerbatimDisk(d) => Some(d.to_ascii_uppercase()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let public = home.parent().map(|users| users.join("Public"));
+        drive(canonical).is_none() || drive(canonical) != drive(home) || public.is_some_and(|p| canonical.starts_with(p))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (canonical, home);
+        false
+    }
 }
 
 /// Reads `<home>/mcp-token`, creating it (random, mode 0600) if missing. `home` is the Agent
@@ -379,6 +441,32 @@ pub async fn serve_mcp(rooms: Arc<RoomRegistry>, port: u16) -> anyhow::Result<Mc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_personal_folder_names() {
+        for yes in ["OneDrive", "onedrive", "OneDrive - Contoso", "OneDrive - 회사", "Videos", "Saved Games", "3D Objects", "Dropbox", "Google Drive", "iCloudDrive", "iCloud Drive", "Desktop", "documents", "Favorites", "Contacts", "Links", "Searches"] {
+            assert!(is_windows_personal_folder(yes), "{yes}");
+        }
+        for no in ["dev", "source", "repos", "projects", "AgentRoom", "Drive", "MyDocuments2"] {
+            assert!(!is_windows_personal_folder(no), "{no}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_network_and_other_drives() {
+        let home = Path::new(r"\\?\C:\Users\kim");
+        assert!(is_network_path(Path::new(r"\\?\UNC\server\share\a.txt")));
+        assert!(is_network_path(Path::new(r"\\server\share\a.txt")));
+        assert!(is_network_path(Path::new(r"\\.\COM1")));
+        assert!(!is_network_path(Path::new(r"\\?\C:\dev\a.txt")));
+        assert!(!is_network_path(Path::new(r"D:\a.txt")));
+        assert!(windows_off_profile(Path::new(r"\\?\D:\work\a.txt"), home));
+        assert!(windows_off_profile(Path::new(r"\\?\C:\Users\Public\a.txt"), home));
+        assert!(windows_off_profile(Path::new(r"\\?\UNC\server\share\a.txt"), home));
+        assert!(!windows_off_profile(Path::new(r"\\?\c:\dev\a.txt"), home));
+        assert!(!windows_off_profile(Path::new(r"\\?\C:\Users\kim\dev\a.txt"), home));
+    }
 
     #[test]
     fn mcp_token_is_created_once_with_private_mode() {

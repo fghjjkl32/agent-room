@@ -50,6 +50,10 @@ fn on_exit_requested(handle: &AppHandle) {
 }
 
 pub fn run() {
+    // Started from a shortcut the current folder is the install folder, and Windows looks there for
+    // bare program and DLL names. Received files and tools never resolve against it.
+    #[cfg(windows)]
+    let _ = std::env::set_current_dir(proto::user_home());
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_menu);
